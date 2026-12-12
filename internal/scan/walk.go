@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,7 +77,7 @@ func walkFiles(ctx context.Context, root string, keep func(rel string) bool) ([]
 	var out []fileEntry
 	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if p != root && errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
 			return err
@@ -84,12 +85,15 @@ func walkFiles(ctx context.Context, root string, keep func(rel string) bool) ([]
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if p == root {
+			if !d.IsDir() {
+				return fmt.Errorf("scan root %q is not a directory", root)
+			}
+			return nil
+		}
 		rel, _ := filepath.Rel(root, p)
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if p == root {
-				return nil
-			}
 			if _, statErr := os.Lstat(filepath.Join(p, ".ignore")); ignoredPath(rel) || statErr == nil {
 				return filepath.SkipDir
 			}
@@ -100,6 +104,8 @@ func walkFiles(ctx context.Context, root string, keep func(rel string) bool) ([]
 		}
 		if info, err := d.Info(); err == nil {
 			out = append(out, fileEntry{path: p, rel: rel, info: info})
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 		return nil
 	})

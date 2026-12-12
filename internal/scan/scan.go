@@ -307,18 +307,19 @@ func (s *Scanner) scanLibrary(ctx context.Context, libraryID string, force bool)
 	}
 	var cands []*candidate
 	for _, folder := range folders {
+		if db.Val(folder.Path) == "" {
+			return res, errors.New("scan: empty library folder path")
+		}
 		root, err := filepath.Abs(db.Val(folder.Path))
 		if err != nil {
 			return res, err
 		}
 		folder.Path = &root
 		files, err := walkFiles(ctx, root, lib.wantFile)
-		if errors.Is(err, context.Canceled) {
-			break
-		}
 		if err != nil {
-			slog.Error("walking library folder failed", "folder", root, "error", err)
-			continue
+			// Matching spans every folder. A partial walk would mark unseen
+			// items missing or pair them with another folder's candidates.
+			return res, fmt.Errorf("walk library folder: %w", err)
 		}
 		cands = append(cands, lib.candidates(folder, files)...)
 	}

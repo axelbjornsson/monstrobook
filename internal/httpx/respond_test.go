@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +106,40 @@ func TestJSONUnencodable(t *testing.T) {
 	Handler(func(http.ResponseWriter, *http.Request) error { return err }).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	if rec.Code != 500 || rec.Body.String() != "Internal Server Error" {
 		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func BenchmarkJSONLarge(b *testing.B) {
+	value := strings.Repeat("<&>", 1<<19)
+	tag := serveJSON("GET", "", value).Header().Get("ETag")
+	for _, method := range []string{"GET", "HEAD", "304"} {
+		b.Run(method, func(b *testing.B) {
+			r := httptest.NewRequest(method, "/x", nil)
+			if method == "304" {
+				r.Method = "GET"
+				r.Header.Set("If-None-Match", tag)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				rec := httptest.NewRecorder()
+				rec.Body = nil
+				if err := JSON(rec, r, value); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestJSONResponseSplitWrites(t *testing.T) {
+	rec := httptest.NewRecorder()
+	dst := jsonResponse{w: rec, r: httptest.NewRequest("GET", "/x", nil), status: 200}
+	for _, fragment := range []string{"[1,", "2]", "\n"} {
+		if n, err := dst.Write([]byte(fragment)); err != nil || n != len(fragment) {
+			t.Fatalf("write = %d, %v", n, err)
+		}
+	}
+	if rec.Body.String() != "[1,2]" || rec.Header().Get("ETag") != weakETag([]byte("[1,2]")) {
+		t.Fatalf("response = %q, headers = %v", rec.Body, rec.Header())
 	}
 }

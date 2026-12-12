@@ -55,13 +55,12 @@ type Data struct {
 // Cache holds the document of each library. The zero value is ready to use; a
 // nil *Cache ignores Invalidate.
 //
-// Invariant: a document computed from a read that began before an Invalidate is
-// never stored, because Invalidate bumps gen and Get stores only if gen is
-// unchanged since its read began. The mutex is not held during the queries.
+// Each pending channel identifies one library rebuild. Invalidate removes it
+// so a stale rebuild cannot publish its result or displace its successor.
 type Cache struct {
-	mu   sync.Mutex
-	gen  uint64
-	libs map[string]Data
+	mu      sync.Mutex
+	libs    map[string]Data
+	pending map[string]chan struct{}
 }
 
 // NewCache returns an empty cache.
@@ -75,38 +74,62 @@ func (c *Cache) Invalidate(libraryID string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.gen++
 	if libraryID == "" {
 		clear(c.libs)
+		for _, done := range c.pending {
+			close(done)
+		}
+		clear(c.pending)
 		return
 	}
 	delete(c.libs, libraryID)
+	if done := c.pending[libraryID]; done != nil {
+		delete(c.pending, libraryID)
+		close(done)
+	}
 }
 
 // Get returns the library's document, computing it when it is not cached. The
 // result is a deep copy the caller may modify. mediaType is "book" or "podcast".
 func (c *Cache) Get(ctx context.Context, d *db.DB, libraryID, mediaType string) (Data, error) {
-	c.mu.Lock()
-	if data, ok := c.libs[libraryID]; ok && time.Since(time.UnixMilli(data.LoadedAt)) < TTL {
-		c.mu.Unlock()
-		return data.clone(), nil
-	}
-	gen := c.gen
-	c.mu.Unlock()
-
-	data, err := compute(ctx, d, libraryID, mediaType)
-	if err != nil {
-		return Data{}, err
-	}
-	c.mu.Lock()
-	if c.gen == gen {
-		if c.libs == nil {
-			c.libs = map[string]Data{}
+	for {
+		c.mu.Lock()
+		if data, ok := c.libs[libraryID]; ok && time.Since(time.UnixMilli(data.LoadedAt)) < TTL {
+			c.mu.Unlock()
+			return data.clone(), nil
 		}
-		c.libs[libraryID] = data.clone()
+		if done := c.pending[libraryID]; done != nil {
+			c.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return Data{}, ctx.Err()
+			case <-done:
+				// Recheck the cache. A canceled or invalidated rebuild leaves a miss.
+				continue
+			}
+		}
+		if c.pending == nil {
+			c.pending = make(map[string]chan struct{})
+		}
+		done := make(chan struct{})
+		c.pending[libraryID] = done
+		c.mu.Unlock()
+
+		data, err := compute(ctx, d, libraryID, mediaType)
+		c.mu.Lock()
+		if c.pending[libraryID] == done {
+			if err == nil {
+				if c.libs == nil {
+					c.libs = map[string]Data{}
+				}
+				c.libs[libraryID] = data
+			}
+			delete(c.pending, libraryID)
+			close(done)
+		}
+		c.mu.Unlock()
+		return data.clone(), err
 	}
-	c.mu.Unlock()
-	return data, nil
 }
 
 func (d Data) clone() Data {

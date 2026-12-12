@@ -19,9 +19,6 @@ secrets/
 # Pinned upstream TS checkout used by the differential oracle.
 .oracle-upstream/
 
-# Local session handover notes.
-handover.md
-
 # Embedded web UI build populated at release time (-tags embedui).
 internal/webui/dist/
 

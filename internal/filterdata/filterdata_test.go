@@ -3,6 +3,7 @@ package filterdata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"sync"
 	"testing"
@@ -159,6 +160,106 @@ func TestResultsAreCopies(t *testing.T) {
 	get(t, c, d, "l1", "book").Tags[0] = "mutated"
 	if got := get(t, c, d, "l1", "book"); got.Tags[0] != "a" {
 		t.Fatal("callers can mutate the cached document")
+	}
+}
+
+// waitingContext signals when Get checks for cancellation, either while
+// waiting on a cache fill or while acquiring the single DB connection.
+type waitingContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *waitingContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+func TestConcurrentMiss(t *testing.T) {
+	d, reads := dbtest.Counting(t)
+	c := NewCache()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	type result struct {
+		data Data
+		err  error
+	}
+	start := func(parent context.Context) <-chan result {
+		done := make(chan result, 1)
+		request := &waitingContext{Context: parent, waiting: make(chan struct{})}
+		go func() {
+			data, err := c.Get(request, d, "l1", "book")
+			done <- result{data, err}
+		}()
+		select {
+		case <-request.waiting:
+		case <-ctx.Done():
+			t.Fatal("Get did not start")
+		}
+		return done
+	}
+	reads.Store(0)
+	var survivor, newcomer <-chan result
+	// Hold the only connection while canceling a waiter and then the leader.
+	err := d.Tx(ctx, func(context.Context) error {
+		leader, abort := context.WithCancel(ctx)
+		original := start(leader)
+		survivor = start(ctx)
+		waiter, stop := context.WithCancel(ctx)
+		third := start(waiter)
+		stop()
+		if got := <-third; !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("canceled waiter: %v", got.err)
+		}
+		abort()
+		if got := <-original; !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("canceled rebuild: %v", got.err)
+		}
+		newcomer = start(ctx)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := <-survivor, <-newcomer
+	if a.err != nil || b.err != nil || !reflect.DeepEqual(a.data, b.data) {
+		t.Errorf("inconsistent results: %+v %+v", a, b)
+	}
+	if n := reads.Load(); n != 3 {
+		t.Errorf("got %d reads, want one set of books, authors, series", n)
+	}
+}
+
+func TestInvalidateDuringRebuild(t *testing.T) {
+	d := newDB(t)
+	c := NewCache()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	err := d.Tx(ctx, func(context.Context) error {
+		request := &waitingContext{Context: ctx, waiting: make(chan struct{})}
+		go func() {
+			_, err := c.Get(request, d, "l1", "book")
+			done <- err
+		}()
+		select {
+		case <-request.waiting:
+			c.Invalidate("l1")
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	addBook(t, d, "b1", `["new"]`, `[]`, `[]`, "P", "2000", "en", false)
+	if got := get(t, c, d, "l1", "book"); got.BookCount != 1 {
+		t.Fatal("invalidated rebuild populated the cache")
 	}
 }
 

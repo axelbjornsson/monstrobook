@@ -1,4 +1,11 @@
 {
+  "notes": [
+    {
+      "id": "unavailable-library-root",
+      "reason": "LibraryScanner.js can treat an unavailable folder as empty. Go aborts incomplete full scans and checks the root before watcher removals.",
+      "client_impact": "Existing items keep their availability flags when the root cannot be read. Covered by internal/scan regression tests."
+    }
+  ],
   "rules": [
     {
       "id": "arch-error-body-text",

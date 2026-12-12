@@ -7,6 +7,12 @@ outbound stubs, and bidirectional TS↔Go rollback).
 
 ## Planned Features
 
+- [ ] **Resident memory**. Item loading, JSON output and concurrent filter
+      rebuilds now allocate less in local tests. Complete native AMD64/ARM64 Docker reproduction,
+      profile realistic scanning and clients, choose a measured memory policy
+      with overrides, and pass a 24-hour soak. Progress and evidence are in
+      [docs/MEMORY.md](docs/MEMORY.md).
+
 - [ ] **Kubernetes / Env-Var Configuration** (`internal/config/`,
       `internal/settings/`): extend `Server.WithEnv` / `Email` runtime overlays
       (without polluting `absdatabase.sqlite`) for `OIDC_*`, `SMTP_*`,

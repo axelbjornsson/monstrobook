@@ -315,6 +315,7 @@ func TestCountJSONArray(t *testing.T) {
 		{name: "unclosed array", raw: []byte("[1, 2"), want: 0},
 		{name: "unclosed string", raw: []byte(`["abc]`), want: 0},
 		{name: "trailing escape in string", raw: []byte(`["abc\]`), want: 0},
+		{name: "invalid scalar", raw: []byte("[bad]"), want: 0},
 		{name: "trailing comma", raw: []byte("[1,]"), want: 0},
 		{name: "leading comma", raw: []byte("[,1]"), want: 0},
 		{name: "double comma", raw: []byte("[1,,2]"), want: 0},

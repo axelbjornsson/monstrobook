@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -170,6 +171,16 @@ func (s *Scanner) scanFolderUpdates(ctx context.Context, libraryID, folderID str
 		}
 		if cands[i] = c; c != nil {
 			found = append(found, c)
+		}
+	}
+	// A missing target can also mean the entire library root went offline.
+	if slices.Contains(gone, true) {
+		info, err := os.Stat(db.Val(folder.Path))
+		if err != nil {
+			return nil, fmt.Errorf("check library folder: %w", err)
+		}
+		if !info.IsDir() {
+			return nil, errors.New("scan: library folder is not a directory")
 		}
 	}
 	matched, _ := matchItems(stored, found)

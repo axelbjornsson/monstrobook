@@ -45,6 +45,11 @@ func main() {
 
 	// The stdlib log package (INFO) and new code log through the handler.
 	slog.SetDefault(slog.New(logging.Default()))
+	diagnostics, err := startMemoryDiagnostics()
+	if err != nil {
+		slog.Error("memory diagnostics unavailable", "error", err)
+	}
+	diagnostics.Start()
 
 	cfg, err := config.LoadArgs(os.Args[1:])
 	if err != nil {
@@ -72,6 +77,7 @@ func main() {
 		fatal("[Database] Failed to connect to db %q: %v", dbPath, err)
 	}
 	slog.Info(fmt.Sprintf("[Database] Db connection was successful (%s)", dbPath))
+	diagnostics.Snapshot("database-open")
 	// Upstream applies logLevel when ServerSettings loads, then initializes
 	// the LogManager (server/Server.js:186).
 	dailyLogsToKeep := 0
@@ -86,6 +92,12 @@ func main() {
 	manager, err := server.NewManager(db, cfg)
 	if err != nil {
 		fatal("[Server] cannot start: %v", err)
+	}
+	if diagnostics != nil {
+		diagnostics.Snapshot("ready")
+		if err := diagnostics.writeProfiles("ready"); err != nil {
+			slog.Error("memory diagnostics profile failed", "error", err)
+		}
 	}
 	addr := net.JoinHostPort(cfg.Host, fmt.Sprint(cfg.Port))
 	srv := &http.Server{
@@ -130,7 +142,16 @@ func main() {
 	}
 	<-shutdownDone // ListenAndServe returns as soon as Shutdown starts
 	slog.Info("[Server] HTTP Server Closed")
+	if diagnostics != nil {
+		diagnostics.Snapshot("before-manager-close")
+		if err := diagnostics.writeProfiles("workload"); err != nil {
+			slog.Error("memory diagnostics profile failed", "error", err)
+		}
+	}
 	manager.Close() // runtime domains, then the realtime hub, then the database
+	if diagnostics != nil {
+		diagnostics.Close()
+	}
 	slog.Info("Server stopped. Exiting.")
 	logging.Default().Close()
 }

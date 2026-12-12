@@ -4,6 +4,13 @@
 
 # Monstrobook
 
+Memory diagnostics and the ongoing Linux resource investigation are documented
+in [docs/MEMORY.md](docs/MEMORY.md). Set
+`MONSTROBOOK_MEMORY_DIAGNOSTICS` to a dedicated output directory to capture
+runtime, process and cgroup samples with lifecycle pprof profiles in a
+build from this checkout. The latest [allocation measurements](docs/MEMORY.md#december-13-fixes-and-measurements)
+cover synthetic loads. Production RSS remains under investigation.
+
 A fast, lightweight, standalone **backend-only** Go server implementing the
 [Audiobookshelf](https://github.com/advplyr/audiobookshelf) **v2.38.0** server
 protocol and SQLite schema.
@@ -36,9 +43,11 @@ belongs to the upstream project and its contributors.
 
 Monstrobook is **very fast** — **5× or more faster** in the majority of
 benchmarks (including up to 15× faster library scanning with pure-Go audio
-probing and 20–50× faster on heavy author/series views) — and **very light**
-(~78 MB steady-state RAM on an 8,000-book library, single ~12 MB static
-`CGO_ENABLED=0` binary), so you can run it on practically anything.
+probing and 20–50× faster on heavy author/series views). The 8,000-book
+benchmark measured ~78 MB of post-workload cgroup memory. A separate
+[Linux AMD64 report](docs/MEMORY.md#external-report-from-december-9) recorded
+substantially higher usage during background client activity. Monstrobook
+ships as a single ~12 MB static `CGO_ENABLED=0` binary.
 
 See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full 3-way container latency,
 cgroup v2 memory/CPU, and SMB scanning measurements.
@@ -94,6 +103,10 @@ The architecture follows five core principles (see
 ## Quick Start
 
 ### Docker
+
+Use `ghcr.io/ppoloskov/monstrobook:latest` for the stable release or
+`ghcr.io/ppoloskov/monstrobook:dev` for verified development builds from
+`master`. Pin `:1.0.0` to stay on that release.
 
 Run with Docker Compose using [docker-compose.yml](docker-compose.yml):
 

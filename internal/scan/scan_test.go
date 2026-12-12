@@ -163,6 +163,65 @@ func TestScanImportsBooksAndKeepsIdentityOnRename(t *testing.T) {
 	}
 }
 
+func TestUnavailableLibraryRootPreservesItems(t *testing.T) {
+	for _, kind := range []string{"missing", "regular file", "watcher"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newRig(t)
+			r.write("A/Book/a.mp3", "aaaa")
+			r.scan(false)
+			before := r.item("A/Book")
+			r.take()
+			if err := os.Rename(r.root, filepath.Join(t.TempDir(), "offline")); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "regular file" {
+				if err := os.WriteFile(r.root, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var err error
+			if kind == "watcher" {
+				_, err = r.s.scanFolderUpdates(t.Context(), "lib-1", "folder-1", []string{"A/Book/a.mp3"})
+			} else {
+				_, err = r.s.Scan(t.Context(), "lib-1", false)
+			}
+			if err == nil {
+				t.Error("unavailable root reported a successful scan")
+			}
+			if after := r.item("A/Book"); after.IsMissing || after.ID != before.ID || after.UpdatedAt != before.UpdatedAt {
+				t.Error("unavailable root changed the stored item")
+			}
+			for _, e := range r.take() {
+				if e.Name == "items_updated" || e.Name == "item_updated" {
+					t.Errorf("unexpected %s", e.Name)
+				}
+			}
+		})
+	}
+}
+
+func TestScanDoesNotReconcilePartialLibrary(t *testing.T) {
+	r := newRig(t)
+	r.write("A/Book/a.mp3", "aaaa")
+	offline := filepath.Join(t.TempDir(), "offline")
+	if _, err := r.d.Exec(t.Context(), `INSERT INTO libraryFolders(id,path,libraryId,createdAt,updatedAt)
+		VALUES('folder-2',?,'lib-1','2021-01-01 00:00:00.000 +00:00','2021-01-01 00:00:00.000 +00:00')`, offline); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.Scan(t.Context(), "lib-1", false); err == nil {
+		t.Fatal("partial scan reported success")
+	}
+	if got := r.count("SELECT COUNT(*) FROM libraryItems"); got != 0 {
+		t.Fatalf("partial scan imported %d items", got)
+	}
+	if err := os.Mkdir(offline, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.scan(false); got.Added != 1 {
+		t.Fatalf("scan after recovery = %+v", got)
+	}
+}
+
 func TestMissingIsStampedOnceAndAFolderComesBack(t *testing.T) {
 	r := newRig(t)
 	r.write("A/Book/a.mp3", "aaaa")

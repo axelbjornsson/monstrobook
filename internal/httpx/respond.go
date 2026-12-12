@@ -1,7 +1,6 @@
 package httpx
 
 import (
-	"bytes"
 	"crypto/sha1" //nolint:gosec // SHA-1 is used only for Express-compatible HTTP weak ETags, not security
 	"encoding/base64"
 	"encoding/json"
@@ -21,20 +20,40 @@ func JSON(w http.ResponseWriter, r *http.Request, value any) error {
 // If-None-Match gets 304 with no body, so a client can revalidate its cached
 // GETs. HEAD sends the headers of the GET answer and no body.
 func JSONStatus(w http.ResponseWriter, r *http.Request, status int, value any) error {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
+	encoder := json.NewEncoder(&jsonResponse{w: w, r: r, status: status})
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
 		return Internal("", fmt.Errorf("encode response: %w", err))
 	}
-	data := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	return nil
+}
+
+// Encode writes one compact JSON value terminated by a newline. Use the
+// encoder's bytes during Write, copying only if it splits a value across writes.
+type jsonResponse struct {
+	w       http.ResponseWriter
+	r       *http.Request
+	status  int
+	partial []byte
+}
+
+func (dst *jsonResponse) Write(p []byte) (int, error) {
+	if len(p) == 0 || p[len(p)-1] != '\n' {
+		dst.partial = append(dst.partial, p...)
+		return len(p), nil
+	}
+	data := p[:len(p)-1]
+	if dst.partial != nil {
+		data = append(dst.partial, data...)
+	}
+	w, r, status := dst.w, dst.r, dst.status
 	header := w.Header()
 	if status == http.StatusOK && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		etag := weakETag(data)
 		header.Set("ETag", etag)
 		if etagMatches(r.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
-			return nil
+			return len(p), nil
 		}
 	}
 	header.Set("Content-Type", "application/json; charset=utf-8")
@@ -43,7 +62,7 @@ func JSONStatus(w http.ResponseWriter, r *http.Request, status int, value any) e
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data) // a client that went away is not a server error
 	}
-	return nil
+	return len(p), nil
 }
 
 // weakETag is W/"<length in hex>-<base64 sha1 prefix>" of body.

@@ -6,6 +6,17 @@ and [ROADMAP.md](ROADMAP.md) (open work).
 **North Star:** Simple, fast, backend-only Go (`monstrobook`) compatible with
 **Audiobookshelf v2.38.0**. Develop on `master` only — no development branches.
 Keep [README.md](README.md) and [ROADMAP.md](ROADMAP.md) current.
+Master image builds publish `:dev`. Only the stable release workflow owns
+`:latest`. Keep automatic latest tagging disabled for the experimental UI.
+
+The resident-memory investigation is tracked in [docs/MEMORY.md](docs/MEMORY.md)
+and [handover.md](handover.md). Native AMD64 reproduction, representative media
+workloads and the 24-hour soak remain open. Establish their root cause before
+choosing runtime tuning. Keep diagnostic sampling opt-in.
+The external GC trace covers only the isolated 256 MiB run. Reproduce the
+default run's background client activity before drawing conclusions.
+Keep full scans from reconciling partial folder walks. The minified item
+allocation test covers 4,000 books and has a 70 MiB cumulative Go budget.
 
 ## Fixed Contracts & Quirk Policy
 

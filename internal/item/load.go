@@ -26,8 +26,8 @@ type Options struct {
 	// to these ids (a shelf needs only the episodes it shows).
 	EpisodeIDs []string
 	// Minified skips unmarshaling libraryFiles, chapters, and the full
-	// audioFiles objects, deriving their counts and audio size in Go from raw
-	// JSON columns instead.
+	// audioFiles objects, counting files and chapters during row scanning and
+	// decoding only the audio fields needed for counts and size.
 	Minified bool
 }
 
@@ -36,12 +36,12 @@ const (
 		`mtime, ctime, birthtime, size, lastScan, lastScanVersion, extraData, ` +
 		`title, titleIgnorePrefix, authorNamesFirstLast, authorNamesLastFirst, ` +
 		`createdAt, updatedAt, libraryId, libraryFolderId, ` +
-		`libraryFiles AS rawLibraryFiles`
+		`libraryFiles AS numFiles`
 
 	minifiedBookColumns = `id, title, titleIgnorePrefix, subtitle, publishedYear, publishedDate, publisher, ` +
 		`description, isbn, asin, language, explicit, abridged, coverPath, duration, ` +
 		`narrators, ebookFile, tags, genres, createdAt, updatedAt, ` +
-		`chapters AS rawChapters, audioFiles AS rawAudioFiles`
+		`chapters AS numChapters, audioFiles AS rawAudioFiles`
 )
 
 // Load reads items with their media in a fixed number of queries (items, books,
@@ -120,15 +120,20 @@ func forChunks(ids []string, fn func(chunk []string) error) error {
 // selectIn runs query (whose single placeholder is `IN (?)`) over ids in
 // chunks of 500 and appends the rows; suffix is appended to the statement.
 func selectIn[T any](ctx context.Context, d *db.DB, query, suffix string, ids []string) ([]T, error) {
-	var out []T
+	// Most queries return one row per ID. Let sqlx fill the unused tail
+	// directly. For one-to-many queries append also handles a grown slice.
+	out := make([]T, 0, len(ids))
 	err := forChunks(ids, func(chunk []string) error {
-		var rows []T
+		rows := out[len(out):]
 		if err := d.Select(ctx, &rows, query+suffix, chunk); err != nil {
 			return err
 		}
 		out = append(out, rows...)
 		return nil
 	})
+	if len(out) == 0 {
+		return nil, err
+	}
 	return out, err
 }
 
@@ -179,7 +184,7 @@ func loadItemRows(ctx context.Context, d *db.DB, ids []string, minified bool) ([
 	}
 	type minifiedItemRow struct {
 		db.LibraryItem
-		RawLibraryFiles []byte `db:"rawLibraryFiles"`
+		NumFiles arrayCount `db:"numFiles"`
 	}
 	rows, err := selectIn[minifiedItemRow](ctx, d, `SELECT `+minifiedItemColumns+` FROM libraryItems WHERE id IN (?)`, "", ids)
 	if err != nil {
@@ -191,7 +196,7 @@ func loadItemRows(ctx context.Context, d *db.DB, ids []string, minified bool) ([
 		normalizeItem(&row.LibraryItem)
 		items[i] = Item{
 			LibraryItem: row.LibraryItem,
-			numFiles:    countJSONArray(row.RawLibraryFiles),
+			numFiles:    int(row.NumFiles),
 			hasNumFiles: true,
 		}
 	}
@@ -213,8 +218,8 @@ func loadBookRows(ctx context.Context, d *db.DB, ids []string, minified bool) (m
 	}
 	type minifiedBookRow struct {
 		db.Book
-		RawChapters   []byte `db:"rawChapters"`
-		RawAudioFiles []byte `db:"rawAudioFiles"`
+		NumChapters   arrayCount `db:"numChapters"`
+		RawAudioFiles []byte     `db:"rawAudioFiles"`
 	}
 	rows, err := selectIn[minifiedBookRow](ctx, d, `SELECT `+minifiedBookColumns+` FROM books WHERE id IN (?)`, "", ids)
 	if err != nil {
@@ -224,7 +229,7 @@ func loadBookRows(ctx context.Context, d *db.DB, ids []string, minified bool) (m
 		row := &rows[i]
 		normalizeBook(&row.Book)
 		c := bookAudioCounts(row.RawAudioFiles)
-		c.NumChapters = countJSONArray(row.RawChapters)
+		c.NumChapters = int(row.NumChapters)
 		books[row.ID] = &Book{Book: row.Book, Authors: []Author{}, Series: []SeriesRef{}, minifiedCounts: &c}
 	}
 	return books, nil
@@ -257,7 +262,25 @@ func bookAudioCounts(raw []byte) bookCounts {
 	return counts
 }
 
-func trimJSONSpace(b []byte) []byte {
+// arrayCount scans the driver's JSON immediately so a batch retains only
+// the count, without copying each TEXT value into a second byte slice.
+type arrayCount int
+
+func (n *arrayCount) Scan(src any) error {
+	switch v := src.(type) {
+	case string:
+		*n = arrayCount(countJSONArray(v))
+	case []byte:
+		*n = arrayCount(countJSONArray(v))
+	case nil:
+		*n = 0
+	default:
+		return fmt.Errorf("unexpected array type %T", v)
+	}
+	return nil
+}
+
+func trimJSONSpace[T string | []byte](b T) T {
 	start := 0
 	for start < len(b) && isJSONSpace(b[start]) {
 		start++
@@ -276,7 +299,7 @@ func isJSONSpace(b byte) bool {
 // countJSONArray counts the top-level elements of a JSON array without
 // allocating. It returns 0 for nil, empty, non-array, empty array, or
 // malformed JSON.
-func countJSONArray(raw []byte) int {
+func countJSONArray[T string | []byte](raw T) int {
 	raw = trimJSONSpace(raw)
 	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
 		return 0
@@ -287,6 +310,7 @@ func countJSONArray(raw []byte) int {
 		inString  bool
 		hasElem   bool
 		inScalar  bool
+		hasScalar bool
 		needValue bool
 		closers   uint64 // bitmask for depth 2..65: 1 expects '}', 0 expects ']'
 	)
@@ -308,7 +332,7 @@ func countJSONArray(raw []byte) int {
 		if depth == 1 {
 			switch c {
 			case ']':
-				if needValue || i != len(raw)-1 {
+				if needValue || i != len(raw)-1 || (hasScalar && !json.Valid([]byte(raw))) {
 					return 0
 				}
 				return count
@@ -349,6 +373,7 @@ func countJSONArray(raw []byte) int {
 				if !hasElem {
 					hasElem = true
 					inScalar = true
+					hasScalar = true
 					needValue = false
 					count++
 				} else if !inScalar {

@@ -85,6 +85,10 @@ rewrite (`git log 7051b3e5..HEAD`).
 
 ## Scanner
 
+- Full scans stop before updating items if a configured root is missing,
+  is not a directory or fails traversal. Watcher updates check that the root
+  exists before marking disappeared files missing. A readable empty mount
+  point still looks like a folder whose contents were removed.
 - The watcher follows a moved file like a full scan.
 - A bad library cron expression is logged and skipped; it no longer fails
   server start.

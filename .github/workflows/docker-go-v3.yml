@@ -59,6 +59,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/monstrobook
+          flavor: latest=false
           tags: |
             type=raw,value=v3,enable={{is_default_branch}}
             type=sha,prefix=v3-sha-
