@@ -197,6 +197,7 @@ func (h *Handler) deleteFile(w http.ResponseWriter, r *http.Request, user *auth.
 		slog.Warn("remove library file", "path", removed.Metadata.Path, "error", err)
 	}
 	h.announcePlaylists(ctx, playlists)
+	h.deps.Filters.Invalidate(ref.LibraryID) // isMissing, so numIssues, may have changed
 	if err := h.announceHTTP(ctx, ref.ID); err != nil {
 		return err
 	}

@@ -58,7 +58,7 @@ func (h *Handler) fuzzySearch(ctx context.Context, q BookQuery) []BookResult {
 		return h.runSearch(ctx, attempt)
 	}
 	books := try(title, author)
-	if len(books) > 0 || q.MaxFuzzy <= 0 {
+	if len(books) > 0 || q.MaxFuzzy <= 0 || ctx.Err() != nil {
 		return books
 	}
 	lowerTitle := strings.ToLower(strings.TrimSpace(title))
@@ -67,6 +67,9 @@ func (h *Handler) fuzzySearch(ctx context.Context, q BookQuery) []BookResult {
 	tries := 0
 	for _, authorCandidate := range h.authorCandidates(ctx, cleanAuthor, titleParts) {
 		for _, titleCandidate := range titleCandidates(authorCandidate, titleParts) {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if titleCandidate == title && authorCandidate == author {
 				continue // already tried
 			}

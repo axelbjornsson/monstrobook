@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
@@ -89,11 +90,39 @@ type Handler struct {
 	emit     events.Emitter
 	deps     Deps
 	client   *http.Client // fetches cover URLs; refuses private addresses
+
+	ctx    context.Context // cancelled by Close; owns the background batch quick matches
+	cancel context.CancelFunc
+	mu     sync.Mutex // guards closed against wg.Add racing wg.Wait
+	closed bool
+	wg     sync.WaitGroup
 }
 
 // New returns a Handler.
 func New(d *db.DB, settings *settings.Store, emit events.Emitter, deps Deps) *Handler {
-	return &Handler{db: d, settings: settings, emit: emit, deps: deps, client: httpx.NewSafeClient()}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Handler{db: d, settings: settings, emit: emit, deps: deps, client: httpx.NewSafeClient(), ctx: ctx, cancel: cancel}
+}
+
+// Close cancels the background batch quick matches and waits for them.
+func (h *Handler) Close() {
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	h.cancel()
+	h.wg.Wait()
+}
+
+// goBackground runs fn on a goroutine tracked by Close; it reports false
+// (without running fn) once the handler is closed.
+func (h *Handler) goBackground(fn func(ctx context.Context)) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.wg.Go(func() { fn(h.ctx) })
+	return true
 }
 
 // Routes registers the routes. Every route needs an authenticated user; the

@@ -304,11 +304,16 @@ func (h *Handler) batchQuickMatch(w http.ResponseWriter, r *http.Request, user *
 	opts := MatchOptions{Provider: body.Options.Provider, OverrideCover: body.Options.OverrideCover, OverrideDetails: body.Options.OverrideDetails}
 	// The work continues after the response, as the source lets a handler's
 	// promise continue.
-	go func() {
-		ctx := context.Background()
+	if !h.goBackground(func(ctx context.Context) {
 		var result batchQuickMatchResult
 		for _, ref := range refs {
+			if ctx.Err() != nil {
+				return // shutting down or restoring: the database is going away
+			}
 			res, err := h.QuickMatch(ctx, ref.ID, opts)
+			if ctx.Err() != nil {
+				return // shutting down or restoring: do not log or emit partial results
+			}
 			switch {
 			case err != nil:
 				slog.Error("batch quick match", "item", ref.ID, "error", err)
@@ -320,6 +325,8 @@ func (h *Handler) batchQuickMatch(w http.ResponseWriter, r *http.Request, user *
 		}
 		result.Success = result.Updates > 0
 		h.emit.ToUser(user.ID, "batch_quickmatch_complete", result)
-	}()
+	}) {
+		return httpx.Status(w, http.StatusServiceUnavailable)
+	}
 	return httpx.Status(w, http.StatusOK)
 }

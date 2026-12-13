@@ -470,3 +470,89 @@ func TestCoverDownloadIsCapped(t *testing.T) {
 		t.Errorf("oversized download left %d files", len(entries))
 	}
 }
+
+type blockingFinder struct {
+	started  chan struct{}
+	canceled chan struct{}
+}
+
+func (b *blockingFinder) SearchBooks(ctx context.Context, _ metadata.BookQuery) []metadata.BookResult {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	select {
+	case b.canceled <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (b *blockingFinder) SearchPodcasts(context.Context, string) []metadata.PodcastResult {
+	return nil
+}
+
+func TestHandlerCloseCancelsBatchQuickMatch(t *testing.T) {
+	r := newRig(t)
+	bf := &blockingFinder{started: make(chan struct{}, 1), canceled: make(chan struct{}, 1)}
+	r.h.deps.Books = bf
+	if rec := r.do(rootUser, "POST", "/api/items/batch/quickmatch", `{"libraryItemIds":["i1"]}`); rec.Code != 200 {
+		t.Fatalf("batch quickmatch = %d %s", rec.Code, rec.Body)
+	}
+	select {
+	case <-bf.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("batch quickmatch did not start")
+	}
+	done := make(chan struct{})
+	go func() {
+		r.h.Close()
+		close(done)
+	}()
+	select {
+	case <-bf.canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not cancel batch quickmatch context")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not wait/return")
+	}
+	if rec := r.do(rootUser, "POST", "/api/items/batch/quickmatch", `{"libraryItemIds":["i1"]}`); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("batch quickmatch after Close = %d, want 503", rec.Code)
+	}
+}
+
+func TestEbookStatusAndDeleteFileInvalidateFilters(t *testing.T) {
+	r := newRig(t)
+	bookDir := r.mount()
+	ebookPath := filepath.Join(bookDir, "book.epub")
+	mustWrite(t, ebookPath, "epub")
+	// Add a supplementary ebook file on disk and warm filter cache.
+	r.exec(`UPDATE books SET audioFiles='[]' WHERE id='b1'`)
+	r.exec(`UPDATE libraryItems SET libraryFiles=? WHERE id='i1'`,
+		fmt.Sprintf(`[{"ino":"eb1","isSupplementary":true,"metadata":{"filename":"book.epub","ext":".epub","path":%q,"relPath":"book.epub","size":4}}]`, ebookPath))
+	r.exec(`UPDATE libraryItems SET isMissing=1 WHERE id='i1'`)
+	before, err := r.filters.Get(context.Background(), r.d, "l1", "book")
+	if err != nil || before.NumIssues != 1 {
+		t.Fatalf("before NumIssues = %d, err = %v; want 1", before.NumIssues, err)
+	}
+	// Toggling supplementary ebook to primary clears isMissing and must invalidate filterdata.
+	if rec := r.do(rootUser, "PATCH", "/api/items/i1/ebook/eb1/status", `{}`); rec.Code != 200 {
+		t.Fatalf("updateEbookStatus = %d %s", rec.Code, rec.Body)
+	}
+	afterToggle, err := r.filters.Get(context.Background(), r.d, "l1", "book")
+	if err != nil || afterToggle.NumIssues != 0 {
+		t.Fatalf("after toggle NumIssues = %d, err = %v; want 0", afterToggle.NumIssues, err)
+	}
+	// Deleting the primary ebook sets isMissing=1 (no audio files) and must invalidate filterdata.
+	if rec := r.do(rootUser, "DELETE", "/api/items/i1/file/eb1", ""); rec.Code != 200 {
+		t.Fatalf("deleteFile = %d %s", rec.Code, rec.Body)
+	}
+	afterDelete, err := r.filters.Get(context.Background(), r.d, "l1", "book")
+	if err != nil || afterDelete.NumIssues != 1 {
+		t.Fatalf("after delete NumIssues = %d, err = %v; want 1", afterDelete.NumIssues, err)
+	}
+}
