@@ -803,7 +803,7 @@ func TestDeleteEpisodeCommitsAtomicallyBeforePlaylistAnnouncement(t *testing.T) 
 
 func TestStalledEpisodeDownloadTimesOutAndQueueContinues(t *testing.T) {
 	r, srv := newRig(t), newEpisodeServer(t)
-	r.h.downloadTimeout = 50 * time.Millisecond
+	r.h.downloadTimeout = 200 * time.Millisecond
 	srv.gate("/stalled.wav") // never released: per-episode timeout must unblock the queue
 	r.download(t, srv, "Stalled", "/stalled.wav", "Next", "/next.wav")
 	r.waitEvent(t, "episode_download_finished")

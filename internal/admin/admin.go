@@ -31,7 +31,7 @@ type Handler struct {
 type Deps struct {
 	TaxonomyChanged func()                                         // drops the catalog's filter data after a tag or genre edit
 	ItemChanged     func(ctx context.Context, itemID string) error // writes the metadata file and sends item_updated
-	WatcherUpdate   func(libraryID, path, kind string)             // applies one watcher notification (add, unlink, rename)
+	WatcherUpdate   func(libraryID, path, oldPath, kind string)    // applies one watcher notification (add, unlink, rename)
 }
 
 // New returns a Handler. getenv supplies ALLOW_IFRAME (os.Getenv in production).
@@ -120,6 +120,6 @@ func (h *Handler) updateWatchedPath(w http.ResponseWriter, r *http.Request) erro
 	if body.LibraryID == "" || body.Path == "" || !validType {
 		return httpx.BadRequest("")
 	}
-	h.deps.WatcherUpdate(body.LibraryID, body.Path, body.Type)
+	h.deps.WatcherUpdate(body.LibraryID, body.Path, body.OldPath, body.Type)
 	return httpx.Status(w, http.StatusOK)
 }

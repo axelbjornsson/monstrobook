@@ -55,7 +55,7 @@ func newEnv(t *testing.T) *env {
 	New(e.d, e.store, cfg, func(k string) string { return e.getenv[k] }, Deps{
 		TaxonomyChanged: func() { e.taxonomy++ },
 		ItemChanged:     func(_ context.Context, id string) error { e.touched = append(e.touched, id); return nil },
-		WatcherUpdate:   func(l, p, k string) { e.watched = append(e.watched, l+"|"+p+"|"+k) },
+		WatcherUpdate:   func(l, p, old, k string) { e.watched = append(e.watched, l+"|"+p+"|"+old+"|"+k) },
 	}).Routes(e.mux)
 	return e
 }
@@ -137,7 +137,7 @@ func TestStatsCachePurgeAndWatcher(t *testing.T) {
 			t.Errorf("%s: status %d, want %d", body, w.Code, status)
 		}
 	}
-	if !reflect.DeepEqual(e.watched, []string{"lib|/new|rename"}) {
+	if !reflect.DeepEqual(e.watched, []string{"lib|/new|/old|rename"}) {
 		t.Fatalf("watcher calls %v", e.watched)
 	}
 }

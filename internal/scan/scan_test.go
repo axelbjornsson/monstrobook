@@ -1678,7 +1678,7 @@ func TestScanMetadataJSONExplicitAbridgedMultiSeriesAndRescanItemUpdated(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameLen := fmt.Sprintf(`{"title":"Multi Book","explicit":false,"abridged":false,"series":["Third #3"]}`)
+	sameLen := `{"title":"Multi Book","explicit":false,"abridged":false,"series":["Third #3"]}`
 	if err := os.WriteFile(inFolder, []byte(sameLen+strings.Repeat(" ", int(origStat.Size())-len(sameLen))), 0o644); err != nil {
 		t.Fatal(err)
 	}

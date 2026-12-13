@@ -348,3 +348,152 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(b)
 }
+
+func TestRecoverInterruptedRestoreAndPreviousGuard(t *testing.T) {
+	t.Run("swapping journal rolls back previous targets", func(t *testing.T) {
+		cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata")}
+		d, err := OpenDatabase(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := insertTestRoot(d, cfg, "original-user", "pw-orig"); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+		dbPath := db.FilePath(cfg.ConfigPath)
+		itemsDir := cfg.Dirs().Items
+		if err := os.MkdirAll(itemsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(itemsDir, "keep.txt"), []byte("orig"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate crash mid-swap: live DB moved to .restore-previous, items partially replaced.
+		if err := os.Rename(dbPath, dbPath+previousSuffix); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(itemsDir, itemsDir+previousSuffix); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(itemsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(itemsDir, "partial.txt"), []byte("bad"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeRestoreJournal(restoreJournalPath(cfg.ConfigPath), restoreJournal{
+			Phase:   "swapping",
+			Targets: []string{dbPath, itemsDir, cfg.Dirs().Authors},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		reopened, err := OpenDatabase(cfg)
+		if err != nil {
+			t.Fatalf("OpenDatabase after interrupted swap: %v", err)
+		}
+		defer reopened.Close()
+		var username string
+		if err := reopened.Get(context.Background(), &username, `SELECT username FROM users WHERE id = 'root-test'`); err != nil {
+			t.Fatalf("original user missing after rollback: %v", err)
+		}
+		if username != "original-user" {
+			t.Fatalf("username = %q, want original-user", username)
+		}
+		if body := readFile(t, filepath.Join(itemsDir, "keep.txt")); body != "orig" {
+			t.Fatalf("items keep.txt = %q, want orig", body)
+		}
+		if _, err := os.Stat(restoreJournalPath(cfg.ConfigPath)); !os.IsNotExist(err) {
+			t.Fatalf("restore journal not cleaned up: %v", err)
+		}
+	})
+
+	t.Run("committed journal cleans up previous targets", func(t *testing.T) {
+		cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata")}
+		d, err := OpenDatabase(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+		dbPath := db.FilePath(cfg.ConfigPath)
+		if err := os.WriteFile(dbPath+previousSuffix, []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeRestoreJournal(restoreJournalPath(cfg.ConfigPath), restoreJournal{
+			Phase:   "committed",
+			Targets: []string{dbPath},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := OpenDatabase(cfg)
+		if err != nil {
+			t.Fatalf("OpenDatabase after committed journal: %v", err)
+		}
+		defer reopened.Close()
+		if _, err := os.Stat(dbPath + previousSuffix); !os.IsNotExist(err) {
+			t.Fatalf("previous backup file not cleaned up: %v", err)
+		}
+	})
+
+	t.Run("missing db with restore-previous refuses fresh install", func(t *testing.T) {
+		cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata")}
+		if err := os.MkdirAll(cfg.ConfigPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(db.FilePath(cfg.ConfigPath)+previousSuffix, []byte("real-db"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenDatabase(cfg); err == nil {
+			t.Fatal("OpenDatabase created fresh DB despite .restore-previous")
+		}
+	})
+}
+
+func TestHTTPRestoreApplyDoesNotSelfDeadlock(t *testing.T) {
+	cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata"), JWTSecret: "http-restore-secret"}
+	manager, _ := newTestManager(t, cfg, "root-user", "root-pass")
+	defer manager.Close()
+
+	token := makeToken(t, cfg.JWTSecret, `{"userId":"root-test","username":"root-user","type":"access","exp":4102444800}`)
+	createReq := httptest.NewRequest(http.MethodPost, "/api/backups", nil)
+	createReq.Header.Set("Authorization", "Bearer "+token)
+	createW := httptest.NewRecorder()
+	manager.ServeHTTP(createW, createReq)
+	if createW.Code != http.StatusOK {
+		t.Fatalf("POST /api/backups = %d %s", createW.Code, createW.Body.String())
+	}
+	var created struct {
+		Backups []struct {
+			ID string `json:"id"`
+		} `json:"backups"`
+	}
+	if err := json.Unmarshal(createW.Body.Bytes(), &created); err != nil || len(created.Backups) == 0 {
+		t.Fatalf("decode backups: err=%v body=%s", err, createW.Body.String())
+	}
+
+	applyDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		applyReq := httptest.NewRequest(http.MethodGet, "/api/backups/"+created.Backups[0].ID+"/apply", nil)
+		applyReq.Header.Set("Authorization", "Bearer "+token)
+		applyW := httptest.NewRecorder()
+		manager.ServeHTTP(applyW, applyReq)
+		applyDone <- applyW
+	}()
+
+	select {
+	case w := <-applyDone:
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /api/backups/{id}/apply = %d %s", w.Code, w.Body.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("HTTP backup apply deadlocked on Manager.ServeHTTP borrow")
+	}
+
+	if got := loginStatus(manager, "root-user", "root-pass"); got != http.StatusOK {
+		t.Fatalf("login after HTTP restore = %d, want 200", got)
+	}
+}

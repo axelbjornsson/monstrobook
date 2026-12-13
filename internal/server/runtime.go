@@ -133,7 +133,13 @@ func (rt *Runtime) build(getenv func(string) string, restore backup.Restore) (er
 	adm := admin.New(rt.data, rt.settings, cfg, getenv, admin.Deps{
 		TaxonomyChanged: func() { filters.Invalidate("") },
 		ItemChanged:     items.ItemChanged,
-		WatcherUpdate:   rt.scanner.UpdateWatchedPath,
+		WatcherUpdate: func(libraryID, path, oldPath, kind string) {
+			if kind == "rename" && oldPath != "" {
+				rt.scanner.UpdateWatchedPathRename(libraryID, path, oldPath)
+				return
+			}
+			rt.scanner.UpdateWatchedPath(libraryID, path, kind)
+		},
 	})
 	backups, err := backup.New(rt.settings, cfg, getenv, emit, notifier.TriggerEvent, restore)
 	if err != nil {
