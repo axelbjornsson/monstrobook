@@ -179,27 +179,60 @@ type adminProgress struct {
 
 func (h *Handler) withMedia(ctx context.Context, progress []playback.ProgressView) ([]adminProgress, error) {
 	out := make([]adminProgress, len(progress))
+	var bookIDs, episodeIDs []string
+	seenBook := map[string]struct{}{}
+	seenEpisode := map[string]struct{}{}
 	for i, p := range progress {
 		out[i].ProgressView = p
-		var row struct {
-			Title     *string `db:"title"`
-			Subtitle  *string `db:"subtitle"`
-			CoverPath *string `db:"coverPath"`
-			UpdatedAt db.Time `db:"updatedAt"`
-		}
-		query := `SELECT title, NULL AS subtitle, coverPath, updatedAt FROM books WHERE id = ?`
-		if p.MediaItemType == "podcastEpisode" {
-			query = `SELECT pe.title AS title, po.title AS subtitle, po.coverPath AS coverPath, po.updatedAt AS updatedAt
-FROM podcastEpisodes pe LEFT JOIN podcasts po ON po.id = pe.podcastId WHERE pe.id = ?`
-		}
-		err := h.db.Get(ctx, &row, query, p.MediaItemID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if p.MediaItemID == "" {
 			continue
 		}
-		if err != nil {
+		if p.MediaItemType == "podcastEpisode" {
+			if _, ok := seenEpisode[p.MediaItemID]; !ok {
+				seenEpisode[p.MediaItemID] = struct{}{}
+				episodeIDs = append(episodeIDs, p.MediaItemID)
+			}
+		} else {
+			if _, ok := seenBook[p.MediaItemID]; !ok {
+				seenBook[p.MediaItemID] = struct{}{}
+				bookIDs = append(bookIDs, p.MediaItemID)
+			}
+		}
+	}
+	type mediaRow struct {
+		ID        string  `db:"id"`
+		Title     *string `db:"title"`
+		Subtitle  *string `db:"subtitle"`
+		CoverPath *string `db:"coverPath"`
+		UpdatedAt db.Time `db:"updatedAt"`
+	}
+	bookInfo := make(map[string]*mediaInfo, len(bookIDs))
+	for chunk := range slices.Chunk(bookIDs, 500) {
+		var rows []mediaRow
+		if err := h.db.Select(ctx, &rows, `SELECT id, title, NULL AS subtitle, coverPath, updatedAt FROM books WHERE id IN (?)`, chunk); err != nil {
 			return nil, err
 		}
-		out[i].mediaInfo = &mediaInfo{row.Title, row.Subtitle, row.CoverPath, iso(row.UpdatedAt)}
+		for _, r := range rows {
+			bookInfo[r.ID] = &mediaInfo{r.Title, r.Subtitle, r.CoverPath, iso(r.UpdatedAt)}
+		}
+	}
+	episodeInfo := make(map[string]*mediaInfo, len(episodeIDs))
+	for chunk := range slices.Chunk(episodeIDs, 500) {
+		var rows []mediaRow
+		if err := h.db.Select(ctx, &rows, `SELECT pe.id AS id, pe.title AS title, po.title AS subtitle, po.coverPath AS coverPath, po.updatedAt AS updatedAt
+FROM podcastEpisodes pe LEFT JOIN podcasts po ON po.id = pe.podcastId WHERE pe.id IN (?)`, chunk); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			episodeInfo[r.ID] = &mediaInfo{r.Title, r.Subtitle, r.CoverPath, iso(r.UpdatedAt)}
+		}
+	}
+	for i, p := range progress {
+		if p.MediaItemType == "podcastEpisode" {
+			out[i].mediaInfo = episodeInfo[p.MediaItemID]
+		} else {
+			out[i].mediaInfo = bookInfo[p.MediaItemID]
+		}
 	}
 	return out, nil
 }

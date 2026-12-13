@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"monstrobook/internal/auth"
@@ -31,9 +32,27 @@ func (s *Scanner) batchScan(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || len(body.LibraryItemIDs) == 0 {
 		return httpx.BadRequest("")
 	}
-	var found []db.LibraryItem
-	if err := s.db.Select(r.Context(), &found, `SELECT * FROM libraryItems WHERE id IN (?)`, body.LibraryItemIDs); err != nil {
-		return httpx.Internal("", err)
+	type scanTarget struct {
+		ID     string  `db:"id"`
+		IsFile db.Bool `db:"isFile"`
+	}
+	// Deduplicate before chunking so duplicate IDs across chunk boundaries do
+	// not trigger redundant rescans.
+	unique := make([]string, 0, len(body.LibraryItemIDs))
+	seen := make(map[string]struct{}, len(body.LibraryItemIDs))
+	for _, id := range body.LibraryItemIDs {
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			unique = append(unique, id)
+		}
+	}
+	var found []scanTarget
+	for chunk := range slices.Chunk(unique, 500) {
+		var rows []scanTarget
+		if err := s.db.Select(r.Context(), &rows, `SELECT id, isFile FROM libraryItems WHERE id IN (?)`, chunk); err != nil {
+			return httpx.Internal("", err)
+		}
+		found = append(found, rows...)
 	}
 	if len(found) == 0 {
 		return httpx.BadRequest("")

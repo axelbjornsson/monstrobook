@@ -97,6 +97,8 @@ func (h *Handler) history(w http.ResponseWriter, r *http.Request, user *auth.Pri
 	perPage := httpx.QueryInt(r, "itemsPerPage", 10)
 	if perPage < 1 {
 		perPage = 10
+	} else if perPage > 1000 {
+		perPage = 1000
 	}
 	page := max(httpx.QueryInt(r, "page", 0), 0)
 	where, args := "", []any{}

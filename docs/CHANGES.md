@@ -51,6 +51,7 @@ rewrite (`git log 7051b3e5..HEAD`).
 
 ## Playback
 
+- `GET /api/sessions` clamps `itemsPerPage` at `1000`.
 - Local-sync timestamps are numbers or numeric strings; other types read as 0.
 - Local-sync replays whose `updatedAt` is strictly older than an existing stored
   session row with the same `id` are ignored (`progressSynced: false`) without

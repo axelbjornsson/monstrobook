@@ -351,7 +351,9 @@ func (e *shelfEnv) recentSeries() (any, int, int, error) {
 	for i, row := range rows {
 		entries[i] = seriesShelfEntry{seriesView: newSeriesView(row, e.prefixes), RSSFeed: feeds[row.ID], Books: []item.Minified{}}
 		for _, id := range bookIDs[row.ID] {
-			entries[i].Books = append(entries[i].Books, byID[id])
+			if book, ok := byID[id]; ok {
+				entries[i].Books = append(entries[i].Books, book)
+			}
 		}
 	}
 	return entries, len(entries), total, nil

@@ -154,13 +154,11 @@ func (h *Handler) deleteRows(ctx context.Context, refs []itemRef) (Removal, erro
 		return Removal{}, err
 	}
 	mediaIDs := append(slices.Clone(bookIDs), episodes...)
-	for _, id := range itemIDs {
-		closed, err := h.closeFeeds(ctx, id)
-		if err != nil {
-			return Removal{}, err
-		}
-		rem.closedFeeds = append(rem.closedFeeds, closed...)
+	closed, err := h.closeFeeds(ctx, itemIDs)
+	if err != nil {
+		return Removal{}, err
 	}
+	rem.closedFeeds = closed
 	if err = execIn(ctx, h.db, `DELETE FROM mediaProgresses WHERE mediaItemId IN (?)`, mediaIDs); err != nil {
 		return Removal{}, err
 	}
