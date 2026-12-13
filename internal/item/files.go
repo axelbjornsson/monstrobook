@@ -38,8 +38,13 @@ func fileKind(f db.FileMetadata) string { return media.KindOf("." + strings.Trim
 // inLibrary reports whether target, with symlinks resolved, lies inside one of
 // the library's folders. Files are served and removed only from there.
 func (h *Handler) inLibrary(ctx context.Context, target, libraryID string) bool {
+	return WithinLibrary(ctx, h.db, target, libraryID)
+}
+
+// WithinLibrary is inLibrary for other packages (public share downloads).
+func WithinLibrary(ctx context.Context, d *db.DB, target, libraryID string) bool {
 	var roots []string
-	if err := h.db.Select(ctx, &roots, `SELECT path FROM libraryFolders WHERE libraryId = ? AND path IS NOT NULL`, libraryID); err != nil {
+	if err := d.Select(ctx, &roots, `SELECT path FROM libraryFolders WHERE libraryId = ? AND path IS NOT NULL`, libraryID); err != nil {
 		slog.Error("folders of library", "library", libraryID, "error", err)
 		return false
 	}
@@ -261,8 +266,11 @@ func (h *Handler) downloadItem(w http.ResponseWriter, r *http.Request, user *aut
 	if a := it.Access(); !user.CanAccessItem(a.LibraryID, a.Explicit, a.Tags) || !user.CanDownload() {
 		return httpx.Forbidden()
 	}
+	if db.Val(it.Path) == "" { // Clean("") is "."; never serve the working directory
+		return httpx.NotFound()
+	}
 	path := filepath.Clean(db.Val(it.Path))
-	if path == "" || !h.inLibrary(r.Context(), path, db.Val(it.LibraryID)) {
+	if !h.inLibrary(r.Context(), path, db.Val(it.LibraryID)) {
 		return httpx.NotFound()
 	}
 	if it.IsFile {
@@ -285,13 +293,14 @@ func (h *Handler) downloadItem(w http.ResponseWriter, r *http.Request, user *aut
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush() // no Content-Length: the archive is streamed
 	}
-	zipFolder(w, path)
+	ZipFolder(w, path)
 	return nil
 }
 
-// zipFolder writes the files under root to w as a stored zip. The status is
-// already sent, so a failure is logged and ends the archive.
-func zipFolder(w http.ResponseWriter, root string) {
+// ZipFolder writes the regular files under root to w as a stored zip, skipping
+// symlinks and special files. The status is already sent, so a failure is
+// logged and ends the archive.
+func ZipFolder(w http.ResponseWriter, root string) {
 	archive := zip.NewWriter(w)
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {

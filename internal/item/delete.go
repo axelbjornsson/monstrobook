@@ -3,6 +3,7 @@ package item
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -218,6 +219,9 @@ func within(target string, roots []string) bool {
 }
 
 func resolve(path string) (string, error) {
+	if path == "" { // Abs("") is the working directory, never a library path
+		return "", errors.New("empty path")
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err

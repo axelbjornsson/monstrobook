@@ -40,6 +40,11 @@ rewrite (`git log 7051b3e5..HEAD`).
 - Cover uploads are capped at 64 MiB; uploads and backup uploads at 20 GiB;
   cover and author image downloads at 10 MiB.
 - Raw covers are served only from library folders and the item metadata folder.
+- Public share downloads are served only from inside the library's folders, and
+  a shared folder streams a stored zip of its regular files (symlinks and
+  special files skipped), like item downloads.
+- Remote cover and author images are rejected when the `Content-Type` is SVG,
+  including `image/svg+xml; charset=utf-8` and other casings.
 - Custom metadata providers go through the SSRF guard.
 - One deletion implementation (in `item`) serves item, library, library-issues
   and folder removal.
