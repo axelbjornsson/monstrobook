@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -965,5 +966,32 @@ func TestCoverSearchBuiltInProviderErrors(t *testing.T) {
 				t.Errorf("GET /api/search/covers = %d %s, want 200 {\"results\":[]}", cw.Code, cw.Body)
 			}
 		})
+	}
+}
+
+func TestRateLimiterDoesNotAdvanceOnCancelledOrExpiredContext(t *testing.T) {
+	l := &rateLimiter{minInterval: time.Second}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 50 {
+		if err := l.wait(cancelled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("wait(cancelled) = %v, want context.Canceled", err)
+		}
+	}
+	if !l.next.IsZero() {
+		t.Fatalf("cancelled contexts advanced limiter.next to %v", l.next)
+	}
+	// First valid call succeeds immediately, advancing l.next by 1s.
+	if err := l.wait(context.Background()); err != nil {
+		t.Fatalf("first wait failed: %v", err)
+	}
+	before := l.next
+	short, stop := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer stop()
+	if err := l.wait(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait(short) = %v, want context.DeadlineExceeded", err)
+	}
+	if !l.next.Equal(before) {
+		t.Fatalf("expired deadline advanced limiter.next from %v to %v", before, l.next)
 	}
 }
