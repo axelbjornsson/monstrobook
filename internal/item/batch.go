@@ -89,15 +89,21 @@ func (h *Handler) batchDelete(w http.ResponseWriter, r *http.Request, user *auth
 	if r.URL.Query().Get("hard") == "1" {
 		files = h.removeFiles
 	}
+	touched := make(map[string]struct{})
+	defer func() {
+		for libID := range touched {
+			h.deps.Filters.Invalidate(libID)
+		}
+	}()
 	for _, ref := range refs {
 		rem, err := h.deleteItem(ctx, ref, files)
 		if err != nil {
 			return httpx.Internal("database write failed", err)
 		}
+		touched[ref.LibraryID] = struct{}{}
 		h.sweepSeries(ctx, rem.series) // series before authors (js:610-615)
 		h.sweepAuthors(ctx, rem.authors)
 	}
-	h.deps.Filters.Invalidate(refs[0].LibraryID)
 	return httpx.Status(w, http.StatusOK)
 }
 

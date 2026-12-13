@@ -134,6 +134,7 @@ func (h *Handler) editNarrator(w http.ResponseWriter, r *http.Request, scope Sco
 		if err := h.db.Select(ctx, &books, `SELECT li.id AS itemId, b.id AS bookId, b.narrators FROM books b JOIN libraryItems li ON li.mediaId=b.id WHERE li.libraryId = ? AND EXISTS(SELECT 1 FROM json_each(COALESCE(b.narrators,'[]')) WHERE json_each.value = ?)`, scope.ID, oldName); err != nil {
 			return err
 		}
+		now := db.Now()
 		for _, book := range books {
 			next := slices.DeleteFunc(slices.Clone(book.Narrators.V), func(name string) bool { return name == oldName })
 			if newName != "" && !slices.Contains(next, newName) {
@@ -142,7 +143,10 @@ func (h *Handler) editNarrator(w http.ResponseWriter, r *http.Request, scope Sco
 			if next == nil {
 				next = []string{}
 			}
-			if _, err := h.db.Exec(ctx, `UPDATE books SET narrators = ?, updatedAt = ? WHERE id = ?`, db.JSON[[]string]{V: next}, db.Now(), book.BookID); err != nil {
+			if _, err := h.db.Exec(ctx, `UPDATE books SET narrators = ?, updatedAt = ? WHERE id = ?`, db.JSON[[]string]{V: next}, now, book.BookID); err != nil {
+				return err
+			}
+			if _, err := h.db.Exec(ctx, `UPDATE libraryItems SET updatedAt = ? WHERE id = ?`, now, book.ItemID); err != nil {
 				return err
 			}
 		}
@@ -155,6 +159,11 @@ func (h *Handler) editNarrator(w http.ResponseWriter, r *http.Request, scope Sco
 		itemIDs := make([]string, len(books))
 		for i, book := range books {
 			itemIDs[i] = book.ItemID
+			if h.deps.Items != nil {
+				if err := h.deps.Items.WriteMetadata(ctx, book.ItemID); err != nil {
+					return httpx.Internal("metadata file write failed", err)
+				}
+			}
 		}
 		if loaded, err := item.Load(ctx, h.db, itemIDs, item.Options{Episodes: true}); err == nil && len(loaded) > 0 {
 			prefixes := h.settings.Server().SortingPrefixes

@@ -229,7 +229,7 @@ func TestCollectionDeleteRemovesEntriesKeepsBooks(t *testing.T) {
 		t.Fatal("deleting a collection deleted books")
 	}
 	ev := r.take()
-	if len(ev) != 1 || ev[0].event != "collection_removed" || ev[0].audience != "owner" {
+	if len(ev) != 1 || ev[0].event != "collection_removed" || ev[0].audience != events.AllUsers {
 		t.Fatalf("events %+v", ev)
 	}
 	// The hub filters by libraryId, which only a generic object exposes.
@@ -523,5 +523,57 @@ func TestPageOfOverflowAndPlaylistAccessControl(t *testing.T) {
 	rec := r.doAs(restricted, "GET", "/api/playlists/pl-kid", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"items":[]`) {
 		t.Fatalf("GET playlist with explicit item = %d %s, want 200 with empty items", rec.Code, rec.Body)
+	}
+}
+
+func TestPlaylistAddUsesMaxOrderAfterBatchRemove(t *testing.T) {
+	r := newRig(t)
+	r.addBook("item-3", "book-3", "Third", false)
+	r.addBook("item-4", "book-4", "Fourth", false)
+	r.playlist("pl", "book-1", "book-2", "book-3")
+
+	if w := r.do("owner", "POST", "/api/playlists/pl/batch/remove", `{"items":[{"libraryItemId":"item-2"}]}`); w.Code != 200 {
+		t.Fatalf("batch remove: %d %s", w.Code, w.Body)
+	}
+	if w := r.do("owner", "POST", "/api/playlists/pl/batch/add", `{"items":[{"libraryItemId":"item-4"}]}`); w.Code != 200 {
+		t.Fatalf("batch add: %d %s", w.Code, w.Body)
+	}
+	if got := r.count(`SELECT "order" FROM playlistMediaItems WHERE playlistId='pl' AND mediaItemId='book-4'`); got != 4 {
+		t.Fatalf("book-4 order = %d, want 4 (maxOrder + 1)", got)
+	}
+}
+
+func TestCollectionUpdateRereadsInTxAndEmitsToAll(t *testing.T) {
+	r := newRig(t)
+	r.collection("col", "book-1")
+	c := r.h.collectionSpec()
+	owner := principal("owner", true, true, true)
+	req := httptest.NewRequest("PATCH", "/api/collections/col", nil)
+
+	// Simulate a concurrent update committing after openBody but before c.update's tx.
+	r.exec(`UPDATE collections SET description = 'Concurrent' WHERE id = 'col'`)
+	w := httptest.NewRecorder()
+	if err := c.update(w, req, owner, "col", db.Ptr("Renamed"), nil, nil, -1, nil); err != nil {
+		t.Fatalf("c.update: %v", err)
+	}
+	var got struct {
+		Name        string  `db:"name"`
+		Description *string `db:"description"`
+	}
+	if err := r.db.Get(context.Background(), &got, `SELECT name, description FROM collections WHERE id = 'col'`); err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "Renamed" || db.Val(got.Description) != "Concurrent" {
+		t.Fatalf("got name=%q description=%q, want Renamed / Concurrent", got.Name, db.Val(got.Description))
+	}
+	ev := r.take()
+	if len(ev) != 1 || ev[0].event != "collection_updated" || ev[0].audience != events.AllUsers {
+		t.Fatalf("events = %+v, want collection_updated to AllUsers", ev)
+	}
+
+	// Deleting the collection before tx runs returns 404 from re-read inside tx.
+	r.exec(`DELETE FROM collections WHERE id='col'`)
+	if w := r.do("owner", "PATCH", "/api/collections/col", `{"name":"Gone"}`); w.Code != 404 {
+		t.Fatalf("patch deleted: %d, want 404", w.Code)
 	}
 }

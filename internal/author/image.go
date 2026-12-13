@@ -67,9 +67,10 @@ func (h *Handler) saveImage(ctx context.Context, authorID, imageURL string) (str
 	return dest, nil
 }
 
-// download fetches an http(s) image into dest: a 2xx image/* response that is
-// not SVG (fileUtils.downloadImageFile). A failed download leaves no file.
-func (h *Handler) download(ctx context.Context, rawURL, dest string) (err error) {
+// download fetches an http(s) image into dest via a sibling temp file: a 2xx
+// image/* response that is not SVG (fileUtils.downloadImageFile). A failed
+// download leaves no file.
+func (h *Handler) download(ctx context.Context, rawURL, dest string) error {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -91,26 +92,40 @@ func (h *Handler) download(ctx context.Context, rawURL, dest string) (err error)
 	if resp.ContentLength > maxImageBytes {
 		return errImageTooLarge
 	}
-	file, err := os.Create(dest)
+	tmp, err := os.CreateTemp(filepath.Dir(dest), "author-*.tmp")
 	if err != nil {
 		return err
 	}
+	temp := tmp.Name()
+	closed := false
+	cleanup := true
 	defer func() {
-		if closeErr := file.Close(); err == nil {
-			err = closeErr
+		if !closed {
+			_ = tmp.Close()
 		}
-		if err != nil {
-			_ = os.Remove(dest) // a failed download leaves no file
+		if cleanup {
+			_ = os.Remove(temp) // a failed download leaves no file
 		}
 	}()
 	// One byte past the cap tells an oversized body from one of exactly the cap.
-	written, err := io.Copy(file, io.LimitReader(resp.Body, maxImageBytes+1))
+	written, err := io.Copy(tmp, io.LimitReader(resp.Body, maxImageBytes+1))
 	if err != nil {
 		return err
 	}
 	if written > maxImageBytes {
 		return errImageTooLarge
 	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	closed = true
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp, dest); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 
@@ -160,15 +175,22 @@ func (h *Handler) uploadImage(w http.ResponseWriter, r *http.Request, user *auth
 	if !strings.HasPrefix(imageURL, "http:") && !strings.HasPrefix(imageURL, "https:") {
 		return httpx.BadRequest(fmt.Sprintf(`Invalid request payload. Invalid url "%v"`, body.URL))
 	}
+	oldPath := db.Val(a.ImagePath)
 	path, err := h.saveImage(ctx, a.ID, imageURL)
 	if err != nil {
 		return httpx.BadRequest(message(err))
 	}
-	if db.Val(a.ImagePath) != "" {
-		h.purgeImageCache(a.ID)
-	}
 	a.ImagePath = &path
-	return h.imageSaved(w, r, a)
+	return h.imageSaved(w, r, a, func() {
+		if oldPath != "" {
+			h.purgeImageCache(a.ID)
+			if oldPath != path {
+				if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					slog.Warn("remove old author image", "path", oldPath, "error", err)
+				}
+			}
+		}
+	})
 }
 
 // deleteImage is AuthorController.deleteImage (js:313-329).
@@ -180,18 +202,34 @@ func (h *Handler) deleteImage(w http.ResponseWriter, r *http.Request, user *auth
 	if db.Val(a.ImagePath) == "" {
 		return httpx.BadRequest("Author has no image path set")
 	}
-	h.purgeImageCache(a.ID)
-	if err := os.Remove(*a.ImagePath); err != nil && !errors.Is(err, os.ErrNotExist) { // CoverManager.removeFile
-		return httpx.Internal("", err)
-	}
+	oldPath := *a.ImagePath
 	a.ImagePath = nil
-	return h.imageSaved(w, r, a)
+	return h.imageSaved(w, r, a, func() {
+		h.purgeImageCache(a.ID)
+		if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) { // CoverManager.removeFile
+			slog.Warn("remove author image", "path", oldPath, "error", err)
+		}
+	})
+}
+
+// removeAuthorImages purges cached resizes and removes the author's image file
+// after the DB change has committed.
+func (h *Handler) removeAuthorImages(a db.Author) {
+	h.purgeImageCache(a.ID)
+	if path := db.Val(a.ImagePath); path != "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("remove author image", "path", path, "error", err)
+		}
+	}
 }
 
 // imageSaved stores the author's new image path and answers {author}.
-func (h *Handler) imageSaved(w http.ResponseWriter, r *http.Request, a db.Author) error {
+func (h *Handler) imageSaved(w http.ResponseWriter, r *http.Request, a db.Author, afterSave func()) error {
 	if err := h.save(r.Context(), &a, "imagePath"); err != nil {
 		return httpx.Internal("database write failed", err)
+	}
+	if afterSave != nil {
+		afterSave()
 	}
 	if err := h.announce(r.Context(), a); err != nil {
 		return httpx.Internal("database read failed", err)

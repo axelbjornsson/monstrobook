@@ -116,7 +116,7 @@ func (h *Handler) collectionSpec() container[db.Collection, collectionView] {
 		libraryID: func(r db.Collection) string { return db.Val(r.LibraryID) },
 		metaPtrs:  func(r *db.Collection) (**string, **string, *db.Time) { return &r.Name, &r.Description, &r.UpdatedAt },
 		viewOf:    h.collectionViewOf,
-		emit:      func(userID string, v collectionView, ev string) { h.emit.ToUser(userID, ev, v) },
+		emit:      func(_ string, v collectionView, ev string) { h.emit.ToAll(ev, v) },
 	}
 }
 
@@ -279,7 +279,7 @@ func (h *Handler) updateCollection(w http.ResponseWriter, r *http.Request, user 
 	for i, id := range req.Books {
 		wanted[i] = refs[id].MediaID
 	}
-	return c.update(w, r, user, row, row.ID, req.Name, req.Description, wanted, -1, nil)
+	return c.update(w, r, user, row.ID, req.Name, req.Description, wanted, -1, nil)
 }
 
 // deleteCollection serves DELETE /api/collections/{id} (delete permission);

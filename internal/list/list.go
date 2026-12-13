@@ -168,18 +168,22 @@ func (c container[R, V]) create(w http.ResponseWriter, r *http.Request, user *au
 	return c.finish(w, r, user, id, c.kind+"_added", nil)
 }
 
-func (c container[R, V]) update(w http.ResponseWriter, r *http.Request, user *auth.Principal, row R, id string, reqName, reqDesc *string, wanted []string, missing int, beforeReorder func(context.Context) error) error {
+func (c container[R, V]) update(w http.ResponseWriter, r *http.Request, user *auth.Principal, id string, reqName, reqDesc *string, wanted []string, missing int, beforeReorder func(context.Context) error) error {
 	metaChanged, moved := false, false
 	err := c.h.db.Tx(r.Context(), func(ctx context.Context) error {
+		row, err := c.open(ctx, user, id, opUpdate)
+		if err != nil {
+			return err
+		}
 		name, desc, updatedAt := c.metaPtrs(&row)
 		metaChanged = patchListMeta(name, desc, reqName, reqDesc, c.clearEmptyDesc)
+		moved = false
 		if len(wanted) > 0 {
 			if beforeReorder != nil {
 				if err := beforeReorder(ctx); err != nil {
 					return err
 				}
 			}
-			var err error
 			if moved, err = c.links.reorder(ctx, c.h.db, id, wanted, missing); err != nil {
 				return err
 			}
@@ -417,14 +421,14 @@ func (t linkTable) list(ctx context.Context, d *db.DB, owner string) ([]link, er
 }
 
 // append inserts entries into owner starting at order have + 1.
-func (t linkTable) append(ctx context.Context, d *db.DB, owner string, have int, entries []newEntry) error {
+func (t linkTable) append(ctx context.Context, d *db.DB, owner string, have int64, entries []newEntry) error {
 	now := db.Now()
 	for i, e := range entries {
 		id, err := ids.New()
 		if err != nil {
 			return err
 		}
-		order := int64(have + i + 1)
+		order := have + int64(i) + 1
 		if t.table == collectionLinks.table {
 			err = d.Insert(ctx, t.table, &db.CollectionBook{ID: id, Order: &order, CreatedAt: now, BookID: &e.mediaID, CollectionID: &owner})
 		} else {
@@ -446,8 +450,12 @@ func (t linkTable) add(ctx context.Context, d *db.DB, owner string, entries []ne
 		return 0, err
 	}
 	seen := make(map[string]bool, len(links)+len(entries))
+	maxOrder := int64(0)
 	for _, l := range links {
 		seen[l.MediaID] = true
+		if l.Order > maxOrder {
+			maxOrder = l.Order
+		}
 	}
 	fresh := make([]newEntry, 0, len(entries))
 	for _, e := range entries {
@@ -460,7 +468,7 @@ func (t linkTable) add(ctx context.Context, d *db.DB, owner string, entries []ne
 		seen[e.mediaID] = true
 		fresh = append(fresh, e)
 	}
-	if err := t.append(ctx, d, owner, len(links), fresh); err != nil {
+	if err := t.append(ctx, d, owner, maxOrder, fresh); err != nil {
 		return 0, err
 	}
 	return len(fresh), nil

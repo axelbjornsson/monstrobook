@@ -207,6 +207,7 @@ func (h *Handler) updateEbookStatus(w http.ResponseWriter, r *http.Request, user
 	if err != nil {
 		return httpx.Internal("database write failed", err)
 	}
+	h.deps.Filters.Invalidate(ref.LibraryID)
 	if err := h.announceHTTP(ctx, ref.ID); err != nil {
 		return err
 	}

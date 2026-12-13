@@ -6,6 +6,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 
 	"monstrobook/internal/httpx"
 	"monstrobook/internal/item"
@@ -25,21 +29,34 @@ func (h *Handler) deleteItem(ctx context.Context, itemID string) (item.Removal, 
 	return rem, err
 }
 
-// removeFolderItems deletes the items of a removed folder one by one, sweeping
-// the authors and series each leaves empty.
-func (h *Handler) removeFolderItems(ctx context.Context, folderID string) error {
-	itemIDs, err := selectAll[string](ctx, h.db, `SELECT id FROM libraryItems WHERE libraryFolderId = ?`, folderID)
-	if err != nil {
-		return err
+func (h *Handler) authorImageCacheDir() string {
+	if h.deps.ImageCacheDir != "" {
+		return h.deps.ImageCacheDir
 	}
-	for _, id := range itemIDs {
-		rem, err := h.deleteItem(ctx, id)
-		if err != nil {
-			return err
+	if h.deps.Items != nil {
+		if coverCache := h.deps.Items.CoverCacheDir(); coverCache != "" && filepath.Base(coverCache) == "covers" {
+			return filepath.Join(filepath.Dir(coverCache), "images")
 		}
-		h.deps.Items.Sweep(ctx, rem)
 	}
-	return nil
+	return ""
+}
+
+func (h *Handler) purgeAuthorImageCache(authorID string) {
+	cacheDir := h.authorImageCacheDir()
+	if cacheDir == "" || authorID == "" {
+		return
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), authorID) {
+			if err := os.Remove(filepath.Join(cacheDir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				slog.Error("remove cached author image", "file", entry.Name(), "error", err)
+			}
+		}
+	}
 }
 
 // remove is DELETE /api/libraries/{id} (LibraryController.delete, js:535-595):
@@ -56,15 +73,41 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return httpx.Internal("database read failed", err)
 	}
-	itemIDs, err := selectAll[string](ctx, h.db, `SELECT id FROM libraryItems WHERE libraryId = ?`, id)
-	if err != nil {
-		return httpx.Internal("database read failed", err)
-	}
-	slog.Info("removing library items in library", "items", len(itemIDs), "library", view.Name) // LibraryController.js:557
 	var rem item.Removal
-	err = h.db.Tx(ctx, func(ctx context.Context) (err error) {
+	var authors []struct {
+		ID        string `db:"id"`
+		ImagePath string `db:"imagePath"`
+	}
+	var itemCount int
+	err = h.db.Tx(ctx, func(ctx context.Context) error {
+		itemIDs, err := selectAll[string](ctx, h.db, `SELECT id FROM libraryItems WHERE libraryId = ?`, id)
+		if err != nil {
+			return err
+		}
+		itemCount = len(itemIDs)
 		if rem, err = h.deps.Items.DeleteRows(ctx, itemIDs); err != nil {
 			return err
+		}
+		if err := h.db.Select(ctx, &authors, `SELECT id, COALESCE(imagePath,'') AS imagePath FROM authors WHERE libraryId = ?`, id); err != nil {
+			return err
+		}
+		seriesIDs, err := selectAll[string](ctx, h.db, `SELECT id FROM series WHERE libraryId = ?`, id)
+		if err != nil {
+			return err
+		}
+		collectionIDs, err := selectAll[string](ctx, h.db, `SELECT id FROM collections WHERE libraryId = ?`, id)
+		if err != nil {
+			return err
+		}
+		for chunk := range slices.Chunk(seriesIDs, 500) {
+			if _, err := h.db.Exec(ctx, `DELETE FROM feeds WHERE entityType = 'series' AND entityId IN (?)`, chunk); err != nil {
+				return err
+			}
+		}
+		for chunk := range slices.Chunk(collectionIDs, 500) {
+			if _, err := h.db.Exec(ctx, `DELETE FROM feeds WHERE entityType = 'collection' AND entityId IN (?)`, chunk); err != nil {
+				return err
+			}
 		}
 		for _, statement := range []string{
 			`DELETE FROM authors WHERE libraryId = ?`,
@@ -90,6 +133,15 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return httpx.Internal("database write failed", err)
 	}
+	slog.Info("removing library items in library", "items", itemCount, "library", view.Name) // LibraryController.js:557
+	for _, a := range authors {
+		if a.ImagePath != "" {
+			if err := os.Remove(a.ImagePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("remove author image", "path", a.ImagePath, "error", err)
+			}
+		}
+		h.purgeAuthorImageCache(a.ID)
+	}
 	h.changed(id)
 	h.deps.Items.Announce(ctx, rem)
 	h.emit.ToAll("library_removed", view)
@@ -109,6 +161,10 @@ func (h *Handler) removeIssues(w http.ResponseWriter, r *http.Request, scope Sco
 		return httpx.Internal("database read failed", err)
 	}
 	var all item.Removal
+	defer func() {
+		h.deps.Items.Sweep(ctx, all)
+		h.deps.Filters.Invalidate(scope.ID) // LibraryController.js:727-730
+	}()
 	for _, id := range itemIDs {
 		rem, err := h.deleteItem(ctx, id)
 		if err != nil {
@@ -116,7 +172,5 @@ func (h *Handler) removeIssues(w http.ResponseWriter, r *http.Request, scope Sco
 		}
 		all.Add(rem)
 	}
-	h.deps.Items.Sweep(ctx, all)
-	h.deps.Filters.Invalidate(scope.ID) // LibraryController.js:727-730
 	return httpx.Status(w, http.StatusOK)
 }

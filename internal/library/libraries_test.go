@@ -771,3 +771,254 @@ func TestLibraryDownloadEnforcesRootsAndSkipsSymlinks(t *testing.T) {
 		t.Fatalf("zip entries = %v, want only [book-a/ch1.mp3]", zr.File)
 	}
 }
+
+func TestMediaTypeValidationAndFolderRemovalTransaction(t *testing.T) {
+	r := newRig(t)
+	dir := filepath.ToSlash(t.TempDir())
+	if w := r.do("POST", "/api/libraries", fmt.Sprintf(`{"name":"Bad","mediaType":"video","folders":[{"fullPath":%q}]}`, dir), "root"); w.Code != 400 {
+		t.Fatalf("create invalid mediaType: %d %s, want 400", w.Code, w.Body)
+	}
+	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"mediaType":"video"}`, "root"); w.Code != 400 {
+		t.Fatalf("update invalid mediaType: %d %s, want 400", w.Code, w.Body)
+	}
+	// Non-empty library cannot change mediaType.
+	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"mediaType":"podcast"}`, "root"); w.Code != 400 {
+		t.Fatalf("change mediaType with items: %d %s, want 400", w.Code, w.Body)
+	}
+	// Empty library can change mediaType.
+	w := r.do("POST", "/api/libraries", fmt.Sprintf(`{"name":"Empty","mediaType":"book","folders":[{"fullPath":%q}]}`, dir), "root")
+	if w.Code != 200 {
+		t.Fatalf("create empty: %d %s", w.Code, w.Body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if w := r.do("PATCH", "/api/libraries/"+created.ID, `{"mediaType":"podcast"}`, "root"); w.Code != 200 {
+		t.Fatalf("change empty library mediaType: %d %s", w.Code, w.Body)
+	}
+
+	// If deleting the libraryFolder fails, item deletions in the same tx must roll back cleanly.
+	if _, err := r.d.Exec(context.Background(), `CREATE TRIGGER fail_folder_delete BEFORE DELETE ON libraryFolders BEGIN SELECT RAISE(ABORT,'folder fail'); END`); err != nil {
+		t.Fatal(err)
+	}
+	beforeItems := r.count(`SELECT COUNT(*) FROM libraryItems WHERE libraryId = ?`, bookLib)
+	r.mu.Lock()
+	r.names = nil
+	r.mu.Unlock()
+	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"folders":[]}`, "root"); w.Code != 500 {
+		t.Fatalf("folder delete trigger: %d %s, want 500", w.Code, w.Body)
+	}
+	if afterItems := r.count(`SELECT COUNT(*) FROM libraryItems WHERE libraryId = ?`, bookLib); afterItems != beforeItems {
+		t.Fatalf("items after failed folder delete = %d, want %d", afterItems, beforeItems)
+	}
+	if r.eventCount("item_removed") != 0 || r.eventCount("library_updated") != 0 {
+		t.Fatalf("failed folder delete emitted events: %v", r.names)
+	}
+}
+
+func TestDeleteLibraryCleansPolymorphicFeedsAndAuthorImages(t *testing.T) {
+	r := newRig(t)
+	imageCache := t.TempDir()
+	r.h.deps.ImageCacheDir = imageCache
+	authorImg := filepath.Join(t.TempDir(), "author.jpg")
+	cachedImg := filepath.Join(imageCache, "")
+
+	var authorID, seriesID, colID string
+	if err := r.d.Get(context.Background(), &authorID, `SELECT id FROM authors WHERE libraryId = ? LIMIT 1`, bookLib); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Get(context.Background(), &seriesID, `SELECT id FROM series WHERE libraryId = ? LIMIT 1`, bookLib); err != nil {
+		t.Fatal(err)
+	}
+	colID = "col-del-lib"
+	now := "2024-01-01 00:00:00.000 +00:00"
+	cachedImg = filepath.Join(imageCache, authorID+"_400.jpeg")
+	if err := os.WriteFile(authorImg, []byte("img"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachedImg, []byte("cache"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{`UPDATE authors SET imagePath = ? WHERE id = ?`, []any{authorImg, authorID}},
+		{`INSERT INTO collections(id,name,libraryId,createdAt,updatedAt) VALUES(?,'Col',?,?,?)`, []any{colID, bookLib, now, now}},
+		{`INSERT INTO feeds(id,slug,entityType,entityId,createdAt,updatedAt) VALUES('feed-series','s','series',?,?,?),('feed-col','c','collection',?,?,?)`, []any{seriesID, now, now, colID, now, now}},
+		{`INSERT INTO feedEpisodes(id,title,createdAt,updatedAt,feedId) VALUES('fe-series','E1',?,?,'feed-series'),('fe-col','E2',?,?,'feed-col')`, []any{now, now, now, now}},
+	} {
+		if _, err := r.d.Exec(context.Background(), stmt.q, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if w := r.do("DELETE", "/api/libraries/"+bookLib, "", "root"); w.Code != 200 {
+		t.Fatalf("delete library: %d %s", w.Code, w.Body)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM feeds WHERE id IN ('feed-series','feed-col')`); n != 0 {
+		t.Errorf("polymorphic series/collection feeds remain: %d", n)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM feedEpisodes WHERE id IN ('fe-series','fe-col')`); n != 0 {
+		t.Errorf("feedEpisodes remain: %d", n)
+	}
+	if _, err := os.Stat(authorImg); !os.IsNotExist(err) {
+		t.Errorf("author image file remained: %v", err)
+	}
+	if _, err := os.Stat(cachedImg); !os.IsNotExist(err) {
+		t.Errorf("author cached image remained: %v", err)
+	}
+}
+
+func TestRemoveIssuesSweepsAndInvalidatesOnPartialFailure(t *testing.T) {
+	r := newRig(t)
+	var itemIDs []string
+	if err := r.d.Select(context.Background(), &itemIDs, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 2`, bookLib); err != nil || len(itemIDs) < 2 {
+		t.Fatalf("items: %v", err)
+	}
+	now := "2024-01-01 00:00:00.000 +00:00"
+	orphanAuthor := "author-orphan-issues"
+	if _, err := r.d.Exec(context.Background(), `INSERT INTO authors(id,name,libraryId,createdAt,updatedAt) VALUES(?,'Orphan Issues',?,?,?)`, orphanAuthor, bookLib, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Exec(context.Background(), `UPDATE bookAuthors SET authorId = ? WHERE bookId = (SELECT mediaId FROM libraryItems WHERE id = ?)`, orphanAuthor, itemIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Exec(context.Background(), `UPDATE libraryItems SET isMissing = 1 WHERE id IN (?, ?)`, itemIDs[0], itemIDs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.h.deps.Filters.Get(context.Background(), r.d, bookLib, "book"); err != nil {
+		t.Fatal(err)
+	}
+	// Fail deletion of the second missing item after the first commits.
+	if _, err := r.d.Exec(context.Background(), fmt.Sprintf(`CREATE TRIGGER fail_second_issue BEFORE DELETE ON libraryItems WHEN OLD.id = '%s' BEGIN SELECT RAISE(ABORT,'issue fail'); END`, itemIDs[1])); err != nil {
+		t.Fatal(err)
+	}
+
+	if w := r.do("DELETE", "/api/libraries/"+bookLib+"/issues", "", "root"); w.Code != 500 {
+		t.Fatalf("removeIssues: %d %s, want 500", w.Code, w.Body)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM authors WHERE id = ?`, orphanAuthor); n != 0 {
+		t.Errorf("orphaned author from first deleted issue was not swept")
+	}
+	fd, err := r.h.deps.Filters.Get(context.Background(), r.d, bookLib, "book")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fd.NumIssues != 1 {
+		t.Errorf("NumIssues after partial removeIssues = %d, want 1 (cache must be invalidated)", fd.NumIssues)
+	}
+}
+
+func TestRemoveMetadataEnforcesRootsAndPrunesLibraryFiles(t *testing.T) {
+	r := newRig(t)
+	libDir := t.TempDir()
+	bookDir := filepath.Join(libDir, "book")
+	outsideDir := t.TempDir()
+	insideMeta := filepath.Join(bookDir, "metadata.json")
+	insideAudio := filepath.Join(bookDir, "01.mp3")
+	outsideMeta := filepath.Join(outsideDir, "metadata.json")
+	for _, f := range []string{insideMeta, insideAudio, outsideMeta} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var itemIDs []string
+	if err := r.d.Select(context.Background(), &itemIDs, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 2`, bookLib); err != nil || len(itemIDs) < 2 {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Exec(context.Background(), `UPDATE libraryFolders SET path = ? WHERE libraryId = ?`, libDir, bookLib); err != nil {
+		t.Fatal(err)
+	}
+	files0 := fmt.Sprintf(`[{"ino":"a1","metadata":{"filename":"01.mp3","ext":".mp3","path":%q}},{"ino":"m1","metadata":{"filename":"metadata.json","ext":".json","path":%q}}]`, insideAudio, insideMeta)
+	files1 := fmt.Sprintf(`[{"ino":"m2","metadata":{"filename":"metadata.json","ext":".json","path":%q}}]`, outsideMeta)
+	if _, err := r.d.Exec(context.Background(), `UPDATE libraryItems SET libraryFiles = ? WHERE id = ?`, files0, itemIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Exec(context.Background(), `UPDATE libraryItems SET libraryFiles = ? WHERE id = ?`, files1, itemIDs[1]); err != nil {
+		t.Fatal(err)
+	}
+
+	w := r.do("POST", "/api/libraries/"+bookLib+"/remove-metadata", "", "root")
+	if w.Code != 200 {
+		t.Fatalf("remove-metadata: %d %s", w.Code, w.Body)
+	}
+	var res struct {
+		Found   int `json:"found"`
+		Removed int `json:"removed"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Found != 2 || res.Removed != 1 {
+		t.Fatalf("result = %+v, want found=2 removed=1", res)
+	}
+	if _, err := os.Stat(insideMeta); !os.IsNotExist(err) {
+		t.Errorf("inside metadata.json remained: %v", err)
+	}
+	if _, err := os.Stat(outsideMeta); err != nil {
+		t.Errorf("outside metadata.json was deleted: %v", err)
+	}
+	var gotFiles string
+	if err := r.d.Get(context.Background(), &gotFiles, `SELECT libraryFiles FROM libraryItems WHERE id = ?`, itemIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gotFiles, "metadata.json") || !strings.Contains(gotFiles, "01.mp3") {
+		t.Errorf("libraryFiles not pruned properly: %s", gotFiles)
+	}
+}
+
+func TestEditNarratorBumpsItemUpdatedAtAndWritesMetadata(t *testing.T) {
+	d := dbtest.Fixture(t)
+	store, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters := filterdata.NewCache()
+	var touched []string
+	items := item.New(d, store, nil, item.Deps{
+		Filters:       filters,
+		WriteMetadata: func(_ context.Context, id string) error { touched = append(touched, id); return nil },
+	})
+	h := New(d, store, nil, Deps{Filters: filters, Items: items})
+	mux := http.NewServeMux()
+	h.Routes(mux)
+
+	var itemID, bookID, oldUpdated string
+	if err := d.Get(context.Background(), &itemID, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 1`, bookLib); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Get(context.Background(), &bookID, `SELECT mediaId FROM libraryItems WHERE id = ?`, itemID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(context.Background(), `UPDATE books SET narrators = '["Old Voice"]' WHERE id = ?`, bookID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Get(context.Background(), &oldUpdated, `SELECT updatedAt FROM libraryItems WHERE id = ?`, itemID); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("PATCH", "/api/libraries/"+bookLib+"/narrators/"+narratorID("Old Voice"), strings.NewReader(`{"name":"New Voice"}`))
+	req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(users["root"].row)))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("rename narrator: %d %s", w.Code, w.Body)
+	}
+	var newUpdated string
+	if err := d.Get(context.Background(), &newUpdated, `SELECT updatedAt FROM libraryItems WHERE id = ?`, itemID); err != nil {
+		t.Fatal(err)
+	}
+	if newUpdated == oldUpdated {
+		t.Errorf("libraryItems.updatedAt was not bumped (%q)", newUpdated)
+	}
+	if !slices.Equal(touched, []string{itemID}) {
+		t.Errorf("WriteMetadata called for %v, want [%s]", touched, itemID)
+	}
+}

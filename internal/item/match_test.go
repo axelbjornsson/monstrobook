@@ -470,3 +470,52 @@ func TestCoverDownloadIsCapped(t *testing.T) {
 		t.Errorf("oversized download left %d files", len(entries))
 	}
 }
+
+type blockingFinder struct {
+	entered chan struct{}
+	done    chan struct{}
+}
+
+func (f *blockingFinder) SearchBooks(ctx context.Context, _ metadata.BookQuery) []metadata.BookResult {
+	select {
+	case f.entered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	close(f.done)
+	return nil
+}
+
+func (f *blockingFinder) SearchPodcasts(context.Context, string) []metadata.PodcastResult {
+	return nil
+}
+
+func TestBatchQuickMatchCloseCancelsAndWaits(t *testing.T) {
+	r := newRig(t)
+	bf := &blockingFinder{entered: make(chan struct{}, 1), done: make(chan struct{})}
+	r.h.deps.Books = bf
+
+	if rec := r.do(rootUser, "POST", "/api/items/batch/quickmatch", `{"libraryItemIds":["i1"]}`); rec.Code != 200 {
+		t.Fatalf("start batch quickmatch: %d", rec.Code)
+	}
+	select {
+	case <-bf.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("SearchBooks was never called")
+	}
+
+	r.h.Close()
+	select {
+	case <-bf.done:
+	default:
+		t.Fatal("Close returned before background quickmatch exited")
+	}
+
+	// Calls after Close do not spawn new background tasks.
+	if rec := r.do(rootUser, "POST", "/api/items/batch/quickmatch", `{"libraryItemIds":["i1"]}`); rec.Code != 200 {
+		t.Fatalf("post-close batch quickmatch: %d", rec.Code)
+	}
+	if events := r.takeEvents(); len(events) != 0 {
+		t.Fatalf("unexpected events after canceled quickmatch: %+v", events)
+	}
+}

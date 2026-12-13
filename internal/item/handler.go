@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
@@ -89,11 +90,49 @@ type Handler struct {
 	emit     events.Emitter
 	deps     Deps
 	client   *http.Client // fetches cover URLs; refuses private addresses
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	mu     sync.Mutex
+	closed bool
 }
 
 // New returns a Handler.
 func New(d *db.DB, settings *settings.Store, emit events.Emitter, deps Deps) *Handler {
-	return &Handler{db: d, settings: settings, emit: emit, deps: deps, client: httpx.NewSafeClient()}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Handler{
+		db:       d,
+		settings: settings,
+		emit:     emit,
+		deps:     deps,
+		client:   httpx.NewSafeClient(),
+		ctx:      ctx,
+		cancel:   cancel,
+	}
+}
+
+// Close cancels any running background quick-match tasks and waits for them to
+// finish.
+func (h *Handler) Close() {
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	if h.cancel != nil {
+		h.cancel()
+	}
+	h.wg.Wait()
+}
+
+// CoverCacheDir returns the configured cover cache directory.
+func (h *Handler) CoverCacheDir() string { return h.deps.CoverCacheDir }
+
+// WriteMetadata rewrites the item's metadata.json sidecar when configured.
+func (h *Handler) WriteMetadata(ctx context.Context, itemID string) error {
+	if h.deps.WriteMetadata == nil {
+		return nil
+	}
+	return h.deps.WriteMetadata(ctx, itemID)
 }
 
 // Routes registers the routes. Every route needs an authenticated user; the

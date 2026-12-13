@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"monstrobook/internal/auth"
@@ -92,6 +93,9 @@ func (h *Handler) QuickMatch(ctx context.Context, itemID string, opts MatchOptio
 	if err != nil {
 		return MatchResult{}, err
 	}
+	if *coverDst != nil && out.updated {
+		h.coverStored(filepath.Dir(**coverDst), ref.ID, strings.TrimPrefix(filepath.Ext(**coverDst), "."))
+	}
 	if out.updated && it.Podcast != nil && db.Val(it.Podcast.FeedURL) != "" && h.deps.PodcastEpisodes != nil {
 		// Quick match all unmatched podcast episodes (Scanner.js:113-116).
 		if n, err := h.deps.PodcastEpisodes(ctx, ref.ID, overrideDetails); err != nil {
@@ -114,7 +118,7 @@ func (h *Handler) matchCover(ctx context.Context, ref itemRef, withItem bool, co
 	if cover == "" || (db.Val(stored) != "" && !override) {
 		return nil
 	}
-	path, err := h.saveCoverFromURL(ctx, h.coverDir(ref, withItem), ref.ID, cover)
+	path, err := h.saveCoverFromURL(ctx, h.coverDir(ref, withItem), cover)
 	if err != nil {
 		slog.Warn("match cover failed to use", "cover", cover, "error", err)
 		return nil
@@ -304,10 +308,24 @@ func (h *Handler) batchQuickMatch(w http.ResponseWriter, r *http.Request, user *
 	opts := MatchOptions{Provider: body.Options.Provider, OverrideCover: body.Options.OverrideCover, OverrideDetails: body.Options.OverrideDetails}
 	// The work continues after the response, as the source lets a handler's
 	// promise continue.
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return httpx.Status(w, http.StatusOK)
+	}
+	h.wg.Add(1)
+	ctx := h.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.mu.Unlock()
 	go func() {
-		ctx := context.Background()
+		defer h.wg.Done()
 		var result batchQuickMatchResult
 		for _, ref := range refs {
+			if ctx.Err() != nil {
+				return
+			}
 			res, err := h.QuickMatch(ctx, ref.ID, opts)
 			switch {
 			case err != nil:
@@ -317,6 +335,9 @@ func (h *Handler) batchQuickMatch(w http.ResponseWriter, r *http.Request, user *
 			case res.Warning != nil:
 				result.Unmatched++
 			}
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		result.Success = result.Updates > 0
 		h.emit.ToUser(user.ID, "batch_quickmatch_complete", result)

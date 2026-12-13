@@ -166,6 +166,7 @@ func (h *Handler) deleteFile(w http.ResponseWriter, r *http.Request, user *auth.
 		return err
 	}
 	var playlists []PlaylistChange
+	coverCleared := false
 	err = h.db.Tx(ctx, func(ctx context.Context) error {
 		files, err := h.libraryFiles(ctx, ref.ID)
 		if err != nil {
@@ -174,9 +175,9 @@ func (h *Handler) deleteFile(w http.ResponseWriter, r *http.Request, user *auth.
 		item := db.LibraryItem{ID: ref.ID, UpdatedAt: db.Now()}
 		item.LibraryFiles.V = slices.DeleteFunc(slices.Clone(files), func(f db.LibraryFile) bool { return f.Ino == ino })
 		if ref.MediaType == "book" {
-			err = h.dropBookFile(ctx, ref, ino, &item)
+			coverCleared, err = h.dropBookFile(ctx, ref, ino, removed.Metadata.Path, &item)
 		} else {
-			playlists, err = h.dropEpisode(ctx, ref, ino)
+			playlists, coverCleared, err = h.dropPodcastFile(ctx, ref, ino, removed.Metadata.Path)
 		}
 		if err != nil {
 			return err
@@ -196,6 +197,10 @@ func (h *Handler) deleteFile(w http.ResponseWriter, r *http.Request, user *auth.
 	if err := os.Remove(removed.Metadata.Path); err != nil {
 		slog.Warn("remove library file", "path", removed.Metadata.Path, "error", err)
 	}
+	if coverCleared {
+		purgeCoverCache(h.deps.CoverCacheDir, ref.ID)
+	}
+	h.deps.Filters.Invalidate(ref.LibraryID)
 	h.announcePlaylists(ctx, playlists)
 	if err := h.announceHTTP(ctx, ref.ID); err != nil {
 		return err
@@ -203,47 +208,80 @@ func (h *Handler) deleteFile(w http.ResponseWriter, r *http.Request, user *auth.
 	return httpx.Status(w, http.StatusOK)
 }
 
-// dropBookFile removes the file from the book's audio files and ebook and sets
-// item.IsMissing for the result.
-func (h *Handler) dropBookFile(ctx context.Context, ref itemRef, ino string, item *db.LibraryItem) error {
+func sameFilePath(a, b string) bool {
+	return a != "" && b != "" && filepath.Clean(a) == filepath.Clean(b)
+}
+
+// dropBookFile removes the file from the book's audio files, ebook, and
+// coverPath (when it matches removedPath) and sets item.IsMissing for the result.
+func (h *Handler) dropBookFile(ctx context.Context, ref itemRef, ino, removedPath string, item *db.LibraryItem) (bool, error) {
 	book, err := getRow[db.Book](ctx, h.db, "books", ref.MediaID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	audio := slices.DeleteFunc(slices.Clone(book.AudioFiles.V), func(f db.AudioFile) bool { return f.Ino == ino })
 	nonNil(&audio)
 	ebookGone := book.EbookFile.V != nil && book.EbookFile.V.Ino == ino
+	coverGone := sameFilePath(db.Val(book.CoverPath), removedPath)
+	var cols []string
 	if len(audio) != len(book.AudioFiles.V) || ebookGone {
 		book.AudioFiles.V = audio
 		if ebookGone {
 			book.EbookFile.V = nil
 		}
+		cols = append(cols, "audioFiles", "ebookFile")
+	}
+	if coverGone {
+		book.CoverPath = nil
+		cols = append(cols, "coverPath")
+	}
+	if len(cols) > 0 {
 		book.UpdatedAt = db.Now()
-		if err := h.db.Update(ctx, "books", &book, "audioFiles", "ebookFile", "updatedAt"); err != nil {
-			return err
+		if err := h.db.Update(ctx, "books", &book, append(cols, "updatedAt")...); err != nil {
+			return false, err
 		}
 	}
 	item.IsMissing = db.Bool(len(audio) == 0 && book.EbookFile.V == nil)
-	return nil
+	return coverGone, nil
 }
 
-// dropEpisode removes the podcast episode whose audio file has inode ino, with
-// its progress and playlist entries (sql.ErrNoRows when there is none).
-func (h *Handler) dropEpisode(ctx context.Context, ref itemRef, ino string) ([]PlaylistChange, error) {
+// dropPodcastFile removes the podcast episode whose audio file has inode ino
+// (with its progress and playlist entries), and clears podcasts.coverPath when
+// removedPath matches it. Returns sql.ErrNoRows when neither matches.
+func (h *Handler) dropPodcastFile(ctx context.Context, ref itemRef, ino, removedPath string) ([]PlaylistChange, bool, error) {
+	podcast, err := getRow[db.Podcast](ctx, h.db, "podcasts", ref.MediaID)
+	if err != nil {
+		return nil, false, err
+	}
+	coverGone := sameFilePath(db.Val(podcast.CoverPath), removedPath)
+	if coverGone {
+		podcast.CoverPath = nil
+		podcast.UpdatedAt = db.Now()
+		if err := h.db.Update(ctx, "podcasts", &podcast, "coverPath", "updatedAt"); err != nil {
+			return nil, false, err
+		}
+	}
 	var episodeID string
-	if err := h.db.Get(ctx, &episodeID, `SELECT id FROM podcastEpisodes WHERE podcastId = ? AND json_extract(audioFile, '$.ino') = ?`, ref.MediaID, ino); err != nil {
-		return nil, err
+	err = h.db.Get(ctx, &episodeID, `SELECT id FROM podcastEpisodes WHERE podcastId = ? AND json_extract(audioFile, '$.ino') = ?`, ref.MediaID, ino)
+	if errors.Is(err, sql.ErrNoRows) {
+		if coverGone {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	if err != nil {
+		return nil, false, err
 	}
 	changes, err := RemoveFromPlaylists(ctx, h.db, []string{episodeID})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, query := range []string{`DELETE FROM mediaProgresses WHERE mediaItemId = ?`, `DELETE FROM podcastEpisodes WHERE id = ?`} {
 		if _, err := h.db.Exec(ctx, query, episodeID); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return changes, nil
+	return changes, coverGone, nil
 }
 
 // downloadItem is LibraryItemController.download (js:130-168): a single-file

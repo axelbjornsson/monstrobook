@@ -1,9 +1,11 @@
 package library
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -77,6 +79,7 @@ func (h *Handler) opml(w http.ResponseWriter, r *http.Request, scope Scope) erro
 // the metadata.json (metadata.abs with ?ext=abs) file that the library files
 // of each item list, and learns how many were found and removed.
 func (h *Handler) removeMetadata(w http.ResponseWriter, r *http.Request, scope Scope) error {
+	ctx := r.Context()
 	if !isAdmin(scope.User) {
 		slog.Error("non-admin user attempted to remove all metadata files", "user", db.Val(scope.User.Username))
 		return httpx.Forbidden()
@@ -86,8 +89,9 @@ func (h *Handler) removeMetadata(w http.ResponseWriter, r *http.Request, scope S
 		filename = "metadata.abs"
 	}
 	items, err := selectAll[struct {
+		ID    string                    `db:"id"`
 		Files db.JSON[[]db.LibraryFile] `db:"libraryFiles"`
-	}](r.Context(), h.db, `SELECT libraryFiles FROM libraryItems WHERE libraryId = ? AND (SELECT count(*) FROM json_each(libraryFiles) WHERE json_valid(libraryFiles) AND json_extract(json_each.value, "$.metadata.filename") = ?) >= 1 ORDER BY rowid`, scope.ID, filename)
+	}](ctx, h.db, `SELECT id, libraryFiles FROM libraryItems WHERE libraryId = ? AND (SELECT count(*) FROM json_each(libraryFiles) WHERE json_valid(libraryFiles) AND json_extract(json_each.value, "$.metadata.filename") = ?) >= 1 ORDER BY rowid`, scope.ID, filename)
 	if err != nil {
 		return httpx.Internal("database read failed", err)
 	}
@@ -98,22 +102,50 @@ func (h *Handler) removeMetadata(w http.ResponseWriter, r *http.Request, scope S
 	if len(items) == 0 {
 		return httpx.JSON(w, r, result{})
 	}
+	roots, err := selectAll[string](ctx, h.db, `SELECT path FROM libraryFolders WHERE libraryId = ? AND path IS NOT NULL`, scope.ID)
+	if err != nil {
+		return httpx.Internal("database read failed", err)
+	}
+	type prunedItem struct {
+		id    string
+		files []db.LibraryFile
+	}
+	var pruned []prunedItem
 	removed := 0
 	for _, it := range items {
-		for _, file := range it.Files.V {
+		for i, file := range it.Files.V {
 			if file.Metadata.Filename != filename {
 				continue
 			}
-			// fs.remove: a file that is already gone counts as removed.
-			if file.Metadata.Path == "" {
+			if file.Metadata.Path == "" || !withinRoots(file.Metadata.Path, roots) {
 				break
 			}
 			if err := os.RemoveAll(file.Metadata.Path); err != nil {
 				slog.Error("remove metadata file", "path", file.Metadata.Path, "error", err)
 			} else {
 				removed++
+				next := slices.Delete(slices.Clone(it.Files.V), i, i+1)
+				if next == nil {
+					next = []db.LibraryFile{}
+				}
+				pruned = append(pruned, prunedItem{id: it.ID, files: next})
 			}
 			break
+		}
+	}
+	if len(pruned) > 0 {
+		now := db.Now()
+		if err := h.db.Tx(ctx, func(ctx context.Context) error {
+			for _, p := range pruned {
+				row := db.LibraryItem{ID: p.id, UpdatedAt: now}
+				row.LibraryFiles.V = p.files
+				if err := h.db.Update(ctx, "libraryItems", &row, "libraryFiles", "updatedAt"); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return httpx.Internal("database write failed", err)
 		}
 	}
 	return httpx.JSON(w, r, result{len(items), &removed})

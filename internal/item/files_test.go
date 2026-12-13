@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"monstrobook/internal/auth"
+	"monstrobook/internal/settings"
 )
 
 var (
@@ -619,5 +620,149 @@ func TestContentPermissionsAndSingleFileDownloadBoundary(t *testing.T) {
 	}
 	if len(zr.File) != 1 || zr.File[0].Name != "track.mp3" {
 		t.Fatalf("zip entries = %v, want only [track.mp3]", zr.File)
+	}
+}
+
+func TestCoverWriteAtomicityAndBoundaryFixes(t *testing.T) {
+	t.Run("uploadCover rejects unsupported mediaType before disk work", func(t *testing.T) {
+		r := newRig(t)
+		r.exec(`INSERT INTO libraryItems(id,ino,path,relPath,mediaId,mediaType,isFile,isMissing,isInvalid,size,libraryFiles,extraData,title,titleIgnorePrefix,libraryId,createdAt,updatedAt) VALUES('ibad','9','/nonexistent/bad','bad','m1','other',0,0,0,1,'[]','{}','Bad','Bad','l1',?,?)`, ts, ts)
+		ctype, body := coverForm(t, "new.jpg", "\xff\xd8\xffnew-cover")
+		rec := r.request(uploaderUser, "POST", "/api/items/ibad/cover", ctype, body)
+		if rec.Code != 400 {
+			t.Fatalf("status = %d %s, want 400", rec.Code, rec.Body)
+		}
+		if _, err := os.Stat(filepath.Join(r.metaDir, "ibad")); !os.IsNotExist(err) {
+			t.Fatalf("created cover dir for unsupported mediaType: %v", err)
+		}
+	})
+
+	t.Run("uploadCover commits DB before removing old cover or purging cache", func(t *testing.T) {
+		r := newRig(t)
+		r.mount()
+		dir := filepath.Join(r.metaDir, "i1")
+		oldCover := filepath.Join(dir, "cover.png")
+		cached := filepath.Join(r.cacheDir, "i1_400.jpeg")
+		mustWrite(t, oldCover, "old-png")
+		mustWrite(t, cached, "cached")
+		r.exec(`CREATE TRIGGER fail_book_cover BEFORE UPDATE OF coverPath ON books BEGIN SELECT RAISE(ABORT,'cover fail'); END`)
+
+		ctype, body := coverForm(t, "new.jpg", "\xff\xd8\xffnew-cover")
+		rec := r.request(uploaderUser, "POST", "/api/items/i1/cover", ctype, body)
+		if rec.Code != 500 {
+			t.Fatalf("status = %d %s, want 500", rec.Code, rec.Body)
+		}
+		if _, err := os.Stat(oldCover); err != nil {
+			t.Errorf("old cover deleted despite DB failure: %v", err)
+		}
+		if _, err := os.Stat(cached); err != nil {
+			t.Errorf("cover cache purged despite DB failure: %v", err)
+		}
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".tmp") {
+				t.Errorf("leftover temp file %s", e.Name())
+			}
+		}
+	})
+
+	t.Run("chooseCover enforces path boundary on prefix sibling dir", func(t *testing.T) {
+		r := newRig(t)
+		root := t.TempDir()
+		bookDir := filepath.Join(root, "book")
+		siblingDir := filepath.Join(root, "book-extra")
+		siblingCover := filepath.Join(siblingDir, "front.jpg")
+		mustWrite(t, filepath.Join(bookDir, "01.mp3"), "audio")
+		mustWrite(t, siblingCover, "\xff\xd8\xff\xe0sibling")
+		r.exec(`UPDATE libraryFolders SET path=? WHERE id='f1'`, root)
+		r.exec(`UPDATE libraryItems SET path=?, libraryFiles=? WHERE id='i1'`, bookDir, "["+libraryFileJSON("img", siblingCover)+"]")
+		if _, err := r.h.settings.UpdateServer(t.Context(), func(s *settings.Server) error { s.StoreCoverWithItem = true; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		rec := r.request(rootUser, "PATCH", "/api/items/i1/cover", "application/json", fmt.Sprintf(`{"cover":%q}`, siblingCover))
+		want := filepath.Join(bookDir, "cover.jpg")
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), fmt.Sprintf(`"cover":%q`, want)) {
+			t.Fatalf("chooseCover sibling: %d %s (want copy at %s)", rec.Code, rec.Body, want)
+		}
+		if got := r.values(`SELECT coverPath FROM books WHERE id='b1'`); got != want {
+			t.Fatalf("coverPath = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestDeleteFileClearsCoverAndInvalidatesFilters(t *testing.T) {
+	r := newRig(t)
+	bookDir := r.mount()
+	bookCover := filepath.Join(bookDir, "cover.jpg")
+	mustWrite(t, bookCover, "\xff\xd8\xff\xe0cover")
+	mustWrite(t, filepath.Join(r.cacheDir, "i1_400.jpeg"), "cached")
+	r.exec(`UPDATE books SET coverPath=? WHERE id='b1'`, bookCover)
+	r.exec(`UPDATE libraryItems SET libraryFiles=? WHERE id='i1'`, "["+libraryFileJSON("audio-1", filepath.Join(bookDir, "01.mp3"))+","+libraryFileJSON("cov-1", bookCover)+"]")
+
+	if _, err := r.filters.Get(t.Context(), r.d, "l1", "book"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.request(rootUser, "DELETE", "/api/items/i1/file/cov-1", "", ""); rec.Code != 200 {
+		t.Fatalf("delete book cover file: %d %s", rec.Code, rec.Body)
+	}
+	if got := r.values(`SELECT COALESCE(coverPath,'') FROM books WHERE id='b1'`); got != "" {
+		t.Errorf("book coverPath = %q, want empty", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.cacheDir, "i1_400.jpeg")); !os.IsNotExist(err) {
+		t.Errorf("book cover cache survived: %v", err)
+	}
+	// Deleting the remaining audio file makes the book missing; filter cache must be invalidated.
+	if rec := r.request(rootUser, "DELETE", "/api/items/i1/file/audio-1", "", ""); rec.Code != 200 {
+		t.Fatalf("delete audio file: %d %s", rec.Code, rec.Body)
+	}
+	fd, err := r.filters.Get(t.Context(), r.d, "l1", "book")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fd.NumIssues != 1 {
+		t.Errorf("NumIssues after deleteFile = %d, want 1", fd.NumIssues)
+	}
+
+	// Podcast cover file removal clears podcasts.coverPath and purges cache without failing as missing episode.
+	podDir := t.TempDir()
+	podCover := filepath.Join(podDir, "cover.jpg")
+	mustWrite(t, podCover, "\xff\xd8\xff\xe0pod")
+	mustWrite(t, filepath.Join(r.cacheDir, "ip_400.jpeg"), "cached")
+	r.exec(`INSERT INTO libraryFolders(id,path,libraryId,createdAt,updatedAt) VALUES('fp',?,'lp',?,?)`, podDir, ts, ts)
+	r.exec(`UPDATE podcasts SET coverPath=? WHERE id='p1'`, podCover)
+	r.exec(`UPDATE libraryItems SET libraryFiles=? WHERE id='ip'`, "["+libraryFileJSON("pod-cov", podCover)+"]")
+	if rec := r.request(podUser, "DELETE", "/api/items/ip/file/pod-cov", "", ""); rec.Code != 200 {
+		t.Fatalf("delete podcast cover file: %d %s", rec.Code, rec.Body)
+	}
+	if got := r.values(`SELECT COALESCE(coverPath,'') FROM podcasts WHERE id='p1'`); got != "" {
+		t.Errorf("podcast coverPath = %q, want empty", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.cacheDir, "ip_400.jpeg")); !os.IsNotExist(err) {
+		t.Errorf("podcast cover cache survived: %v", err)
+	}
+}
+
+func TestUpdateEbookStatusInvalidatesFilters(t *testing.T) {
+	r := newRig(t)
+	r.mount()
+	epub := filepath.Join(r.metaDir, "book.epub")
+	r.exec(`UPDATE books SET audioFiles='[]', ebookFile=NULL WHERE id='b1'`)
+	r.exec(`UPDATE libraryItems SET isMissing=1, libraryFiles=? WHERE id='i1'`, fmt.Sprintf(`[{"ino":"eb1","isSupplementary":true,"metadata":{"filename":"book.epub","ext":".epub","path":%q,"relPath":"book.epub","size":1}}]`, epub))
+	fdBefore, err := r.filters.Get(t.Context(), r.d, "l1", "book")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fdBefore.NumIssues != 1 {
+		t.Fatalf("NumIssues before = %d, want 1", fdBefore.NumIssues)
+	}
+	if rec := r.request(rootUser, "PATCH", "/api/items/i1/ebook/eb1/status", "", ""); rec.Code != 200 {
+		t.Fatalf("updateEbookStatus: %d %s", rec.Code, rec.Body)
+	}
+	fdAfter, err := r.filters.Get(t.Context(), r.d, "l1", "book")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fdAfter.NumIssues != 0 {
+		t.Fatalf("NumIssues after = %d, want 0 (cache must be invalidated)", fdAfter.NumIssues)
 	}
 }

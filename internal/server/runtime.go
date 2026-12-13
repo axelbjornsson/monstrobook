@@ -111,11 +111,13 @@ func (rt *Runtime) build(getenv func(string) string, restore backup.Restore) (er
 		CoverCacheDir:     cfg.Dirs().CoverCache,
 		ItemMetadataDir:   itemMetadataDir,
 	})
+	rt.own(items.Close)
 	libs := library.New(rt.data, rt.settings, emit, library.Deps{
 		Filters:        filters,
 		LibraryChanged: func(string) { refreshWatchers() },
 		QuickMatch:     items.QuickMatch,
 		Items:          items,
+		ImageCacheDir:  cfg.Dirs().ImageCache,
 	})
 	rt.own(libs.Close)
 	rt.playback = playback.New(rt.data, rt.settings, cfg, emit)

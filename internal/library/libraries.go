@@ -33,6 +33,9 @@ type Deps struct {
 	// Items deletes items (item.Handler.DeleteRows) for library delete, issue
 	// cleanup and folder removal. It must share Filters. Required.
 	Items *item.Handler
+	// ImageCacheDir holds resized author images purged when a library is
+	// removed. If empty, derived from Items.CoverCacheDir() when it ends in "covers".
+	ImageCacheDir string
 }
 
 // Handler serves the library routes.

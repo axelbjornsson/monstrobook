@@ -15,6 +15,7 @@ import (
 	"monstrobook/internal/db"
 	"monstrobook/internal/httpx"
 	"monstrobook/internal/ids"
+	"monstrobook/internal/item"
 )
 
 // bodyLimit is the largest create or update body.
@@ -69,6 +70,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) error {
 	mediaType, provider, icon := text(req.MediaType, "book"), text(req.Provider, "google"), text(req.Icon, "database")
 	if (req.MediaType != nil && *req.MediaType == "") || (req.Provider != nil && *req.Provider == "") || (req.Icon != nil && *req.Icon == "") {
 		return httpx.BadRequest("Invalid request. mediaType, icon and provider must be strings")
+	}
+	if mediaType != "book" && mediaType != "podcast" {
+		return httpx.BadRequest("Invalid request. mediaType must be book or podcast")
 	}
 	if req.Folders == nil {
 		return httpx.BadRequest("Invalid request. Folders must be an array of objects with path string")
@@ -135,10 +139,23 @@ type updateRequest struct {
 	Folders      *[]folderInput `json:"folders"`
 }
 
+var (
+	errInvalidMediaType    = errors.New("invalid mediaType")
+	errChangeNonEmptyMedia = errors.New("cannot change mediaType of a library with items")
+)
+
 // apply writes the sent fields onto lib and returns the columns that changed
 // and whether the watcher setting is one of them.
-func (req updateRequest) apply(lib *db.Library) (columns []string, watcherChanged bool) {
+func (req updateRequest) apply(lib *db.Library, hasItems bool) (columns []string, watcherChanged bool, err error) {
 	podcast := db.Val(lib.MediaType) == "podcast" // the settings keys are those of the type before this edit
+	if req.MediaType != nil && *req.MediaType != "" {
+		if *req.MediaType != "book" && *req.MediaType != "podcast" {
+			return nil, false, errInvalidMediaType
+		}
+		if *req.MediaType != db.Val(lib.MediaType) && hasItems {
+			return nil, false, errChangeNonEmptyMedia
+		}
+	}
 	for _, f := range []struct {
 		sent   *string
 		stored **string
@@ -161,7 +178,7 @@ func (req updateRequest) apply(lib *db.Library) (columns []string, watcherChange
 			watcherChanged = before.DisableWatcher != lib.Settings.V.DisableWatcher
 		}
 	}
-	return columns, watcherChanged
+	return columns, watcherChanged, nil
 }
 
 // update is PATCH /api/libraries/{id} (LibraryController.update). Folders not
@@ -179,6 +196,9 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) error {
 	req, err := httpx.DecodeLimit[updateRequest](w, r, bodyLimit)
 	if err != nil {
 		return err
+	}
+	if req.MediaType != nil && *req.MediaType != "" && *req.MediaType != "book" && *req.MediaType != "podcast" {
+		return httpx.BadRequest(errInvalidMediaType.Error())
 	}
 	var added, removed []string // new folder paths, ids of the folders to drop
 	if req.Folders != nil {
@@ -198,18 +218,36 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) error {
 			added = append(added, path)
 		}
 	}
-	for _, folderID := range removed {
-		if err := h.removeFolderItems(ctx, folderID); err != nil {
-			return httpx.Internal("database write failed", err)
-		}
-	}
 	var changed, watcherChanged bool
+	var rem item.Removal
 	err = h.db.Tx(ctx, func(ctx context.Context) error {
 		var lib db.Library
 		if err := h.db.Get(ctx, &lib, `SELECT * FROM libraries WHERE id = ?`, id); err != nil {
 			return err
 		}
-		columns, watcher := req.apply(&lib)
+		rem = item.Removal{}
+		if len(removed) > 0 {
+			var itemIDs []string
+			if err := h.db.Select(ctx, &itemIDs, `SELECT id FROM libraryItems WHERE libraryFolderId IN (?)`, removed); err != nil {
+				return err
+			}
+			if len(itemIDs) > 0 {
+				if rem, err = h.deps.Items.DeleteRows(ctx, itemIDs); err != nil {
+					return err
+				}
+			}
+			if _, err := h.db.Exec(ctx, `DELETE FROM libraryFolders WHERE id IN (?) AND libraryId = ?`, removed, id); err != nil {
+				return err
+			}
+		}
+		var itemCount int
+		if err := h.db.Get(ctx, &itemCount, `SELECT COUNT(*) FROM libraryItems WHERE libraryId = ?`, id); err != nil {
+			return err
+		}
+		columns, watcher, applyErr := req.apply(&lib, itemCount > 0)
+		if applyErr != nil {
+			return applyErr
+		}
 		if changed = len(columns)+len(added)+len(removed) > 0; !changed {
 			return nil
 		}
@@ -223,12 +261,16 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 		}
-		_, err := h.db.Exec(ctx, `DELETE FROM libraryFolders WHERE id IN (?) AND libraryId = ?`, removed, id)
-		return err
+		return nil
 	})
+	if errors.Is(err, errInvalidMediaType) || errors.Is(err, errChangeNonEmptyMedia) {
+		return httpx.BadRequest(err.Error())
+	}
 	if err != nil {
 		return httpx.Internal("database write failed", err)
 	}
+	h.deps.Items.Announce(ctx, rem)
+	h.deps.Items.Sweep(ctx, rem)
 	view, err := h.view(ctx, id)
 	if err != nil {
 		return httpx.Internal("database read failed", err)

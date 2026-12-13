@@ -1,8 +1,10 @@
 package author
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 
@@ -48,13 +50,15 @@ func (h *Handler) match(w http.ResponseWriter, r *http.Request, user *auth.Princ
 		cols = append(cols, "asin")
 	}
 	// Only fetches the image when there was none before or the asin changed.
-	if image := db.Val(found.Image); image != "" && (db.Val(a.ImagePath) == "" || updated) {
-		h.purgeImageCache(a.ID)
+	oldPath := db.Val(a.ImagePath)
+	imageSaved := false
+	if image := db.Val(found.Image); image != "" && (oldPath == "" || updated) {
 		if path, err := h.saveImage(ctx, a.ID, image); err != nil {
 			slog.Error("download author image", "url", image, "error", err)
 		} else {
 			updated = true
-			if db.Val(a.ImagePath) != path {
+			imageSaved = true
+			if oldPath != path {
 				a.ImagePath = &path
 				cols = append(cols, "imagePath")
 			}
@@ -68,6 +72,14 @@ func (h *Handler) match(w http.ResponseWriter, r *http.Request, user *auth.Princ
 		if len(cols) > 0 {
 			if err := h.save(ctx, &a, cols...); err != nil {
 				return httpx.Internal("database write failed", err)
+			}
+		}
+		if imageSaved {
+			h.purgeImageCache(a.ID)
+			if oldPath != "" && oldPath != db.Val(a.ImagePath) {
+				if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					slog.Warn("remove old author image", "path", oldPath, "error", err)
+				}
 			}
 		}
 		if err := h.announce(ctx, a); err != nil {

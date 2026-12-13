@@ -29,12 +29,15 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Forbidden()
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
-	if err := r.ParseMultipartForm(32 << 20); err != nil || len(r.MultipartForm.File) == 0 {
+	err := r.ParseMultipartForm(32 << 20)
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll() //nolint:errcheck // temp files of a finished request
+	}
+	if err != nil || len(r.MultipartForm.File) == 0 {
 		return httpx.BadRequest("")
 	}
-	defer r.MultipartForm.RemoveAll() //nolint:errcheck // temp files of a finished request
 	title, libraryID, folderID := r.FormValue("title"), r.FormValue("library"), r.FormValue("folder")
-	if title == "" || libraryID == "" || folderID == "" {
+	if sanitizeUploadName(title) == "" || libraryID == "" || folderID == "" {
 		return httpx.BadRequest("Invalid request body")
 	}
 	ctx := r.Context()
@@ -55,8 +58,8 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) error {
 	}
 	dir := db.Val(folder.Path)
 	for _, part := range parts {
-		if part != "" {
-			dir = filepath.Join(dir, sanitizeUploadName(part))
+		if clean := sanitizeUploadName(part); clean != "" {
+			dir = filepath.Join(dir, clean)
 		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -92,12 +95,39 @@ func storeUpload(header *multipart.FileHeader, path string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	tmp, err := os.CreateTemp(filepath.Dir(path), "upload-*.tmp")
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, in)
-	return errors.Join(err, out.Close())
+	temp := tmp.Name()
+	closed := false
+	cleanup := true
+	defer func() {
+		if !closed {
+			_ = tmp.Close()
+		}
+		if cleanup {
+			_ = os.Remove(temp)
+		}
+	}()
+	if _, err := io.Copy(tmp, in); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	closed = true
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 var (

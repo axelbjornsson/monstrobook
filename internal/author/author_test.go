@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -319,7 +320,7 @@ func TestRenameOntoExistingAuthorMerges(t *testing.T) {
 	}
 }
 
-func TestDeletePurgesCacheAndKeepsImageFile(t *testing.T) {
+func TestDeletePurgesCacheAndRemovesImageFile(t *testing.T) {
 	r := newRig(t)
 	cache := filepath.Join(r.meta, "cache", "images")
 	image := filepath.Join(r.meta, "authors", zed+".jpg")
@@ -335,8 +336,8 @@ func TestDeletePurgesCacheAndKeepsImageFile(t *testing.T) {
 	if w := r.do(r.root(), "DELETE", "/api/authors/"+zed, ""); w.Code != 200 || w.Body.String() != "OK" {
 		t.Fatalf("%d %q", w.Code, w.Body)
 	}
-	if exists(filepath.Join(cache, zed+"_400.jpeg")) || !exists(filepath.Join(cache, ada+"_400.jpeg")) || !exists(image) {
-		t.Fatal("cache purge or image file kept wrong")
+	if exists(filepath.Join(cache, zed+"_400.jpeg")) || !exists(filepath.Join(cache, ada+"_400.jpeg")) || exists(image) {
+		t.Fatal("cache purge or image file removal wrong")
 	}
 	if names := r.names(); names != "author_removed" || !slices.Equal(r.touched, []string{zedItem}) {
 		t.Fatalf("events %s, metadata %v", names, r.touched)
@@ -827,4 +828,125 @@ func BenchmarkListPaged(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestAuthorImageAtomicityAndCleanup(t *testing.T) {
+	t.Run("uploadImage replaces different extension and purges cache only after DB commit", func(t *testing.T) {
+		r := newRig(t)
+		srv := imageServer(t)
+		defer srv.Close()
+
+		oldImg := filepath.Join(r.meta, "authors", zed+".jpg")
+		cached := filepath.Join(r.meta, "cache", "images", zed+"_400.jpeg")
+		write(t, oldImg, "old-jpg")
+		write(t, cached, "cached")
+		if _, err := r.d.Exec(context.Background(), `UPDATE authors SET imagePath=? WHERE id=?`, oldImg, zed); err != nil {
+			t.Fatal(err)
+		}
+
+		// When DB update fails, old image and cache must remain intact and no temp file left behind.
+		if _, err := r.d.Exec(context.Background(), `CREATE TRIGGER fail_author_img BEFORE UPDATE OF imagePath ON authors BEGIN SELECT RAISE(ABORT,'img fail'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if w := r.do(r.root(), "POST", "/api/authors/"+zed+"/image", `{"url":"`+srv.URL+`/a.png"}`); w.Code != 500 {
+			t.Fatalf("upload with DB failure: %d %s, want 500", w.Code, w.Body)
+		}
+		if !exists(oldImg) || !exists(cached) {
+			t.Fatalf("old image or cache removed despite DB failure")
+		}
+		entries, _ := os.ReadDir(filepath.Join(r.meta, "authors"))
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".tmp") {
+				t.Errorf("leftover temp file %s", e.Name())
+			}
+		}
+
+		// Drop trigger: now upload succeeds and removes old .jpg and cache.
+		if _, err := r.d.Exec(context.Background(), `DROP TRIGGER fail_author_img`); err != nil {
+			t.Fatal(err)
+		}
+		if w := r.do(r.root(), "POST", "/api/authors/"+zed+"/image", `{"url":"`+srv.URL+`/a.png"}`); w.Code != 200 {
+			t.Fatalf("upload after drop trigger: %d %s", w.Code, w.Body)
+		}
+		if exists(oldImg) || exists(cached) || !exists(filepath.Join(r.meta, "authors", zed+".png")) {
+			t.Fatalf("old image/cache not cleaned or new png missing")
+		}
+	})
+
+	t.Run("deleteImage updates DB before removing file", func(t *testing.T) {
+		r := newRig(t)
+		img := filepath.Join(r.meta, "authors", zed+".jpg")
+		cached := filepath.Join(r.meta, "cache", "images", zed+"_400.jpeg")
+		write(t, img, "jpg")
+		write(t, cached, "cached")
+		if _, err := r.d.Exec(context.Background(), `UPDATE authors SET imagePath=? WHERE id=?`, img, zed); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.d.Exec(context.Background(), `CREATE TRIGGER fail_del_img BEFORE UPDATE OF imagePath ON authors BEGIN SELECT RAISE(ABORT,'del fail'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if w := r.do(r.root(), "DELETE", "/api/authors/"+zed+"/image", ""); w.Code != 500 {
+			t.Fatalf("deleteImage with DB failure: %d %s, want 500", w.Code, w.Body)
+		}
+		if !exists(img) || !exists(cached) {
+			t.Fatalf("image or cache removed despite DB update failure")
+		}
+	})
+}
+
+func TestAuthorDeleteAndMergeCleanup(t *testing.T) {
+	t.Run("delete still invalidates filters and emits author_removed when writeMetadata fails", func(t *testing.T) {
+		r := newRig(t)
+		libID := db.Val(r.author(zed).LibraryID)
+		if _, err := r.filters.Get(context.Background(), r.d, libID, "book"); err != nil {
+			t.Fatal(err)
+		}
+		st, err := settings.NewStore(context.Background(), r.d, func(string) string { return "" }, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var emitted []string
+		mux := http.NewServeMux()
+		New(r.d, st, func(_, name string, _ any) { emitted = append(emitted, name) }, Deps{
+			Filters:       r.filters,
+			WriteMetadata: func(context.Context, string) error { return errors.New("disk full") },
+		}).Routes(mux)
+
+		req := httptest.NewRequest("DELETE", "/api/authors/"+zed, nil)
+		req = req.WithContext(auth.WithUser(req.Context(), r.root()))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != 500 {
+			t.Fatalf("delete with metadata error: %d %s, want 500", w.Code, w.Body)
+		}
+		if !slices.Equal(emitted, []string{"author_removed"}) {
+			t.Errorf("events = %v, want [author_removed]", emitted)
+		}
+		fd, err := r.filters.Get(context.Background(), r.d, libID, "book")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, au := range fd.Authors {
+			if au.ID == zed {
+				t.Errorf("deleted author %s still in filterdata cache", zed)
+			}
+		}
+	})
+
+	t.Run("merge removes source author image and cache after commit", func(t *testing.T) {
+		r := newRig(t)
+		img := filepath.Join(r.meta, "authors", zed+".jpg")
+		cached := filepath.Join(r.meta, "cache", "images", zed+"_400.jpeg")
+		write(t, img, "jpg")
+		write(t, cached, "cached")
+		if _, err := r.d.Exec(context.Background(), `UPDATE authors SET imagePath=? WHERE id=?`, img, zed); err != nil {
+			t.Fatal(err)
+		}
+		if w := r.do(r.root(), "PATCH", "/api/authors/"+zed, `{"name":"Ada Example"}`); w.Code != 200 {
+			t.Fatalf("merge: %d %s", w.Code, w.Body)
+		}
+		if exists(img) || exists(cached) {
+			t.Errorf("source author image or cache survived merge")
+		}
+	})
 }

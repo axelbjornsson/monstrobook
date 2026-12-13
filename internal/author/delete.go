@@ -18,9 +18,6 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request, user *auth.Prin
 		return err
 	}
 	slog.Info("removing author", "name", db.Val(a.Name))
-	if db.Val(a.ImagePath) != "" {
-		h.purgeImageCache(a.ID)
-	}
 	itemIDs, err := h.bookItems(ctx, a.ID)
 	if err != nil {
 		return httpx.Internal("database read failed", err)
@@ -28,10 +25,11 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request, user *auth.Prin
 	if _, err := h.db.Exec(ctx, `DELETE FROM authors WHERE id = ?`, a.ID); err != nil {
 		return httpx.Internal("database write failed", err)
 	}
+	h.removeAuthorImages(a)
+	h.deps.Filters.Invalidate(db.Val(a.LibraryID))
+	h.emit.ToAll("author_removed", viewOf(a, nil))
 	if err := h.writeMetadata(ctx, itemIDs); err != nil {
 		return httpx.Internal("metadata file write failed", err)
 	}
-	h.emit.ToAll("author_removed", viewOf(a, nil))
-	h.deps.Filters.Invalidate(db.Val(a.LibraryID))
 	return httpx.Status(w, http.StatusOK)
 }

@@ -415,7 +415,7 @@ func (h *Handler) updatePlaylist(w http.ResponseWriter, r *http.Request, user *a
 	if err != nil {
 		return err
 	}
-	return c.update(w, r, user, row, row.ID, req.Name, req.Description, wanted, len(wanted), func(ctx context.Context) error {
+	return c.update(w, r, user, row.ID, req.Name, req.Description, wanted, len(wanted), func(ctx context.Context) error {
 		links, err := playlistLinks.list(ctx, h.db, row.ID)
 		if err != nil {
 			return err

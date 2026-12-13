@@ -260,3 +260,29 @@ func TestBatchDelete(t *testing.T) {
 		t.Errorf("items left = %s", got)
 	}
 }
+
+func TestBatchDeleteInvalidatesAllTouchedLibrariesOnPartialFailure(t *testing.T) {
+	r := newRig(t)
+	r.cascade()
+	// Add a second book library l2 and move ci2 to it. ci2 has no bookSeries row,
+	// so refsInQueryOrder returns ci2 before ci1.
+	r.exec(`INSERT INTO libraries(id,name,displayOrder,icon,mediaType,provider,settings,extraData,createdAt,updatedAt) VALUES('l2','Books 2',3,'books','book','google','{}','{}',?,?)`, ts, ts)
+	r.exec(`UPDATE libraryItems SET libraryId='l2' WHERE id='ci2'`)
+	if fd, err := r.filters.Get(t.Context(), r.d, "l2", "book"); err != nil || fd.BookCount != 1 {
+		t.Fatalf("l2 before: %+v, err %v", fd, err)
+	}
+	r.exec(`CREATE TRIGGER fail_ci1 BEFORE DELETE ON libraryItems WHEN OLD.id = 'ci1' BEGIN SELECT RAISE(ABORT,'ci1 fail'); END`)
+
+	rec := r.do(rootUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ci1","ci2"]}`)
+	if rec.Code != 500 {
+		t.Fatalf("status = %d %s, want 500", rec.Code, rec.Body)
+	}
+	// ci2 in l2 was committed before ci1 failed; l2's filter cache must be invalidated.
+	fd, err := r.filters.Get(t.Context(), r.d, "l2", "book")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fd.BookCount != 0 {
+		t.Errorf("l2 BookCount = %d, want 0 after filter invalidation", fd.BookCount)
+	}
+}

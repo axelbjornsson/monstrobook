@@ -178,11 +178,18 @@ func (h *Handler) uploadCover(w http.ResponseWriter, r *http.Request, user *auth
 	if err != nil {
 		return err
 	}
+	if ref.mediaTable() == "" {
+		return httpx.BadRequest("")
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxCoverUpload)
 	var file *multipart.FileHeader
 	var imageURL string
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-		if r.ParseMultipartForm(10<<20) == nil {
+		parseErr := r.ParseMultipartForm(10 << 20)
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll() //nolint:errcheck // temp files of a finished request
+		}
+		if parseErr == nil {
 			imageURL = r.PostFormValue("url")
 			if files := r.MultipartForm.File["cover"]; imageURL == "" && len(files) > 0 {
 				file = files[0]
@@ -202,9 +209,9 @@ func (h *Handler) uploadCover(w http.ResponseWriter, r *http.Request, user *auth
 	}
 	var cover string
 	if imageURL != "" {
-		cover, err = h.saveCoverFromURL(ctx, dir, ref.ID, imageURL)
+		cover, err = h.saveCoverFromURL(ctx, dir, imageURL)
 	} else {
-		cover, err = h.saveCoverUpload(dir, ref.ID, file)
+		cover, err = h.saveCoverUpload(dir, file)
 	}
 	if err != nil {
 		return httpx.BadRequest(err.Error())
@@ -217,6 +224,7 @@ func (h *Handler) uploadCover(w http.ResponseWriter, r *http.Request, user *auth
 	}); err != nil {
 		return err
 	}
+	h.coverStored(dir, ref.ID, strings.TrimPrefix(filepath.Ext(cover), "."))
 	if err := h.announceHTTP(ctx, ref.ID); err != nil {
 		return err
 	}
@@ -225,7 +233,7 @@ func (h *Handler) uploadCover(w http.ResponseWriter, r *http.Request, user *auth
 
 // saveCoverUpload stores an uploaded image as <dir>/cover.<ext>. The error text
 // is sent to the client.
-func (h *Handler) saveCoverUpload(dir, itemID string, header *multipart.FileHeader) (string, error) {
+func (h *Handler) saveCoverUpload(dir string, header *multipart.FileHeader) (string, error) {
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(header.Filename)), ".")
 	if !strings.Contains(","+supportedCovers+",", ","+ext+",") || ext == "" {
 		return "", fmt.Errorf("Invalid image type %s (Supported: %s)", filepath.Ext(strings.ToLower(header.Filename)), supportedCovers)
@@ -236,46 +244,60 @@ func (h *Handler) saveCoverUpload(dir, itemID string, header *multipart.FileHead
 		return "", failed
 	}
 	defer source.Close()
-	path, err := h.storeCover(dir, itemID, ext, source)
+	path, err := h.storeCover(dir, ext, source)
 	if err != nil {
 		return "", failed
 	}
 	return path, nil
 }
 
-// storeCover writes source to <dir>/cover.<ext> and purges older covers/cache.
-func (h *Handler) storeCover(dir, itemID, ext string, source io.Reader) (string, error) {
+// storeCover writes source atomically to <dir>/cover.<ext>.
+func (h *Handler) storeCover(dir, ext string, source io.Reader) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "cover."+ext)
-	if _, err := writeFile(path, source); err != nil {
+	temp, _, err := writeTempFile(dir, "cover-*.tmp", source)
+	if err != nil {
 		return "", err
 	}
-	h.coverStored(dir, itemID, ext)
+	path := filepath.Join(dir, "cover."+ext)
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return "", err
+	}
 	return path, nil
 }
 
-// writeFile creates path with the content of source and returns bytes written.
-func writeFile(path string, source io.Reader) (int64, error) {
-	target, err := os.Create(path)
+// writeTempFile writes source into a unique temp file in dir, syncs and closes
+// it, and returns its path and bytes written. On failure no temp file remains.
+func writeTempFile(dir, pattern string, source io.Reader) (string, int64, error) {
+	target, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
+	temp := target.Name()
 	n, err := io.Copy(target, source)
-	return n, errors.Join(err, target.Close())
+	if err == nil {
+		err = target.Sync()
+	}
+	err = errors.Join(err, target.Close())
+	if err != nil {
+		_ = os.Remove(temp)
+		return "", n, err
+	}
+	return temp, n, nil
 }
 
 // saveCoverFromURL is CoverManager.downloadCoverFromUrlNew (CoverManager.js:
 // 300-345): the image is fetched into <dir>/cover.<ext>. The error text is sent
 // to the client by the upload route and only logged by quick match.
-func (h *Handler) saveCoverFromURL(ctx context.Context, dir, itemID, imageURL string) (string, error) {
+func (h *Handler) saveCoverFromURL(ctx context.Context, dir, imageURL string) (string, error) {
 	fetchFailed := errors.New("Failed to fetch image from url")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fetchFailed
 	}
-	temp := filepath.Join(dir, "cover")
-	if err := h.download(ctx, imageURL, temp); err != nil {
+	temp, err := h.download(ctx, imageURL, dir)
+	if err != nil {
 		slog.Warn("download cover", "url", imageURL, "error", err)
 		return "", errors.New("Failed to download image from url")
 	}
@@ -286,51 +308,51 @@ func (h *Handler) saveCoverFromURL(ctx context.Context, dir, itemID, imageURL st
 	}
 	path := filepath.Join(dir, "cover."+ext)
 	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
 		return "", fetchFailed
 	}
-	h.coverStored(dir, itemID, ext)
 	slog.Info("downloaded cover", "path", path, "url", imageURL)
 	return path, nil
 }
 
-// download fetches an http(s) image into dest (30 second budget); a 2xx
-// response of type image/ other than SVG is accepted. A failure leaves no file.
-func (h *Handler) download(ctx context.Context, rawURL, dest string) error {
+// download fetches an http(s) image into a unique temp file in dir (30 second
+// budget); a 2xx response of type image/ other than SVG is accepted. A failure
+// leaves no file.
+func (h *Handler) download(ctx context.Context, rawURL, dir string) (string, error) {
 	if u, err := url.Parse(rawURL); err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errors.New("invalid URL")
+		return "", errors.New("invalid URL")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Header.Set("User-Agent", "audiobookshelf (+https://audiobookshelf.org)")
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("status %d", resp.StatusCode)
+		return "", fmt.Errorf("status %d", resp.StatusCode)
 	}
 	if kind := resp.Header.Get("Content-Type"); !strings.HasPrefix(kind, "image/") || kind == "image/svg+xml" {
-		return fmt.Errorf("content type %q", kind)
+		return "", fmt.Errorf("content type %q", kind)
 	}
 	if resp.ContentLength > maxCoverDownload {
-		return errCoverTooLarge
+		return "", errCoverTooLarge
 	}
 	// One byte past the cap tells an oversized body from one of exactly the cap.
-	n, err := writeFile(dest, io.LimitReader(resp.Body, maxCoverDownload+1))
+	temp, n, err := writeTempFile(dir, "cover-*.tmp", io.LimitReader(resp.Body, maxCoverDownload+1))
 	if err != nil {
-		_ = os.Remove(dest) // do not keep a partial image
-		return err
+		return "", err
 	}
 	if n > maxCoverDownload {
-		_ = os.Remove(dest)
-		return errCoverTooLarge
+		_ = os.Remove(temp)
+		return "", errCoverTooLarge
 	}
-	return nil
+	return temp, nil
 }
 
 // maxCoverDownload bounds a cover fetched from a URL; a larger one is refused.
@@ -400,18 +422,23 @@ func (h *Handler) chooseCover(w http.ResponseWriter, r *http.Request, user *auth
 	}
 	dir := h.coverDir(ref, h.settings.Server().StoreCoverWithItem)
 	cover := body.Cover
-	if !strings.HasPrefix(cover, dir) { // copy it into the folder covers live in
+	copied := false
+	if dir == "" || !within(cover, []string{dir}) { // copy it into the folder covers live in
 		source, err := os.Open(body.Cover)
 		if err != nil {
 			return httpx.Internal("Failed to copy cover to dir", err)
 		}
 		defer source.Close()
-		if cover, err = h.storeCover(dir, ref.ID, ext, source); err != nil {
+		if cover, err = h.storeCover(dir, ext, source); err != nil {
 			return httpx.Internal("Failed to copy cover to dir", err)
 		}
+		copied = true
 	}
 	if err := h.changeCover(ctx, ref, &cover); err != nil {
 		return err
+	}
+	if copied {
+		h.coverStored(dir, ref.ID, ext)
 	}
 	return httpx.JSON(w, r, coverResult{true, cover})
 }

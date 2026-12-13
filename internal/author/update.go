@@ -144,11 +144,13 @@ func (h *Handler) merge(w http.ResponseWriter, r *http.Request, a db.Author, tar
 	if err != nil {
 		return httpx.Internal("database write failed", err)
 	}
+	h.removeAuthorImages(a)
+	h.deps.Filters.Invalidate(db.Val(a.LibraryID))
 	if err := h.itemsChanged(ctx, itemIDs); err != nil {
+		h.emit.ToAll("author_removed", viewOf(a, nil))
 		return httpx.Internal("metadata file write failed", err)
 	}
 	h.emit.ToAll("author_removed", viewOf(a, nil))
-	h.deps.Filters.Invalidate(db.Val(a.LibraryID))
 	if err := h.announce(ctx, target); err != nil {
 		return httpx.Internal("database read failed", err)
 	}
