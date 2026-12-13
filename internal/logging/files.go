@@ -64,7 +64,7 @@ func (f *fileSink) write(c *core, entry Entry, now time.Time) {
 	}
 	if day := now.Format("2006-01-02"); f.file == nil || day != f.day {
 		if day != f.day {
-			c.ring = c.ring[len(c.ring)-1:] // new day, new tail
+			c.ring = []Entry{c.ring[len(c.ring)-1]} // new day, fresh backing array
 		}
 		f.close()
 		if err := f.open(now); err != nil {
@@ -115,9 +115,10 @@ func (f *fileSink) close() {
 	}
 }
 
-// loadTail returns the last ringSize entries of a daily file; lines that are
-// not JSON are skipped, as DailyLog.loadLogs does.
-func loadTail(path string) (entries []Entry) {
+// loadTail returns the last ringSize entries of a daily file without retaining
+// discarded earlier lines in memory; lines that are not JSON are skipped, as
+// DailyLog.loadLogs does.
+func loadTail(path string) []Entry {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -125,11 +126,27 @@ func loadTail(path string) (entries []Entry) {
 	defer file.Close()
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(nil, 16<<20)
+	var ring []Entry
+	head := 0
+	full := false
 	for scanner.Scan() {
 		var entry Entry
-		if json.Unmarshal(scanner.Bytes(), &entry) == nil {
-			entries = append(entries, entry)
+		if json.Unmarshal(scanner.Bytes(), &entry) != nil {
+			continue
 		}
+		if len(ring) < ringSize {
+			ring = append(ring, entry)
+			continue
+		}
+		ring[head] = entry
+		head = (head + 1) % ringSize
+		full = true
 	}
-	return entries[max(0, len(entries)-ringSize):]
+	if !full {
+		return ring
+	}
+	out := make([]Entry, ringSize)
+	n := copy(out, ring[head:])
+	copy(out[n:], ring[:head])
+	return out
 }

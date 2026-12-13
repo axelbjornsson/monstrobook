@@ -130,57 +130,52 @@ type bookStatsRow struct {
 
 // bookStatsOf computes BookStats in a chunked scan over the library's books so
 // large libraries do not walk books' JSON overflow pages four separate times or
-// hold all audioFiles JSON blobs in memory at once.
+// hold all audioFiles JSON blobs in memory at once. Queries run outside db.Tx
+// so read-only stats use the WAL read pool instead of blocking the sole writer.
 func (h *Handler) bookStatsOf(ctx context.Context, id string) (BookStats, error) {
 	var (
 		stats       = Stats{GenresWithCount: []genreCount{}}
 		genreCounts = map[string]int64{}
-		longest     []longestItem
-		largest     []largestItem
+		longest     = make([]longestItem, 0, 10)
+		largest     = make([]largestItem, 0, 10)
 		books       BookStats
 	)
 
-	err := h.db.Tx(ctx, func(ctx context.Context) error {
-		rowids, err := selectAll[int64](ctx, h.db, `SELECT li.rowid FROM libraryItems li WHERE li.libraryId = ?`, id)
-		if err != nil {
-			return err
-		}
-		slices.Sort(rowids)
+	rowids, err := selectAll[int64](ctx, h.db, `SELECT li.rowid FROM libraryItems li WHERE li.libraryId = ?`, id)
+	if err != nil {
+		return BookStats{}, err
+	}
+	slices.Sort(rowids)
 
-		longest = make([]longestItem, 0, len(rowids))
-		largest = make([]largestItem, 0, len(rowids))
-
-		for chunk := range slices.Chunk(rowids, bookStatsChunkSize) {
-			var rows []bookStatsRow
-			if err := h.db.Select(ctx, &rows, `SELECT li.id AS id, b.title AS title, li.size AS size, b.duration AS duration,
-				b.audioFiles AS audioFiles, b.genres AS genres
-				FROM libraryItems li JOIN books b ON b.id = li.mediaId
-				WHERE li.rowid IN (?) ORDER BY li.rowid`, chunk); err != nil {
-				return err
-			}
-			stats.TotalItems += int64(len(rows))
-			for _, r := range rows {
-				stats.TotalSize += db.Val(r.Size)
-				stats.NumAudioTracks += int64(countJSONArray(r.AudioFiles))
-				longest = append(longest, longestItem{ID: r.ID, Title: r.Title, Duration: r.Duration})
-				largest = append(largest, largestItem{ID: r.ID, Title: r.Title, Size: r.Size})
-				addBookGenres(genreCounts, r.Genres)
-			}
+	for chunk := range slices.Chunk(rowids, bookStatsChunkSize) {
+		var rows []bookStatsRow
+		if err := h.db.Select(ctx, &rows, `SELECT li.id AS id, b.title AS title, li.size AS size, b.duration AS duration,
+			b.audioFiles AS audioFiles, b.genres AS genres
+			FROM libraryItems li JOIN books b ON b.id = li.mediaId
+			WHERE li.rowid IN (?) ORDER BY li.rowid`, chunk); err != nil {
+			return BookStats{}, err
 		}
-
-		// Sum duration in SQLite (via idx_monstro_books_duration_id) so float
-		// rounding matches SQLite's SUM() bit-for-bit.
-		if err := h.db.Get(ctx, &stats.TotalDuration, `SELECT COALESCE(SUM(b.duration), 0) FROM libraryItems li JOIN books b ON b.id = li.mediaId WHERE li.libraryId = ?`, id); err != nil {
-			return err
+		stats.TotalItems += int64(len(rows))
+		for _, r := range rows {
+			stats.TotalSize += db.Val(r.Size)
+			stats.NumAudioTracks += int64(countJSONArray(r.AudioFiles))
+			longest = insertTopN(longest, 10, longestItem{ID: r.ID, Title: r.Title, Duration: r.Duration}, cmpLongest)
+			largest = insertTopN(largest, 10, largestItem{ID: r.ID, Title: r.Title, Size: r.Size}, cmpLargest)
+			addBookGenres(genreCounts, r.Genres)
 		}
+	}
 
-		if err := h.db.Get(ctx, &books.TotalAuthors, `SELECT COUNT(*) FROM authors WHERE libraryId = ?`, id); err != nil {
-			return err
-		}
-		// authorFilters.getAuthorsWithCount: grouped by author, so ties keep group order.
-		books.AuthorsWithCount, err = selectAll[authorCount](ctx, h.db, `SELECT ba.authorId AS id, a.name AS name, COUNT(ba.authorId) AS count FROM bookAuthors ba INNER JOIN authors a ON a.id=ba.authorId AND a.libraryId = ? GROUP BY ba.authorId, a.id ORDER BY count DESC LIMIT 10`, id)
-		return err
-	})
+	// Sum duration in SQLite (via idx_monstro_books_duration_id) so float
+	// rounding matches SQLite's SUM() bit-for-bit.
+	if err := h.db.Get(ctx, &stats.TotalDuration, `SELECT COALESCE(SUM(b.duration), 0) FROM libraryItems li JOIN books b ON b.id = li.mediaId WHERE li.libraryId = ?`, id); err != nil {
+		return BookStats{}, err
+	}
+
+	if err := h.db.Get(ctx, &books.TotalAuthors, `SELECT COUNT(*) FROM authors WHERE libraryId = ?`, id); err != nil {
+		return BookStats{}, err
+	}
+	// authorFilters.getAuthorsWithCount: grouped by author, so ties keep group order.
+	books.AuthorsWithCount, err = selectAll[authorCount](ctx, h.db, `SELECT ba.authorId AS id, a.name AS name, COUNT(ba.authorId) AS count FROM bookAuthors ba INNER JOIN authors a ON a.id=ba.authorId AND a.libraryId = ? GROUP BY ba.authorId, a.id ORDER BY count DESC LIMIT 10`, id)
 	if err != nil {
 		return BookStats{}, err
 	}
@@ -195,43 +190,55 @@ func (h *Handler) bookStatsOf(ctx context.Context, id string) (BookStats, error)
 		return cmp.Compare(a.Genre, b.Genre)
 	})
 	stats.TotalGenres = len(stats.GenresWithCount)
-
-	slices.SortStableFunc(longest, func(a, b longestItem) int {
-		switch {
-		case a.Duration == nil && b.Duration == nil:
-			return 0
-		case a.Duration == nil:
-			return 1
-		case b.Duration == nil:
-			return -1
-		default:
-			return cmp.Compare(*b.Duration, *a.Duration)
-		}
-	})
-	if len(longest) > 10 {
-		longest = longest[:10]
-	}
 	stats.LongestItems = longest
-
-	slices.SortStableFunc(largest, func(a, b largestItem) int {
-		switch {
-		case a.Size == nil && b.Size == nil:
-			return 0
-		case a.Size == nil:
-			return 1
-		case b.Size == nil:
-			return -1
-		default:
-			return cmp.Compare(*b.Size, *a.Size)
-		}
-	})
-	if len(largest) > 10 {
-		largest = largest[:10]
-	}
 	stats.LargestItems = largest
 
 	books.Stats = stats
 	return books, nil
+}
+
+// insertTopN maintains the top n elements in ascending order of less (where <0
+// means better), preserving arrival order on ties (matching SortStableFunc).
+func insertTopN[T any](top []T, n int, item T, less func(a, b T) int) []T {
+	if len(top) == n && less(item, top[n-1]) >= 0 {
+		return top
+	}
+	pos := len(top)
+	for pos > 0 && less(item, top[pos-1]) < 0 {
+		pos--
+	}
+	if len(top) < n {
+		top = append(top, item)
+	}
+	copy(top[pos+1:], top[pos:])
+	top[pos] = item
+	return top
+}
+
+func cmpLongest(a, b longestItem) int {
+	switch {
+	case a.Duration == nil && b.Duration == nil:
+		return 0
+	case a.Duration == nil:
+		return 1
+	case b.Duration == nil:
+		return -1
+	default:
+		return cmp.Compare(*b.Duration, *a.Duration)
+	}
+}
+
+func cmpLargest(a, b largestItem) int {
+	switch {
+	case a.Size == nil && b.Size == nil:
+		return 0
+	case a.Size == nil:
+		return 1
+	case b.Size == nil:
+		return -1
+	default:
+		return cmp.Compare(*b.Size, *a.Size)
+	}
 }
 
 func addBookGenres(counts map[string]int64, genres *string) {

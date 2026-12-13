@@ -288,12 +288,26 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, me *auth.Pr
 	if err != nil {
 		return err
 	}
+	// Hash any password before opening the write transaction so bcrypt does not
+	// block the single SQLite write connection. Defer returning hashErr into
+	// apply so request validation and username checks keep their error order.
+	parsed, err := parseUser(raw, target.Permissions.V)
+	if err != nil {
+		return err
+	}
+	var (
+		passwordHash string
+		hashErr      error
+	)
+	if password := db.Val(parsed.Password); password != "" {
+		passwordHash, hashErr = auth.HashPassword(password)
+	}
 	credentialsChanged := false
 	updated, _, err := h.editUser(ctx, r.PathValue("id"), func(ctx context.Context, u *db.User) (err error) {
 		if err := onlyRootTouchesRoot(me, *u); err != nil {
 			return err
 		}
-		credentialsChanged, err = h.apply(ctx, u, raw)
+		credentialsChanged, err = h.apply(ctx, u, raw, passwordHash, hashErr)
 		return err
 	}, "username", "email", "pash", "token", "type", "isActive", "permissions")
 	if err != nil {
@@ -317,7 +331,7 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, me *auth.Pr
 	}{true, view})
 }
 
-func (h *Handler) apply(ctx context.Context, u *db.User, raw json.RawMessage) (credentialsChanged bool, err error) {
+func (h *Handler) apply(ctx context.Context, u *db.User, raw json.RawMessage, passwordHash string, hashErr error) (credentialsChanged bool, err error) {
 	req, err := parseUser(raw, u.Permissions.V)
 	if err != nil {
 		return false, err
@@ -332,11 +346,11 @@ func (h *Handler) apply(ctx context.Context, u *db.User, raw json.RawMessage) (c
 		}
 		u.Username, u.Token, credentialsChanged = &name, &token, true
 	}
-	if password := db.Val(req.Password); password != "" {
-		hash, err := auth.HashPassword(password)
-		if err != nil {
-			return false, err
+	if db.Val(req.Password) != "" {
+		if hashErr != nil {
+			return false, hashErr
 		}
+		hash := passwordHash
 		u.Pash, credentialsChanged = &hash, true
 	}
 	// UserController.js:312: only a non-empty email is applied; null and ""
