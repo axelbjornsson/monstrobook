@@ -38,7 +38,12 @@ func (h *Handler) batchEmbed(w http.ResponseWriter, r *http.Request) error {
 		return httpx.BadRequest("Invalid request payload")
 	}
 	books := make([]book, 0, len(body.LibraryItemIDs))
+	seen := make(map[string]bool, len(body.LibraryItemIDs))
 	for _, id := range body.LibraryItemIDs {
+		if seen[id] { // a repeated ID would pass embeddable twice and queue twice
+			continue
+		}
+		seen[id] = true
 		b, err := h.loadBook(r.Context(), id)
 		if err != nil {
 			return notFoundOr(err)
@@ -48,32 +53,48 @@ func (h *Handler) batchEmbed(w http.ResponseWriter, r *http.Request) error {
 	return h.queue(w, r, books...)
 }
 
-// queue checks every book, then queues them all and starts the first.
+// queue checks every book, then atomically queues them all and starts the first.
 func (h *Handler) queue(w http.ResponseWriter, r *http.Request, books ...book) error {
 	for _, b := range books {
-		if err := h.embeddable(b); err != nil {
-			return err
+		if !b.isBook() || len(b.files) == 0 {
+			return httpx.Error(http.StatusBadRequest, "")
 		}
 	}
+	userID := auth.User(r.Context()).ID
+	query := r.URL.Query()
+	jobs := make([]*job, len(books))
+	for i, b := range books {
+		jobs[i] = h.newEmbedJob(userID, b, query)
+	}
+	h.mu.Lock()
 	for _, b := range books {
-		h.enqueue(auth.User(r.Context()).ID, b, r.URL.Query())
+		if h.hasLocked(b.item.ID, "embed-metadata") {
+			h.mu.Unlock()
+			for _, j := range jobs {
+				j.cancel()
+				close(j.done)
+			}
+			return httpx.BadRequest("Library item is already in queue or processing")
+		}
+	}
+	if h.closed {
+		h.mu.Unlock()
+		for _, j := range jobs {
+			j.cancel()
+			close(j.done)
+		}
+		return httpx.Status(w, http.StatusOK)
+	}
+	h.queued = append(h.queued, jobs...)
+	h.mu.Unlock()
+	for _, b := range books {
+		h.emit.ToAdmins("metadata_embed_queue_update", queueUpdate{b.item.ID, true})
 	}
 	h.next()
 	return httpx.Status(w, http.StatusOK)
 }
 
-// embeddable is the precondition of an embed-metadata task for the item.
-func (h *Handler) embeddable(b book) error {
-	if !b.isBook() || len(b.files) == 0 {
-		return httpx.Error(http.StatusBadRequest, "")
-	}
-	if h.has(b.item.ID, "embed-metadata") {
-		return httpx.BadRequest("Library item is already in queue or processing")
-	}
-	return nil
-}
-
-func (h *Handler) enqueue(userID string, b book, query url.Values) {
+func (h *Handler) newEmbedJob(userID string, b book, query url.Values) *job {
 	j := h.newJob("embed-metadata", userID, b, "Embedding Metadata", "MessageTaskEmbeddingMetadata",
 		fmt.Sprintf("Embedding metadata in audiobook %q.", db.Val(b.media.Title)), "MessageTaskEmbeddingMetadataDescription")
 	j.data.Options = &embedOptions{ForceEmbedChapters: query.Get("forceEmbedChapters") == "1", BackupFiles: query.Get("backup") == "1"}
@@ -81,16 +102,7 @@ func (h *Handler) enqueue(userID string, b book, query url.Values) {
 		j.data.Chapters = append([]db.Chapter{}, b.media.Chapters.V...) // the client shows an empty list, not null
 	}
 	j.Data = j.data
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		j.cancel()
-		close(j.done)
-		return
-	}
-	h.queued = append(h.queued, j)
-	h.mu.Unlock()
-	h.emit.ToAdmins("metadata_embed_queue_update", queueUpdate{b.item.ID, true})
+	return j
 }
 
 // next starts the first queued embed unless one is running: they run one at a time.
@@ -102,9 +114,13 @@ func (h *Handler) next() {
 	}
 	j := h.queued[0]
 	h.queued = h.queued[1:]
+	// Registered in the section that popped j, so a concurrent next() sees it running.
+	started, ok := h.startLocked(j)
 	h.mu.Unlock()
 	h.emit.ToAdmins("metadata_embed_queue_update", queueUpdate{j.itemID, false})
-	h.start(j, func() error { return h.runEmbed(j) })
+	if ok {
+		h.launch(j, started, func() error { return h.runEmbed(j) })
+	}
 }
 
 // runEmbed rewrites every track in place (through <track>.abs-tmp), optionally
@@ -129,7 +145,7 @@ func (h *Handler) runEmbed(j *job) error {
 			return fmt.Errorf("audio file %s: %w", f.path, err)
 		}
 		if backup {
-			if err = copyFile(f.path, filepath.Join(j.cache, filepath.Base(f.path))); err != nil {
+			if err = copyFile(f.path, backupPath(j.cache, b, f)); err != nil {
 				return err
 			}
 		}
@@ -159,9 +175,7 @@ func (h *Handler) runEmbed(j *job) error {
 		}
 		h.emit.ToAdmins("track_finished", trackFinished{b.item.ID, f.ino})
 	}
-	if !backup {
-		_ = os.RemoveAll(j.cache)
-	}
+	// The cache folder is not removed: an encode of the item may keep its temp file there.
 	return nil
 }
 

@@ -12,12 +12,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
 	"monstrobook/internal/httpx"
 	"monstrobook/internal/media"
 )
+
+var errEncodeBusy = httpx.BadRequest("Audiobook is already processing")
 
 type encodeParams struct {
 	codec    string
@@ -57,7 +60,7 @@ func (h *Handler) encode(w http.ResponseWriter, r *http.Request, b book) error {
 	case len(b.files) == 0:
 		return httpx.BadRequest("Invalid audiobook: no audio tracks")
 	case h.has(b.item.ID, "encode-m4b"):
-		return httpx.BadRequest("Audiobook is already processing")
+		return errEncodeBusy
 	}
 	params, err := parseEncodeParams(r.URL.Query())
 	if err != nil {
@@ -66,7 +69,17 @@ func (h *Handler) encode(w http.ResponseWriter, r *http.Request, b book) error {
 	title := db.Val(b.media.Title)
 	j := h.newJob("encode-m4b", auth.User(r.Context()).ID, b, "Encoding M4b", "MessageTaskEncodingM4b",
 		fmt.Sprintf("Encoding audiobook %q into a single m4b file.", title), "MessageTaskEncodingM4bDescription")
-	h.start(j, func() error { return h.merge(j, b, params) })
+	h.mu.Lock()
+	if h.hasLocked(b.item.ID, "encode-m4b") { // the check and the registration are one section
+		h.mu.Unlock()
+		j.cancel()
+		return errEncodeBusy
+	}
+	started, ok := h.startLocked(j)
+	h.mu.Unlock()
+	if ok {
+		h.launch(j, started, func() error { return h.merge(j, b, params) })
+	}
 	return httpx.Status(w, http.StatusOK)
 }
 
@@ -102,7 +115,7 @@ func (h *Handler) merge(j *job, b book, params encodeParams) error {
 	} else {
 		args = append(args, "-i", b.files[0].path)
 	}
-	metadata := filepath.Join(j.cache, "metadata.txt")
+	metadata := filepath.Join(j.cache, "encode-metadata.txt")
 	if err := os.WriteFile(metadata, []byte(ffmetadata(b, true)), 0o600); err != nil {
 		return err
 	}
@@ -131,7 +144,7 @@ func (h *Handler) merge(j *job, b book, params encodeParams) error {
 			_ = os.Remove(temp)
 			return errCanceled
 		}
-		backup := filepath.Join(j.cache, filepath.Base(f.path))
+		backup := backupPath(j.cache, b, f)
 		if _, err := os.Stat(backup); err == nil {
 			continue
 		}
@@ -140,11 +153,50 @@ func (h *Handler) merge(j *job, b book, params encodeParams) error {
 			return err
 		}
 	}
-	if err := os.Rename(temp, target); err != nil {
-		_ = os.Remove(temp)
-		return err
+	return moveFile(temp, target)
+}
+
+// backupPath is where the original track is kept in the item cache: under its
+// path relative to the item's folder, so tracks of different discs that share
+// a name do not collide.
+func backupPath(cache string, b book, f track) string {
+	root := db.Val(b.item.Path)
+	if b.item.IsFile {
+		root = filepath.Dir(root)
 	}
-	return nil
+	if rel, err := filepath.Rel(root, f.path); err == nil && rel != "." && filepath.IsLocal(rel) {
+		return filepath.Join(cache, rel)
+	}
+	return filepath.Join(cache, filepath.Base(f.path))
+}
+
+// moveFile renames src to dst. Across devices (the cache and the library can
+// be different mounts) it copies into a dot-prefixed temp beside dst, which
+// the scanner ignores, and renames that. src is removed once dst is in place
+// or the move failed for good.
+func moveFile(src, dst string) error {
+	err := os.Rename(src, dst)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, syscall.EXDEV) {
+		beside := filepath.Join(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp")
+		if err = copyFile(src, beside); err == nil {
+			// copyFile creates 0600; keep the encoded file's mode, as a rename would.
+			if info, statErr := os.Stat(src); statErr == nil {
+				err = os.Chmod(beside, info.Mode().Perm())
+			}
+		}
+		if err == nil {
+			if err = os.Rename(beside, dst); err == nil {
+				_ = os.Remove(src)
+				return nil
+			}
+		}
+		_ = os.Remove(beside)
+	}
+	_ = os.Remove(src)
+	return err
 }
 
 func copyFile(src, dst string) error {
@@ -153,6 +205,9 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err

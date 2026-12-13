@@ -127,6 +127,11 @@ func (h *Handler) loadBook(ctx context.Context, id string) (book, error) {
 func (h *Handler) has(itemID, action string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.hasLocked(itemID, action)
+}
+
+// hasLocked is has with h.mu held.
+func (h *Handler) hasLocked(itemID, action string) bool {
 	return slices.ContainsFunc(slices.Concat(h.running, h.queued), func(j *job) bool { return j.itemID == itemID && j.Action == action })
 }
 
