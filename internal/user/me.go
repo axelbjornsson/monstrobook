@@ -137,7 +137,7 @@ func (h *Handler) updateEreaderDevices(w http.ResponseWriter, r *http.Request, m
 	userType := db.Val(me.Type)
 	email, err := h.settings.UpdateEmail(r.Context(), func(email *settings.Email) error {
 		kept := slices.DeleteFunc(email.EreaderDevices, func(d settings.EreaderDevice) bool {
-			return d.AllowedFor(me.ID, userType) && len(d.Users) == 1
+			return d.AvailabilityOption == "specificUsers" && slices.Equal(d.Users, []string{me.ID})
 		})
 		email.EreaderDevices = append(kept, *req.Devices...)
 		names := map[string]bool{}

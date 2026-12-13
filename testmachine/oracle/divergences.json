@@ -1,6 +1,21 @@
 {
   "notes": [
     {
+      "id": "ereader-devices-sole-owner-delete",
+      "reason": "updateEReaderDevices upstream drops every device the user may access that lists exactly one user, including shared adminOrUp/userOrUp/guestOrUp devices with one stale user id. Go only replaces devices with availabilityOption specificUsers whose only user is the caller.",
+      "client_impact": "Saving personal e-reader devices no longer deletes shared devices for everyone."
+    },
+    {
+      "id": "api-key-delete-root-owner",
+      "reason": "Upstream lets any admin delete an API key owned by root. Go applies the same only-root-touches-root rule as create and update; keys whose owner no longer exists stay deletable.",
+      "client_impact": "A non-root admin deleting a root-owned API key now gets 403."
+    },
+    {
+      "id": "username-case-insensitive",
+      "reason": "User.js checkUserExistsWithUsername is case-sensitive even though local login matches usernames case-insensitively. Go rejects case-only duplicate usernames on create and update.",
+      "client_impact": "Creating or renaming a user to match an existing username in different case now returns 400."
+    },
+    {
       "id": "unavailable-library-root",
       "reason": "LibraryScanner.js can treat an unavailable folder as empty. Go aborts incomplete full scans and checks the root before watcher removals.",
       "client_impact": "Existing items keep their availability flags when the root cannot be read. Covered by internal/scan regression tests."

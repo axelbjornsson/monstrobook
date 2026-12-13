@@ -139,9 +139,33 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request, me *auth.
 	return httpx.JSON(w, r, wrap("apiKey", createdKey{Token: token, baseKeyView: view.baseKeyView}))
 }
 
-func (h *Handler) deleteAPIKey(w http.ResponseWriter, r *http.Request, _ *auth.Principal) error {
-	found, err := h.auth.DeleteAPIKey(r.Context(), r.PathValue("id"))
-	if err != nil {
+// deleteAPIKey is DELETE /api/api-keys/{id}. Only root deletes a key of root;
+// a key whose owner is gone can still be deleted.
+func (h *Handler) deleteAPIKey(w http.ResponseWriter, r *http.Request, me *auth.Principal) error {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	var found bool
+	if err := h.db.Tx(ctx, func(ctx context.Context) error {
+		key, err := h.auth.APIKey(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return httpx.NotFound()
+		}
+		if err != nil {
+			return err
+		}
+		var owner db.User
+		err = h.db.Get(ctx, &owner, `SELECT * FROM users WHERE id = ?`, db.Val(key.UserID))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if err := onlyRootTouchesRoot(me, owner); err != nil {
+				return err
+			}
+		}
+		found, err = h.auth.DeleteAPIKey(ctx, id)
+		return err
+	}); err != nil {
 		return err
 	}
 	if !found {
