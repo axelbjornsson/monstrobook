@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
@@ -108,8 +107,8 @@ func (h *Handler) yearStats(w http.ResponseWriter, r *http.Request, me *auth.Pri
 	for _, s := range sessions {
 		seconds := db.Val(s.TimeListening)
 		total += seconds
-		// The month is createdAt.getMonth() in server-local time.
-		months.add(int(s.CreatedAt.In(time.Local).Month())-1, seconds)
+		// The month uses UTC to match the UTC SQL year bounds (0 is January).
+		months.add(int(s.CreatedAt.UTC().Month())-1, seconds)
 		if db.Val(s.MediaItemType) != "book" {
 			podcastTime += seconds // podcast sessions add to nothing else
 			continue

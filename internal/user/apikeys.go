@@ -139,8 +139,32 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request, me *auth.
 	return httpx.JSON(w, r, wrap("apiKey", createdKey{Token: token, baseKeyView: view.baseKeyView}))
 }
 
-func (h *Handler) deleteAPIKey(w http.ResponseWriter, r *http.Request, _ *auth.Principal) error {
-	found, err := h.auth.DeleteAPIKey(r.Context(), r.PathValue("id"))
+func (h *Handler) loadOwnedKey(ctx context.Context, me *auth.Principal, id string) (db.User, error) {
+	key, err := h.auth.APIKey(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return db.User{}, httpx.NotFound()
+	}
+	if err != nil {
+		return db.User{}, err
+	}
+	owner, err := h.userRow(ctx, db.Val(key.UserID)) // a key whose owner is gone is a 404
+	if err != nil {
+		return db.User{}, err
+	}
+	if err := onlyRootTouchesRoot(me, owner); err != nil {
+		return db.User{}, err
+	}
+	return owner, nil
+}
+
+// deleteAPIKey is DELETE /api/api-keys/{id}. Only root touches a key of root.
+func (h *Handler) deleteAPIKey(w http.ResponseWriter, r *http.Request, me *auth.Principal) error {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if _, err := h.loadOwnedKey(ctx, me, id); err != nil {
+		return err
+	}
+	found, err := h.auth.DeleteAPIKey(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -159,18 +183,8 @@ type updateKeyRequest struct {
 func (h *Handler) updateAPIKey(w http.ResponseWriter, r *http.Request, me *auth.Principal) error {
 	ctx := r.Context()
 	id := r.PathValue("id")
-	key, err := h.auth.APIKey(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.NotFound()
-	}
+	current, err := h.loadOwnedKey(ctx, me, id)
 	if err != nil {
-		return err
-	}
-	current, err := h.userRow(ctx, db.Val(key.UserID)) // a key whose owner is gone is a 404
-	if err != nil {
-		return err
-	}
-	if err := onlyRootTouchesRoot(me, current); err != nil {
 		return err
 	}
 	req, err := httpx.Decode[updateKeyRequest](w, r)
@@ -187,7 +201,8 @@ func (h *Handler) updateAPIKey(w http.ResponseWriter, r *http.Request, me *auth.
 	if err := h.auth.UpdateAPIKey(ctx, id, owner, req.IsActive); err != nil {
 		return err
 	}
-	if key, err = h.auth.APIKey(ctx, id); err != nil {
+	key, err := h.auth.APIKey(ctx, id)
+	if err != nil {
 		return err
 	}
 	view, err := h.keyView(ctx, key)

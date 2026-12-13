@@ -145,7 +145,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, _ *auth.Pri
 
 func (h *Handler) checkUsername(ctx context.Context, name, exceptID string) error {
 	var n int
-	if err := h.db.Get(ctx, &n, `SELECT COUNT(*) FROM users WHERE username = ? AND id <> ?`, name, exceptID); err != nil {
+	if err := h.db.Get(ctx, &n, `SELECT COUNT(*) FROM users WHERE lower(username) = lower(?) AND id <> ?`, name, exceptID); err != nil {
 		return err
 	}
 	if n > 0 {

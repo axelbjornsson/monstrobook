@@ -50,7 +50,7 @@ type Update struct {
 	Progress                  *float64       `json:"progress"`
 	IsFinished                *bool          `json:"isFinished"`
 	HideFromContinueListening *bool          `json:"hideFromContinueListening"`
-	EbookLocation             *string        `json:"ebookLocation"`
+	EbookLocation             Field[string]  `json:"ebookLocation"`
 	EbookProgress             Field[float64] `json:"ebookProgress"`
 	FinishedAt                Field[int64]   `json:"finishedAt"`
 	CreatedAt                 *int64         `json:"createdAt"`
@@ -95,49 +95,75 @@ type target struct {
 	mediaItemID, mediaItemType string
 	podcastID                  *string
 	libraryID                  string
+	explicit                   bool
+	tags                       []string
 	notBook                    bool // a podcast addressed without an episode
 }
 
 func (p *Progress) resolve(ctx context.Context, u Update) (target, error) {
 	if u.EpisodeID != "" {
 		var row struct {
-			PodcastID string  `db:"podcastId"`
-			LibraryID *string `db:"libraryId"`
+			PodcastID     string            `db:"podcastId"`
+			LibraryItemID *string           `db:"libraryItemId"`
+			LibraryID     *string           `db:"libraryId"`
+			Explicit      db.Bool           `db:"explicit"`
+			Tags          db.JSON[[]string] `db:"tags"`
 		}
-		err := p.db.Get(ctx, &row, `SELECT pe.podcastId, li.libraryId FROM podcastEpisodes pe LEFT JOIN libraryItems li ON li.mediaId = pe.podcastId WHERE pe.id = ?`, u.EpisodeID)
+		err := p.db.Get(ctx, &row, `SELECT pe.podcastId, li.id AS libraryItemId, li.libraryId, po.explicit, po.tags
+FROM podcastEpisodes pe
+LEFT JOIN podcasts po ON po.id = pe.podcastId
+LEFT JOIN libraryItems li ON li.mediaId = pe.podcastId AND li.mediaType = 'podcast'
+WHERE pe.id = ?`, u.EpisodeID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return target{}, httpx.Error(http.StatusNotFound, "Episode not found")
 		}
 		if err != nil {
 			return target{}, fmt.Errorf("find episode %s: %w", u.EpisodeID, err)
 		}
-		return target{mediaItemID: u.EpisodeID, mediaItemType: "podcastEpisode", podcastID: &row.PodcastID, libraryID: db.Val(row.LibraryID)}, nil
+		if u.LibraryItemID != "" && db.Val(row.LibraryItemID) != u.LibraryItemID {
+			return target{}, httpx.Error(http.StatusNotFound, "Episode not found")
+		}
+		return target{
+			mediaItemID: u.EpisodeID, mediaItemType: "podcastEpisode", podcastID: &row.PodcastID,
+			libraryID: db.Val(row.LibraryID), explicit: bool(row.Explicit), tags: row.Tags.V,
+		}, nil
 	}
 	var row struct {
-		MediaID   string  `db:"mediaId"`
-		MediaType string  `db:"mediaType"`
-		LibraryID *string `db:"libraryId"`
+		MediaID   string            `db:"mediaId"`
+		MediaType string            `db:"mediaType"`
+		LibraryID *string           `db:"libraryId"`
+		Explicit  db.Bool           `db:"explicit"`
+		Tags      db.JSON[[]string] `db:"tags"`
 	}
-	err := p.db.Get(ctx, &row, `SELECT mediaId, mediaType, libraryId FROM libraryItems WHERE id = ?`, u.LibraryItemID)
+	err := p.db.Get(ctx, &row, `SELECT li.mediaId, li.mediaType, li.libraryId,
+       COALESCE(b.explicit, p.explicit) AS explicit,
+       COALESCE(b.tags, p.tags) AS tags
+FROM libraryItems li
+LEFT JOIN books b ON li.mediaType = 'book' AND b.id = li.mediaId
+LEFT JOIN podcasts p ON li.mediaType = 'podcast' AND p.id = li.mediaId
+WHERE li.id = ?`, u.LibraryItemID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return target{}, httpx.Error(http.StatusNotFound, "Library item not found")
 	}
 	if err != nil {
 		return target{}, fmt.Errorf("find library item %s: %w", u.LibraryItemID, err)
 	}
-	return target{mediaItemID: row.MediaID, mediaItemType: "book", libraryID: db.Val(row.LibraryID), notBook: row.MediaType != "book"}, nil
+	return target{
+		mediaItemID: row.MediaID, mediaItemType: "book", libraryID: db.Val(row.LibraryID),
+		explicit: bool(row.Explicit), tags: row.Tags.V, notBook: row.MediaType != "book",
+	}, nil
 }
 
 // Apply creates the user's progress row for the book or episode u addresses, or
 // merges u into the existing row, and returns the stored progress. Refusals are
 // httpx errors: 404 for an unknown item or episode, 403 when the user may not
-// access the item's library, 400 for a podcast without an episode.
+// access the item, 400 for a podcast without an episode.
 func (p *Progress) Apply(ctx context.Context, user *auth.Principal, u Update) (ProgressView, error) {
 	t, err := p.resolve(ctx, u)
 	if err != nil {
 		return ProgressView{}, err
 	}
-	if t.libraryID != "" && !user.CanAccessLibrary(t.libraryID) {
+	if !user.CanAccessItem(t.libraryID, t.explicit, t.tags) {
 		return ProgressView{}, httpx.Error(http.StatusForbidden, "Forbidden")
 	}
 	v, _, err := p.write(ctx, user.ID, t, u, false)
@@ -246,8 +272,8 @@ func newProgress(userID string, t target, u Update) (db.MediaProgress, error) {
 		EbookProgress: db.Ptr(u.EbookProgress.Value), ExtraData: db.JSON[*db.ProgressExtra]{V: extra},
 		CreatedAt: now, UpdatedAt: now,
 	}
-	if loc := db.Val(u.EbookLocation); loc != "" {
-		r.EbookLocation = &loc
+	if !u.EbookLocation.Null && u.EbookLocation.Value != "" {
+		r.EbookLocation = db.Ptr(u.EbookLocation.Value)
 	}
 	if u.CreatedAt != nil && *u.CreatedAt != 0 {
 		r.CreatedAt = db.FromMillis(*u.CreatedAt)
@@ -316,8 +342,11 @@ func merge(old db.MediaProgress, u Update, now db.Time) (r db.MediaProgress, cha
 	if u.HideFromContinueListening != nil {
 		r.HideFromContinueListening = db.Bool(*u.HideFromContinueListening)
 	}
-	if u.EbookLocation != nil {
-		r.EbookLocation = u.EbookLocation
+	if u.EbookLocation.Present {
+		r.EbookLocation = db.Ptr(u.EbookLocation.Value)
+		if u.EbookLocation.Null {
+			r.EbookLocation = nil
+		}
 	}
 	if u.EbookProgress.Present {
 		r.EbookProgress = db.Ptr(u.EbookProgress.Value)

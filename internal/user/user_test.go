@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/config"
@@ -157,6 +158,9 @@ func TestUserAdministration(t *testing.T) {
 	if got := r.status("trial-root", "POST", "/api/users", `{"username":"pat","password":"x"}`); got != 400 {
 		t.Errorf("duplicate name: %d", got)
 	}
+	if got := r.status("trial-root", "POST", "/api/users", `{"username":"PAT","password":"x"}`); got != 400 {
+		t.Errorf("case-insensitive duplicate name on create: %d", got)
+	}
 	if got := r.status("trial-root", "POST", "/api/users", `{"username":"z","password":"x","type":"root"}`); got != 400 {
 		t.Errorf("root type: %d", got)
 	}
@@ -179,6 +183,9 @@ func TestUserAdministration(t *testing.T) {
 	}
 	if got := r.status("trial-root", "PATCH", "/api/users/"+r.id("trial-root"), `{"username":"pat"}`); got != 400 {
 		t.Errorf("taken name: %d", got)
+	}
+	if got := r.status("trial-root", "PATCH", "/api/users/"+r.id("trial-root"), `{"username":"Pat"}`); got != 400 {
+		t.Errorf("case-insensitive taken name on update: %d", got)
 	}
 	admin := r.id("trial-root")
 	if got := r.status("trial-root", "DELETE", "/api/users/"+admin, ""); got != 400 {
@@ -244,6 +251,50 @@ func TestAPIKeys(t *testing.T) {
 	}
 	if r.status("trial-root", "DELETE", "/api/api-keys/"+id, "") != 200 || r.status("trial-root", "DELETE", "/api/api-keys/"+id, "") != 404 {
 		t.Error("delete once, then 404")
+	}
+}
+
+func TestDeleteAPIKeyOnlyRootTouchesRoot(t *testing.T) {
+	r := newRig(t)
+	if code, _ := r.do("trial-root", "POST", "/api/users", `{"username":"subadmin","password":"secret1","type":"admin","isActive":true}`); code != 200 {
+		t.Fatalf("create subadmin: %d", code)
+	}
+	rootID := r.id("trial-root")
+	code, doc := r.do("trial-root", "POST", "/api/api-keys", `{"name":"root-key","userId":"`+rootID+`","isActive":true}`)
+	if code != 200 {
+		t.Fatalf("create root key: %d %v", code, doc)
+	}
+	rootKeyID := doc["apiKey"].(map[string]any)["id"].(string)
+
+	if got := r.status("subadmin", "DELETE", "/api/api-keys/"+rootKeyID, ""); got != 403 {
+		t.Fatalf("non-root admin deleting root's API key: status %d, want 403", got)
+	}
+	if got := r.status("trial-root", "DELETE", "/api/api-keys/"+rootKeyID, ""); got != 200 {
+		t.Fatalf("root deleting own API key after blocked attempt: status %d, want 200", got)
+	}
+}
+
+func TestYearStatsBucketsUTCMonthUnderNegativeLocalOffset(t *testing.T) {
+	origLocal := time.Local
+	time.Local = time.FixedZone("UTC-5", -5*3600)
+	t.Cleanup(func() { time.Local = origLocal })
+
+	r := newRig(t)
+	rootID := r.id("trial-root")
+	if _, err := r.db.Exec(context.Background(), `INSERT INTO playbackSessions (id, userId, mediaItemId, mediaItemType, displayTitle, timeListening, mediaMetadata, createdAt, updatedAt)
+		VALUES ('sess-jan1-utc', ?, 'book-1', 'book', 'Jan 1 Book', 120, '{}', '2025-01-01 02:00:00.000 +00:00', '2025-01-01 02:05:00.000 +00:00')`, rootID); err != nil {
+		t.Fatal(err)
+	}
+	code, year := r.do("trial-root", "GET", "/api/me/stats/year/2025", "")
+	if code != 200 {
+		t.Fatalf("year stats status = %d, want 200 (%v)", code, year)
+	}
+	if got := year["totalListeningSessions"]; got != float64(1) {
+		t.Fatalf("totalListeningSessions = %v, want 1", got)
+	}
+	best, _ := year["mostListenedMonth"].(map[string]any)
+	if best == nil || best["month"] != float64(0) || best["time"] != float64(120) {
+		t.Fatalf("mostListenedMonth = %#v, want {month:0, time:120}", year["mostListenedMonth"])
 	}
 }
 

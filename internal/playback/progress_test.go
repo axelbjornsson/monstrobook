@@ -47,13 +47,13 @@ func TestProgressApplyRules(t *testing.T) {
 		t.Errorf("moved %+v", v)
 	}
 	// Absent leaves a value alone, null clears it.
-	if v := apply(`{` + item + `"ebookProgress":0.5}`); *v.EbookProgress != 0.5 {
-		t.Errorf("ebookProgress %+v", v)
+	if v := apply(`{` + item + `"ebookProgress":0.5,"ebookLocation":"epubcfi(/6/2!)"}`); *v.EbookProgress != 0.5 || v.EbookLocation == nil || *v.EbookLocation != "epubcfi(/6/2!)" {
+		t.Errorf("ebookProgress/ebookLocation %+v", v)
 	}
-	if v := apply(`{` + item + `"currentTime":21}`); v.EbookProgress == nil || *v.EbookProgress != 0.5 {
-		t.Errorf("an absent ebookProgress was cleared: %+v", v)
+	if v := apply(`{` + item + `"currentTime":21}`); v.EbookProgress == nil || *v.EbookProgress != 0.5 || v.EbookLocation == nil || *v.EbookLocation != "epubcfi(/6/2!)" {
+		t.Errorf("an absent ebookProgress/ebookLocation was cleared: %+v", v)
 	}
-	if v := apply(`{` + item + `"ebookProgress":null,"duration":null}`); v.EbookProgress != nil || v.Duration != nil {
+	if v := apply(`{` + item + `"ebookProgress":null,"ebookLocation":null,"duration":null}`); v.EbookProgress != nil || v.EbookLocation != nil || v.Duration != nil {
 		t.Errorf("null did not clear: %+v", v)
 	}
 	apply(`{` + item + `"duration":45}`)
@@ -150,5 +150,56 @@ func TestProgressCreatePreservesLastUpdate(t *testing.T) {
 	}
 	if updatedAt.Millis() != wantTS {
 		t.Fatalf("stored updatedAt = %d, want %d", updatedAt.Millis(), wantTS)
+	}
+}
+
+func TestProgressApplyContentRestrictionsAndEpisodeMismatch(t *testing.T) {
+	d := dbtest.Fixture(t)
+	p := NewProgress(d)
+	ctx := context.Background()
+
+	// Restrict finisher: no explicit content, allow only tag "safe".
+	if _, err := d.Exec(ctx, `UPDATE users SET permissions = json_set(permissions, '$.accessExplicitContent', json('false'), '$.accessAllTags', json('false'), '$.itemTagsSelected', json('["safe"]')) WHERE id = ?`, finisherID); err != nil {
+		t.Fatal(err)
+	}
+	var row db.User
+	if err := d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, finisherID); err != nil {
+		t.Fatal(err)
+	}
+	user := auth.NewPrincipal(row)
+
+	// Make novelBook explicit (with allowed tag) and sagaBook tag-restricted.
+	if _, err := d.Exec(ctx, `UPDATE books SET explicit = 1, tags = '["safe"]' WHERE id = ?`, novelBook); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE books SET explicit = 0, tags = '["restricted"]' WHERE id = ?`, sagaBook); err != nil {
+		t.Fatal(err)
+	}
+	// Make podcast explicit and tag-restricted.
+	if _, err := d.Exec(ctx, `UPDATE podcasts SET explicit = 1, tags = '["restricted"]' WHERE id = (SELECT mediaId FROM libraryItems WHERE id = ?)`, podcast); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		update Update
+		status int
+	}{
+		"explicit book":            {Update{LibraryItemID: novelItem}, http.StatusForbidden},
+		"tag-restricted book":      {Update{LibraryItemID: sagaItem}, http.StatusForbidden},
+		"restricted episode":       {Update{LibraryItemID: podcast, EpisodeID: episode1}, http.StatusForbidden},
+		"mismatched item/episode":  {Update{LibraryItemID: novelItem, EpisodeID: episode1}, http.StatusNotFound},
+	} {
+		_, err := p.Apply(ctx, user, tc.update)
+		if got := statusOf(err); err == nil || got != tc.status {
+			t.Errorf("%s: err %v status %d, want %d", name, err, got, tc.status)
+		}
+	}
+
+	// Clearing tags/explicit on podcast allows the episode update when libraryItemId matches.
+	if _, err := d.Exec(ctx, `UPDATE podcasts SET explicit = 0, tags = '["safe"]' WHERE id = (SELECT mediaId FROM libraryItems WHERE id = ?)`, podcast); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Apply(ctx, user, Update{LibraryItemID: podcast, EpisodeID: episode1}); err != nil {
+		t.Fatalf("allowed episode: %v", err)
 	}
 }
