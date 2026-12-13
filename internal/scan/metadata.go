@@ -70,6 +70,7 @@ func (s *Scanner) WriteMetadata(ctx context.Context, itemID string) error {
 	} else if s.cfg.MetadataPath == "" {
 		return errors.New("metadata path is empty")
 	}
+	defer s.IgnoreDir(dir)() // best effort: fsnotify delivers asynchronously
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create metadata directory: %w", err)
 	}
@@ -92,6 +93,12 @@ func (s *Scanner) WriteMetadata(ctx context.Context, itemID string) error {
 // recordSidecar lists the metadata.json written into the item folder among the
 // item's library files.
 func (s *Scanner) recordSidecar(ctx context.Context, itemID, path string) error {
+	return s.db.Tx(ctx, func(ctx context.Context) error {
+		return s.recordSidecarTx(ctx, itemID, path)
+	})
+}
+
+func (s *Scanner) recordSidecarTx(ctx context.Context, itemID, path string) error {
 	var row db.LibraryItem
 	if err := s.db.Get(ctx, &row, `SELECT * FROM libraryItems WHERE id = ?`, itemID); err != nil {
 		return err

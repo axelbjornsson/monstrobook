@@ -351,6 +351,7 @@ func (s *Scanner) extractEmbeddedCover(ctx context.Context, p *plan) string {
 		slog.Warn("create embedded cover dir failed", "dir", coverDir, "error", err)
 		return ""
 	}
+	defer s.IgnoreDir(coverDir)() // best effort: fsnotify delivers asynchronously
 	if err := media.ExtractCover(ctx, audioPath, coverPath); err != nil {
 		slog.Debug("extract embedded cover failed", "audio", audioPath, "cover", coverPath, "error", err)
 		return ""

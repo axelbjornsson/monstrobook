@@ -109,7 +109,7 @@ func cmpOr[T any](own, fallback []T) []T {
 	return fallback
 }
 
-// writeJSONFile writes the document to path, indented as v2.37.2 does.
+// writeJSONFile atomically writes the document to path, indented as v2.37.2 does.
 func writeJSONFile(path string, doc any) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -118,7 +118,26 @@ func writeJSONFile(path string, doc any) error {
 	if err := enc.Encode(doc); err != nil {
 		return fmt.Errorf("encode %s: %w", filepath.Base(path), err)
 	}
-	return os.WriteFile(path, buf.Bytes(), 0o644)
+	// A dot-prefixed temp file in the same directory keeps the swap atomic and
+	// invisible to the walker.
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(buf.Bytes())
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // bookMeta is the metadata the sources are merged into.

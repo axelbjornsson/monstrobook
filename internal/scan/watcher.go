@@ -53,13 +53,15 @@ type watcher struct {
 	s   *Scanner
 	ctx context.Context
 
-	mu       sync.Mutex // guards the fields below
-	libs     map[string]watchedLibrary
-	pending  []fileUpdate
-	being    map[string]bool // files still being written
-	timer    *time.Timer
-	fsTimers map[string]*time.Timer // fsnotify events waiting out watcherRenameTimeout
-	task     *events.Task
+	mu         sync.Mutex // guards the fields below
+	libs       map[string]watchedLibrary
+	pending    []fileUpdate
+	pendingSet map[string]struct{} // paths in pending, for O(1) dedup
+	timerGen   uint64              // identifies the armed timer; a fire from an older one is stale
+	being      map[string]bool     // files still being written
+	timer      *time.Timer
+	fsTimers   map[string]*time.Timer // fsnotify events waiting out watcherRenameTimeout
+	task       *events.Task
 
 	queue   chan struct{} // wakes the worker; the batches wait in waiting
 	waiting []batch
@@ -129,6 +131,7 @@ func (w *watcher) waitForFile(path string) {
 		if loop >= watcherMaxPolls {
 			w.mu.Lock()
 			w.pending = slices.DeleteFunc(w.pending, func(u fileUpdate) bool { return u.path == path })
+			delete(w.pendingSet, path)
 			delete(w.being, path)
 			w.mu.Unlock()
 			slog.Warn("watcher: waiting for file timed out", "path", path)
@@ -155,10 +158,8 @@ func (w *watcher) waitForFile(path string) {
 
 // addUpdate queues the path; the caller holds mu.
 func (w *watcher) addUpdate(libraryID, path string) bool {
-	for _, u := range w.pending {
-		if u.path == path {
-			return false
-		}
+	if _, dup := w.pendingSet[path]; dup {
+		return false
 	}
 	lib, ok := w.libs[libraryID]
 	if !ok {
@@ -178,13 +179,24 @@ func (w *watcher) addUpdate(libraryID, path string) bool {
 			w.s.emit.TaskStarted(task)
 		}
 		w.pending = append(w.pending, fileUpdate{path: path, relPath: rel, folderID: f.id, libraryID: libraryID})
-		if w.timer != nil {
-			w.timer.Stop()
+		if w.pendingSet == nil {
+			w.pendingSet = map[string]struct{}{}
 		}
-		w.timer = time.AfterFunc(watcherPendingDelay, w.fire)
+		w.pendingSet[path] = struct{}{}
+		w.armTimer()
 		return true
 	}
 	return false
+}
+
+// armTimer (re)starts the debounce timer; the caller holds mu.
+func (w *watcher) armTimer() {
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	w.timerGen++
+	gen := w.timerGen
+	w.timer = time.AfterFunc(watcherPendingDelay, func() { w.fire(gen) })
 }
 
 func newWatcherTask(libraryID, name string) events.Task {
@@ -195,21 +207,22 @@ func newWatcherTask(libraryID, name string) events.Task {
 }
 
 // fire hands the pending updates to the worker once no file is in flight.
-func (w *watcher) fire() {
+// A timer that was replaced while it waited for mu is stale and does nothing.
+func (w *watcher) fire(gen uint64) {
 	w.mu.Lock()
-	if w.ctx.Err() != nil {
+	if w.ctx.Err() != nil || gen != w.timerGen {
 		w.mu.Unlock()
 		return
 	}
 	for _, u := range w.pending {
 		if w.being[u.path] {
-			w.timer = time.AfterFunc(watcherPendingDelay, w.fire)
+			w.armTimer()
 			w.mu.Unlock()
 			return
 		}
 	}
 	updates, task := w.pending, w.task
-	w.pending, w.task, w.being = nil, nil, map[string]bool{}
+	w.pending, w.pendingSet, w.task, w.being = nil, nil, nil, map[string]bool{}
 	if task != nil && len(updates) > 0 {
 		w.waiting = append(w.waiting, batch{updates, *task})
 		w.mu.Unlock()
@@ -238,7 +251,7 @@ func (w *watcher) work() {
 		clear(w.fsTimers)
 		pendingTask := w.task
 		w.task = nil
-		w.pending = nil
+		w.pending, w.pendingSet = nil, nil
 		w.being = map[string]bool{}
 		rem := w.waiting
 		w.waiting = nil
@@ -689,11 +702,14 @@ func watchDirs(fsw *fsnotify.Watcher, root, from string) error {
 		if err != nil || !d.IsDir() {
 			return nil // vanished entries are not worth failing for
 		}
-		if rel, _ := filepath.Rel(root, p); p != root && ignoredPath(rel) {
-			return filepath.SkipDir
+		if rel, _ := filepath.Rel(root, p); p != root {
+			if _, statErr := os.Lstat(filepath.Join(p, ".ignore")); ignoredPath(rel) || statErr == nil {
+				return filepath.SkipDir // a scan skips it too
+			}
 		}
 		if err := fsw.Add(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			// One failure (e.g. the inotify watch limit) must not drop the siblings.
+			slog.Warn("watching directory failed", "dir", p, "error", err)
 		}
 		return nil
 	})
