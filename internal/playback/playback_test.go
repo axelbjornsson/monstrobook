@@ -1228,3 +1228,14 @@ func TestAdminCloseSessionEmitsOwnerStreamUpdate(t *testing.T) {
 		t.Fatalf("user_stream_update session = %+v, want %s for %s", announced.Session, listenerSessionID, listenerID)
 	}
 }
+
+func TestHandlerCloseRejectsNewSessions(t *testing.T) {
+	e := newEnv(t)
+	e.Handler.Close()
+	if e.Handler.add(&session{Session: Session{ID: "late-session"}}) {
+		t.Fatal("add succeeded after Handler.Close()")
+	}
+	if _, ok := e.Handler.get("late-session"); ok {
+		t.Fatal("late session was stored after Handler.Close()")
+	}
+}

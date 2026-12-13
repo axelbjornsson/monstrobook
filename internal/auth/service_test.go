@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -551,5 +552,20 @@ func TestDeactivateExpiredAPIKeys(t *testing.T) {
 	again, err := s.DeactivateExpiredAPIKeys(ctx)
 	if err != nil || again != 0 {
 		t.Fatalf("second call = (%d, %v), want (0, nil)", again, err)
+	}
+}
+
+func TestRateLimiterCapsClients(t *testing.T) {
+	l := newLimiter(5, 10*time.Minute)
+	for i := range maxLimiterClients {
+		if !l.allow(fmt.Sprintf("ip-%d", i)) {
+			t.Fatalf("client %d unexpectedly rejected", i)
+		}
+	}
+	if l.allow("ip-overflow") {
+		t.Fatal("expected new client to be rejected when limiter map is at capacity")
+	}
+	if len(l.clients) != maxLimiterClients {
+		t.Fatalf("clients map size = %d, want %d", len(l.clients), maxLimiterClients)
 	}
 }

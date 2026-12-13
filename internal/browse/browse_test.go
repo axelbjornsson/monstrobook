@@ -919,3 +919,10 @@ func TestDiscoverReturnsDistinctRandomSubsetAndTotal(t *testing.T) {
 		}
 	}
 }
+
+func TestPageOverflow(t *testing.T) {
+	items := []int{1, 2, 3}
+	if got := page(items, 3037000500, 3037000500); len(got) != 0 {
+		t.Fatalf("overflowing page = %v, want empty", got)
+	}
+}

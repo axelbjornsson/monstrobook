@@ -262,10 +262,10 @@ func (h *Handler) downloadItem(w http.ResponseWriter, r *http.Request, user *aut
 		return httpx.Forbidden()
 	}
 	path := filepath.Clean(db.Val(it.Path))
+	if path == "" || !h.inLibrary(r.Context(), path, db.Val(it.LibraryID)) {
+		return httpx.NotFound()
+	}
 	if it.IsFile {
-		if path == "" || !h.inLibrary(r.Context(), path, db.Val(it.LibraryID)) {
-			return httpx.NotFound()
-		}
 		audioType(w, path)
 		return httpx.Download(w, r, path, filepath.Base(db.Val(it.RelPath)))
 	}
@@ -294,12 +294,15 @@ func (h *Handler) downloadItem(w http.ResponseWriter, r *http.Request, user *aut
 func zipFolder(w http.ResponseWriter, root string) {
 	archive := zip.NewWriter(w)
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+		if err != nil || entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
 			return err
 		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
 		}
 		name, err := filepath.Rel(root, path)
 		if err != nil {

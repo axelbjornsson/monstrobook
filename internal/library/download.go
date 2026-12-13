@@ -43,6 +43,10 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request, scope Scope) 
 	if err != nil {
 		return httpx.Internal("database read failed", err)
 	}
+	roots, err := selectAll[string](ctx, h.db, `SELECT COALESCE(path,'') FROM libraryFolders WHERE libraryId = ?`, scope.ID)
+	if err != nil {
+		return httpx.Internal("database read failed", err)
+	}
 	var paths []string
 	seen := map[string]bool{}
 	for _, row := range rows {
@@ -54,6 +58,9 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request, scope Scope) 
 			return httpx.Internal("database read failed", err)
 		} else if !exists || !allowed {
 			return httpx.Forbidden()
+		}
+		if row.Path == "" || !withinRoots(row.Path, roots) {
+			continue
 		}
 		paths = append(paths, row.Path)
 	}
@@ -79,17 +86,46 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request, scope Scope) 
 	return nil
 }
 
+// withinRoots reports whether target, with symlinks resolved, lies inside one of roots.
+func withinRoots(target string, roots []string) bool {
+	resolved, err := resolvePath(target)
+	if err != nil {
+		return false
+	}
+	for _, root := range roots {
+		base, err := resolvePath(root)
+		if err != nil {
+			continue
+		}
+		if rel, err := filepath.Rel(base, resolved); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvePath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
 // addToZip stores the file at path as its base name, or every file below a
-// folder as base/relative-path.
+// folder as base/relative-path, skipping symlinks and non-regular files.
 func addToZip(archive *zip.Writer, path string) error {
 	base := filepath.Base(path)
 	return filepath.WalkDir(path, func(file string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+		if err != nil || entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
 			return err
 		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
 		}
 		name := base
 		if rel, _ := filepath.Rel(path, file); rel != "." {

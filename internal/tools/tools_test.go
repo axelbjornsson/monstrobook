@@ -398,7 +398,7 @@ func TestCancelEncodeCleansInputsAndAllowsImmediateRetry(t *testing.T) {
 		t.Fatalf("cancel: %d %s", w.Code, w.Body)
 	}
 	cacheDir := filepath.Join(r.root, "metadata", "cache", "items", "item-1")
-	for _, name := range []string{"inputs.txt", "metadata.txt", "Retry Me.tmp.m4b"} {
+	for _, name := range []string{"inputs.txt", "encode-metadata.txt", "Retry Me.tmp.m4b"} {
 		if _, err := os.Stat(filepath.Join(cacheDir, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s still exists after cancelEncode returned: %v", name, err)
 		}
@@ -417,5 +417,106 @@ func TestCancelEncodeCleansInputsAndAllowsImmediateRetry(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "Retry Me.m4b")); err != nil {
 		t.Fatalf("output missing after retry: %v", err)
+	}
+}
+
+func TestBatchEmbedDedupesIDs(t *testing.T) {
+	r := newRig(t)
+	r.addBook("item-1", "One", "a.mp3")
+	_, release := fakeFFmpeg(t)
+	release()
+	if w := r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-1","item-1"]}`); w.Code != 200 {
+		t.Fatalf("batch with a repeated ID: %d %s", w.Code, w.Body)
+	}
+	waitFor(t, "the embed", func() bool { return len(r.finished()) >= 1 })
+	time.Sleep(100 * time.Millisecond)
+	if n := len(r.finished()); n != 1 {
+		t.Fatalf("%d embeds ran for one item", n)
+	}
+}
+
+func TestConcurrentEncodeStartsOnce(t *testing.T) {
+	r := newRig(t)
+	r.addBook("item-1", "One", "a.mp3", "b.mp3")
+	_, release := fakeFFmpeg(t)
+	defer release()
+	var wg sync.WaitGroup
+	codes := make([]int, 8)
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", "").Code
+		}()
+	}
+	wg.Wait()
+	ok := 0
+	for _, c := range codes {
+		if c == 200 {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d encodes started: %v", ok, codes)
+	}
+}
+
+func TestMultiDiscBackupsDoNotCollide(t *testing.T) {
+	r := newRig(t)
+	dir := r.addBook("item-1", "Discs", "x.mp3")
+	var tracks []track
+	for _, d := range []string{"Disc 1", "Disc 2"} {
+		p := filepath.Join(dir, d, "01.mp3")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(d), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tracks = append(tracks, track{d, p})
+	}
+	b, err := r.h.loadBook(t.Context(), "item-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	for _, f := range tracks {
+		if err := copyFile(f.path, backupPath(cache, b, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range tracks {
+		got, err := os.ReadFile(backupPath(cache, b, f))
+		if err != nil || string(got) != f.ino {
+			t.Fatalf("backup of %s = %q, %v", f.path, got, err)
+		}
+	}
+}
+
+func TestMoveFileAcrossDevices(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.m4b")
+	if err := os.WriteFile(src, []byte("m4b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	shm, err := os.MkdirTemp("/dev/shm", "moveFile")
+	if err != nil {
+		t.Skip("no /dev/shm")
+	}
+	defer os.RemoveAll(shm)
+	dst := filepath.Join(shm, "a.m4b")
+	if err := os.Rename(src, filepath.Join(shm, "probe")); err == nil {
+		t.Skip("same device")
+	}
+	if err := moveFile(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "m4b" {
+		t.Fatalf("target = %q", got)
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Fatal("source kept")
+	}
+	if left, _ := filepath.Glob(filepath.Join(shm, ".*")); len(left) != 0 {
+		t.Fatalf("temp left: %v", left)
 	}
 }

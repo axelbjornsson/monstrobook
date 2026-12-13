@@ -53,19 +53,23 @@ func (h *Handler) newJob(action, userID string, b book, title, key, description,
 	return j
 }
 
-// start registers a running job, announces it and runs work in the background.
-func (h *Handler) start(j *job, work func() error) {
-	h.mu.Lock()
+// startLocked registers j as running and returns its announcement; h.mu must
+// be held. A closed handler cancels j instead and reports false. The caller
+// unlocks and then calls launch, so registering can share a section with the
+// check or pop that decided to start j.
+func (h *Handler) startLocked(j *job) (events.Task, bool) {
 	if h.closed {
-		h.mu.Unlock()
 		j.cancel()
 		close(j.done)
-		return
+		return events.Task{}, false
 	}
 	h.running = append(h.running, j)
 	h.wg.Add(1)
-	started := j.Task
-	h.mu.Unlock()
+	return j.Task, true
+}
+
+// launch announces a job registered by startLocked and runs work in the background.
+func (h *Handler) launch(j *job, started events.Task, work func() error) {
 	h.emit.TaskStarted(started)
 	go func() {
 		defer h.wg.Done()

@@ -456,6 +456,10 @@ func TestSanitizeUploadName(t *testing.T) {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
+	longExt := "a." + strings.Repeat("b", 260)
+	if got := sanitizeUploadName(longExt); len(got) != 255 {
+		t.Errorf("oversized extension: len=%d, want 255", len(got))
+	}
 }
 
 func TestYearStats(t *testing.T) {

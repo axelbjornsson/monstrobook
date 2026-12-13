@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"time"
 
+	"monstrobook/internal/httpx"
 	"monstrobook/internal/settings"
 )
 
@@ -89,7 +90,11 @@ func (h *Handler) post(ctx context.Context, endpoint string, payload apprisePayl
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := http.DefaultClient.Do(req)
+	client := h.client
+	if client == nil {
+		client = httpx.NewSafeClient()
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return err
 	}

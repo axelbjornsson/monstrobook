@@ -40,7 +40,8 @@ type Handler struct {
 	stop         context.CancelFunc
 	wg           sync.WaitGroup
 
-	mu       sync.Mutex // guards sessions, localIDs and the mutable fields of every session
+	mu       sync.Mutex // guards closed, sessions, localIDs and the mutable fields of every session
+	closed   bool
 	sessions map[string]*session
 	localIDs map[string]string // (userID + "\x00" + client play_local_* id) -> the server id it was stored under
 }

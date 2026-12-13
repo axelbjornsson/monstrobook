@@ -118,13 +118,21 @@ func truncateRunes(s string, n int) string {
 	return s
 }
 
+const maxAuthorValidationCandidates = 10
+
 func (h *Handler) authorCandidates(ctx context.Context, cleanAuthor string, titleParts []string) []string {
 	candidates := appendUnique(nil, cleanAuthor)
 	for _, part := range titleParts {
 		candidates = appendUnique(candidates, strings.TrimSpace(cleanAuthorForCompares(part)))
 	}
+	if len(candidates) > maxAuthorValidationCandidates {
+		candidates = candidates[:maxAuthorValidationCandidates]
+	}
 	var validated []string
 	for _, candidate := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
 		validated = appendUnique(validated, h.validateAuthor(ctx, candidate))
 	}
 	if len(validated) == 0 && cleanAuthor != "" {

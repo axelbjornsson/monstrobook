@@ -4,13 +4,6 @@
 
 # Monstrobook
 
-Memory diagnostics and the ongoing Linux resource investigation are documented
-in [docs/MEMORY.md](docs/MEMORY.md). Set
-`MONSTROBOOK_MEMORY_DIAGNOSTICS` to a dedicated output directory to capture
-runtime, process and cgroup samples with lifecycle pprof profiles in a
-build from this checkout. The latest [allocation measurements](docs/MEMORY.md#december-13-fixes-and-measurements)
-cover synthetic loads. Production RSS remains under investigation.
-
 A fast, lightweight, standalone **backend-only** Go server implementing the
 [Audiobookshelf](https://github.com/advplyr/audiobookshelf) **v2.38.0** server
 protocol and SQLite schema.
@@ -70,6 +63,7 @@ cgroup v2 memory/CPU, and SMB scanning measurements.
 
 Monstrobook is a heavily AI-assisted engineering project started in late October
 2026. AI coding agents contribute substantial work under strict direction,
+
 compatibility contracts, and verification — AI-generated code is never trusted
 just because it compiles. After an initial prototype and a detour through a
 static test harness, the codebase went through a 4-wave greenfield rewrite and

@@ -224,13 +224,17 @@ func (h *Handler) sessionOwner(ctx context.Context, id string) (stored bool, use
 // The open sessions live in memory; all access goes through these methods, which
 // hold h.mu.
 
-func (h *Handler) add(s *session) {
+func (h *Handler) add(s *session) bool {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
 	if s.lastActivity.IsZero() {
 		s.lastActivity = time.Now()
 	}
 	h.sessions[s.ID] = s
-	h.mu.Unlock()
+	return true
 }
 
 // get returns a copy of the open session id.
@@ -333,6 +337,7 @@ func (h *Handler) Close() {
 	}
 	h.wg.Wait()
 	h.mu.Lock()
+	h.closed = true
 	sessions := h.sessions
 	h.sessions = map[string]*session{}
 	h.mu.Unlock()

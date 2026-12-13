@@ -140,6 +140,9 @@ func (l *rateLimiter) wait(ctx context.Context) error {
 	if l == nil {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	l.mu.Lock()
 	interval := l.minInterval
 	if interval <= 0 {
@@ -150,6 +153,10 @@ func (l *rateLimiter) wait(ctx context.Context) error {
 	target := l.next
 	if now.After(target) {
 		target = now
+	}
+	if deadline, ok := ctx.Deadline(); ok && target.After(deadline) {
+		l.mu.Unlock()
+		return context.DeadlineExceeded
 	}
 	l.next = target.Add(interval)
 	wait := target.Sub(now)
