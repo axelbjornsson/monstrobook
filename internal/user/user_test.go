@@ -326,10 +326,22 @@ func TestItemsInProgress(t *testing.T) {
 	if len(items) < 3 { // two rows of the podcast and the books in progress stay distinct
 		t.Fatalf("items = %d", len(items))
 	}
+	sawPodcast := false
 	for _, it := range items {
-		if it.(map[string]any)["progressLastUpdate"] == nil {
+		m := it.(map[string]any)
+		if m["progressLastUpdate"] == nil {
 			t.Errorf("item without progressLastUpdate: %v", it)
 		}
+		if m["mediaType"] == "podcast" {
+			sawPodcast = true
+			media := m["media"].(map[string]any)
+			if media["numEpisodes"].(float64) < 1 || media["size"].(float64) <= 0 {
+				t.Errorf("podcast media totals missing: %v", media)
+			}
+		}
+	}
+	if !sawPodcast {
+		t.Error("expected at least one in-progress podcast item")
 	}
 	if _, one := r.do("trial-listener", "GET", "/api/me/items-in-progress?limit=1", ""); len(one["libraryItems"].([]any)) != 1 {
 		t.Errorf("limit = %v", one)

@@ -156,6 +156,24 @@ func (h *Handler) feedOf(ctx context.Context, id string) (*feedView, error) {
 	return newFeedView(f), nil
 }
 
+// feedsOf batch-loads the first RSS feed per collection id in entityIDs.
+func (h *Handler) feedsOf(ctx context.Context, entityIDs []string) (map[string]*feedView, error) {
+	out := map[string]*feedView{}
+	for chunk := range slices.Chunk(entityIDs, 500) {
+		var rows []db.Feed
+		if err := h.db.Select(ctx, &rows, `SELECT * FROM feeds WHERE entityType='collection' AND entityId IN (?) ORDER BY rowid`, chunk); err != nil {
+			return nil, err
+		}
+		for _, f := range rows {
+			id := db.Val(f.EntityID)
+			if _, exists := out[id]; !exists {
+				out[id] = newFeedView(f)
+			}
+		}
+	}
+	return out, nil
+}
+
 func (h *Handler) listCollections(w http.ResponseWriter, r *http.Request, user *auth.Principal) error {
 	views, err := h.collectionSpec().list(r.Context(), user, `ORDER BY createdAt ASC`)
 	if err != nil {
@@ -173,7 +191,7 @@ func (h *Handler) libraryCollections(w http.ResponseWriter, r *http.Request, use
 	if err != nil {
 		return err
 	}
-	views, err := h.collectionSpec().list(r.Context(), user, `WHERE libraryId=? ORDER BY createdAt ASC`, libraryID)
+	views, total, err := h.collectionSpec().listPaged(r.Context(), user, limit, page, nil, `WHERE libraryId=? ORDER BY createdAt ASC`, libraryID)
 	if err != nil {
 		return err
 	}
@@ -183,11 +201,17 @@ func (h *Handler) libraryCollections(w http.ResponseWriter, r *http.Request, use
 			include = append(include, v)
 		}
 	}
-	if slices.Contains(include, "rssfeed") {
+	if slices.Contains(include, "rssfeed") && len(views) > 0 {
+		ids := make([]string, len(views))
+		for i, v := range views {
+			ids[i] = v.ID
+		}
+		feeds, err := h.feedsOf(r.Context(), ids)
+		if err != nil {
+			return err
+		}
 		for i := range views {
-			if views[i].RSSFeed, err = h.feedOf(r.Context(), views[i].ID); err != nil {
-				return err
-			}
+			views[i].RSSFeed = feeds[views[i].ID]
 		}
 	}
 	out := struct {
@@ -200,7 +224,7 @@ func (h *Handler) libraryCollections(w http.ResponseWriter, r *http.Request, use
 		FilterBy *string          `json:"filterBy,omitempty"`
 		Minified bool             `json:"minified"`
 		Include  string           `json:"include"` // sort, filter, desc and minified are echoed, not applied
-	}{Results: pageOf(views, limit, page), Total: len(views), Limit: limit, Page: page,
+	}{Results: views, Total: total, Limit: limit, Page: page,
 		SortDesc: query.Get("desc") == "1", Minified: query.Get("minified") == "1", Include: strings.Join(include, ",")}
 	if v, ok := query["sort"]; ok {
 		out.SortBy = &v[0]

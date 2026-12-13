@@ -217,16 +217,26 @@ func (p *Progress) Read(ctx context.Context, userID string) ([]ProgressView, err
 // ReadOne is User.getOldMediaProgress: the first progress of libraryItemID, of
 // episodeID when given; nil when there is none.
 func (p *Progress) ReadOne(ctx context.Context, userID, libraryItemID, episodeID string) (*ProgressView, error) {
-	all, err := p.Read(ctx, userID)
+	if libraryItemID == "" {
+		return nil, nil
+	}
+	query := `SELECT * FROM mediaProgresses WHERE userId = ? AND CASE WHEN json_valid(extraData) THEN json_extract(extraData, '$.libraryItemId') END = ?`
+	args := []any{userID, libraryItemID}
+	if episodeID != "" {
+		query += ` AND mediaItemId = ?`
+		args = append(args, episodeID)
+	}
+	query += ` ORDER BY mediaItemId, isFinished, currentTime LIMIT 1`
+	var row db.MediaProgress
+	err := p.db.Get(ctx, &row, query, args...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read progress: %w", err)
 	}
-	for i, v := range all {
-		if (episodeID == "" || v.MediaItemID == episodeID) && v.LibraryItemID != nil && *v.LibraryItemID == libraryItemID {
-			return &all[i], nil
-		}
-	}
-	return nil, nil
+	v := view(row)
+	return &v, nil
 }
 
 // newProgress is a row created by its first update. Creation never marks the row

@@ -161,17 +161,48 @@ func (h *Handler) itemsInProgress(w http.ResponseWriter, r *http.Request, me *au
 		}
 		return ""
 	}
-	var itemIDs []string
+	var itemIDs, episodeIDs []string
 	for _, row := range rows {
-		itemIDs = append(itemIDs, itemOf(row))
+		if id := itemOf(row); id != "" {
+			itemIDs = append(itemIDs, id)
+		}
+		if db.Val(row.MediaItemType) == "podcastEpisode" {
+			if epID := db.Val(row.MediaItemID); epID != "" {
+				episodeIDs = append(episodeIDs, epID)
+			}
+		}
 	}
-	loaded, err := item.Load(ctx, h.db, itemIDs, item.Options{Episodes: true})
+	loaded, err := item.Load(ctx, h.db, itemIDs, item.Options{Episodes: len(episodeIDs) > 0, EpisodeIDs: episodeIDs})
 	if err != nil {
 		return err
 	}
 	byID := make(map[string]item.Item, len(loaded))
+	var podcastIDs []string
 	for _, it := range loaded {
+		if _, seen := byID[it.ID]; seen {
+			continue
+		}
 		byID[it.ID] = it
+		if it.Podcast != nil {
+			podcastIDs = append(podcastIDs, it.Podcast.ID)
+		}
+	}
+	type podcastTotals struct {
+		PodcastID   string `db:"podcastId"`
+		NumEpisodes int64  `db:"numEpisodes"`
+		Size        int64  `db:"size"`
+	}
+	totalsByPodcast := make(map[string]podcastTotals, len(podcastIDs))
+	for chunk := range slices.Chunk(podcastIDs, 500) {
+		var totals []podcastTotals
+		if err := h.db.Select(ctx, &totals, `SELECT podcastId, COUNT(*) AS numEpisodes,
+			COALESCE(SUM(CASE WHEN json_valid(audioFile) THEN CAST(COALESCE(json_extract(audioFile, '$.metadata.size'), 0) AS INTEGER) ELSE 0 END), 0) AS size
+			FROM podcastEpisodes WHERE podcastId IN (?) GROUP BY podcastId`, chunk); err != nil {
+			return err
+		}
+		for _, t := range totals {
+			totalsByPodcast[t.PodcastID] = t
+		}
 	}
 	prefixes := h.settings.Server().SortingPrefixes
 	result := []item.Minified{}
@@ -182,11 +213,11 @@ func (h *Handler) itemsInProgress(w http.ResponseWriter, r *http.Request, me *au
 		}
 		view := it.Minified(prefixes)
 		view.ProgressLastUpdate = row.UpdatedAt.Millis()
-		if media, ok := view.Media.(item.PodcastMinified); ok && db.Val(row.MediaItemType) == "podcastEpisode" {
+		if media, ok := view.Media.(item.PodcastMinified); ok && db.Val(row.MediaItemType) == "podcastEpisode" && it.Podcast != nil {
 			// findAllExpandedWhere loads the episodes, so the minified media
 			// reports their count and total size (MeController.js:490).
-			expanded, _ := it.Expanded(prefixes).Media.(item.PodcastExpanded)
-			media.NumEpisodes, media.Size = expanded.NumEpisodes, expanded.Size
+			totals := totalsByPodcast[it.Podcast.ID]
+			media.NumEpisodes, media.Size = totals.NumEpisodes, totals.Size
 			view.Media = media
 			// Upstream sends episode.toOldJSON, not the expanded form.
 			if i := slices.IndexFunc(it.Podcast.Episodes, func(e item.Episode) bool { return e.ID == db.Val(row.MediaItemID) }); i >= 0 {
