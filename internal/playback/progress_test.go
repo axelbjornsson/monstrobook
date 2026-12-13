@@ -184,10 +184,10 @@ func TestProgressApplyContentRestrictionsAndEpisodeMismatch(t *testing.T) {
 		update Update
 		status int
 	}{
-		"explicit book":            {Update{LibraryItemID: novelItem}, http.StatusForbidden},
-		"tag-restricted book":      {Update{LibraryItemID: sagaItem}, http.StatusForbidden},
-		"restricted episode":       {Update{LibraryItemID: podcast, EpisodeID: episode1}, http.StatusForbidden},
-		"mismatched item/episode":  {Update{LibraryItemID: novelItem, EpisodeID: episode1}, http.StatusNotFound},
+		"explicit book":           {Update{LibraryItemID: novelItem}, http.StatusForbidden},
+		"tag-restricted book":     {Update{LibraryItemID: sagaItem}, http.StatusForbidden},
+		"restricted episode":      {Update{LibraryItemID: podcast, EpisodeID: episode1}, http.StatusForbidden},
+		"mismatched item/episode": {Update{LibraryItemID: novelItem, EpisodeID: episode1}, http.StatusNotFound},
 	} {
 		_, err := p.Apply(ctx, user, tc.update)
 		if got := statusOf(err); err == nil || got != tc.status {
