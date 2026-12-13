@@ -4,6 +4,11 @@
       "id": "unavailable-library-root",
       "reason": "LibraryScanner.js can treat an unavailable folder as empty. Go aborts incomplete full scans and checks the root before watcher removals.",
       "client_impact": "Existing items keep their availability flags when the root cannot be read. Covered by internal/scan regression tests."
+    },
+    {
+      "id": "podcast-episode-delete-size-and-atomicity",
+      "reason": "Upstream PodcastController.removeEpisode leaves libraryItems.size stale on episode deletion and emits playlist_updated before updating libraryFiles. Go deletes playlist references, episode rows, and recalculates libraryFiles/size in one atomic transaction before emitting playlist_updated.",
+      "client_impact": "Positive — clients immediately observe accurate libraryItem.numFiles and libraryItem.size without waiting for a rescan."
     }
   ],
   "rules": [
