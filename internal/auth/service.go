@@ -46,7 +46,7 @@ func New(d *db.DB, st *settings.Store, emit events.Emitter, cfg config.Config) (
 		db: d, settings: st, emit: emit, cfg: cfg, secret: []byte(cfg.JWTSecret),
 		limiter: newLimiter(cfg.Auth.RateMax, cfg.Auth.RateWindow),
 		client:  &http.Client{Timeout: 10 * time.Second},
-		web:     newFlows[webFlow](24 * time.Hour),
+		web:     newFlows[webFlow](10 * time.Minute),
 		mobile:  newFlows[string](10 * time.Minute),
 	}
 	if len(s.secret) > 0 {

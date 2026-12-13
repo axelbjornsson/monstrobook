@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -83,7 +84,7 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) error {
 	}
 	grace := session.RefreshToken != token // the previous token, still within its grace period
 	switch {
-	case grace && !session.LastRefreshTokenExpiresAt.After(time.Now()):
+	case grace && (!session.LastRefreshTokenExpiresAt.After(time.Now()) || expiredAt(session.ExpiresAt)):
 		return jsonError(w, r, http.StatusUnauthorized, "Invalid refresh token")
 	case !grace && expiredAt(session.ExpiresAt):
 		if _, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE id = ?`, session.ID); err != nil {
@@ -97,10 +98,20 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) error {
 	}
 	var access, newRefresh string
 	if grace {
-		newRefresh = session.RefreshToken
-		access, err = s.sessionToken(typeAccess, user.ID, db.Val(user.Username), s.cfg.Auth.AccessTTL)
+		now := db.Now()
+		err = s.db.Get(ctx, &newRefresh, `SELECT refreshToken FROM sessions WHERE id = ? AND lastRefreshToken = ? AND lastRefreshTokenExpiresAt > ? AND expiresAt > ?`,
+			session.ID, token, now, now)
+		if errors.Is(err, sql.ErrNoRows) {
+			return jsonError(w, r, http.StatusUnauthorized, "Invalid refresh token")
+		}
+		if err == nil {
+			access, err = s.sessionToken(typeAccess, user.ID, db.Val(user.Username), s.cfg.Auth.AccessTTL)
+		}
 	} else {
 		access, newRefresh, err = s.rotate(ctx, session)
+		if errors.Is(err, sql.ErrNoRows) {
+			return jsonError(w, r, http.StatusUnauthorized, "Invalid refresh token")
+		}
 	}
 	if err != nil {
 		return httpx.Internal("Unable to rotate session", err)
@@ -135,10 +146,9 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) error {
 		clearCookies(w, r, "openid_id_token")
 	}
 	if refresh != "" {
-		query, args := `DELETE FROM sessions WHERE refreshToken = ?`, []any{refresh}
+		query, args := `DELETE FROM sessions WHERE refreshToken = ? OR lastRefreshToken = ?`, []any{refresh, refresh}
 		if r.URL.Query().Get("allDevices") == "1" {
 			query = `DELETE FROM sessions WHERE userId = (SELECT userId FROM sessions WHERE refreshToken = ? OR lastRefreshToken = ? LIMIT 1)`
-			args = []any{refresh, refresh}
 		}
 		if _, err := s.db.Exec(r.Context(), query, args...); err != nil {
 			return httpx.Internal("", err)

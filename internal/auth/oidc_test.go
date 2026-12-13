@@ -649,3 +649,119 @@ func TestFlowCookiesRespectRequestSecurityAndSameSite(t *testing.T) {
 		})
 	}
 }
+
+func TestOIDCWebCallbackAuthCBValidationBeforeSessionAndCookies(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cookies []*http.Cookie
+	}{
+		{name: "missing auth_cb", cookies: nil},
+		{name: "tampered auth_cb", cookies: []*http.Cookie{{Name: "auth_cb", Value: "https://evil.example/steal"}}},
+		{name: "mismatched auth_cb", cookies: []*http.Cookie{{Name: "auth_cb", Value: "/other"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, d, p, mux, _ := openIDService(t, "")
+			mustExec(t, d, `UPDATE users SET extraData = '{"authOpenIDSub":"sub-1"}' WHERE id = ?`, listenerID)
+			query, _ := startWeb(t, mux, p)
+			w := callbackWith(t, mux, query.Get("state"), tc.cookies)
+			if w.Code != http.StatusFound || !strings.HasPrefix(w.Header().Get("Location"), "/login?error=") {
+				t.Fatalf("got %d %q, want 302 login error", w.Code, w.Header().Get("Location"))
+			}
+			if n := count(t, d, `SELECT COUNT(*) FROM sessions`); n != 0 {
+				t.Fatalf("sessions created = %d, want 0", n)
+			}
+			if got := w.Result().Cookies(); len(got) != 0 {
+				t.Fatalf("expected no Set-Cookie headers on error, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestOIDCWebFlowIgnoresStaleAuthMethodCookie(t *testing.T) {
+	for _, stale := range []string{"openid-mobile", "api"} {
+		t.Run("missing auth_cb with "+stale, func(t *testing.T) {
+			_, d, p, mux, _ := openIDService(t, "")
+			mustExec(t, d, `UPDATE users SET extraData = '{"authOpenIDSub":"sub-1"}' WHERE id = ?`, listenerID)
+			query, _ := startWeb(t, mux, p)
+			w := callbackWith(t, mux, query.Get("state"), []*http.Cookie{{Name: "auth_method", Value: stale}})
+			if w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "No%20callback") {
+				t.Fatalf("got %d %q (body=%s), want 302 missing callback", w.Code, w.Header().Get("Location"), w.Body.String())
+			}
+			if n := count(t, d, `SELECT COUNT(*) FROM sessions`); n != 0 {
+				t.Fatalf("sessions created = %d, want 0", n)
+			}
+		})
+		t.Run("valid auth_cb with "+stale, func(t *testing.T) {
+			_, d, p, mux, _ := openIDService(t, "")
+			mustExec(t, d, `UPDATE users SET extraData = '{"authOpenIDSub":"sub-1"}' WHERE id = ?`, listenerID)
+			query, cookies := startWeb(t, mux, p)
+			cookies = append(cookies, &http.Cookie{Name: "auth_method", Value: stale})
+			w := callbackWith(t, mux, query.Get("state"), cookies)
+			if w.Code != http.StatusFound || !strings.HasPrefix(w.Header().Get("Location"), "/login?setToken=") {
+				t.Fatalf("got %d %q (body=%s), want 302 web redirect", w.Code, w.Header().Get("Location"), w.Body.String())
+			}
+		})
+	}
+}
+
+func TestOIDCMobileStateCollisionRejectedAndTTLAligned(t *testing.T) {
+	s, d, p, mux, _ := openIDService(t, `,"authOpenIDMobileRedirectURIs":["audiobookshelf://oauth","https://evil.example/cb"],"authOpenIDAutoRegister":true`)
+	mustExec(t, d, `UPDATE users SET extraData = '{"authOpenIDSub":"sub-1"}' WHERE id = ?`, listenerID)
+	if s.web.ttl != 10*time.Minute || s.mobile.ttl != 10*time.Minute {
+		t.Fatalf("TTL mismatch: web=%v mobile=%v, want 10m", s.web.ttl, s.mobile.ttl)
+	}
+
+	// Duplicate active mobile state must be rejected without overwriting the original flow.
+	verifier := "mobile-verifier-0123456789-0123456789-0123456789"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	first := send(mux, "GET", "/auth/openid?response_type=code&redirect_uri=audiobookshelf%3A%2F%2Foauth&state=shared-state&code_challenge="+challenge+"&code_challenge_method=S256", "", nil)
+	if first.Code != http.StatusFound {
+		t.Fatalf("first mobile start = %d", first.Code)
+	}
+	dup := send(mux, "GET", "/auth/openid?response_type=code&redirect_uri=https%3A%2F%2Fevil.example%2Fcb&state=shared-state&code_challenge=other&code_challenge_method=S256", "", nil)
+	if dup.Code != http.StatusBadRequest {
+		t.Fatalf("duplicate mobile state = %d, want 400", dup.Code)
+	}
+	redirect := send(mux, "GET", "/auth/openid/mobile-redirect?code=good-code&state=shared-state", "", nil)
+	if redirect.Code != http.StatusFound || redirect.Header().Get("Location") != "audiobookshelf://oauth?code=good-code&state=shared-state" {
+		t.Fatalf("original mobile redirect = %d %q", redirect.Code, redirect.Header().Get("Location"))
+	}
+
+	// Even after mobile-redirect takes the s.mobile entry, s.web still holds shared-state until callback.
+	dupAfterRedirect := send(mux, "GET", "/auth/openid?response_type=code&redirect_uri=https%3A%2F%2Fevil.example%2Fcb&state=shared-state&code_challenge=other&code_challenge_method=S256", "", nil)
+	if dupAfterRedirect.Code != http.StatusBadRequest {
+		t.Fatalf("duplicate state while web flow still pending = %d, want 400", dupAfterRedirect.Code)
+	}
+
+	// Mobile cannot collide with a pending web flow's state either.
+	webQuery, webCookies := startWeb(t, mux, p)
+	webState := webQuery.Get("state")
+	collideWeb := send(mux, "GET", "/auth/openid?response_type=code&redirect_uri=audiobookshelf%3A%2F%2Foauth&state="+url.QueryEscape(webState)+"&code_challenge="+challenge+"&code_challenge_method=S256", "", nil)
+	if collideWeb.Code != http.StatusBadRequest {
+		t.Fatalf("mobile collision with web state = %d, want 400", collideWeb.Code)
+	}
+	if _, ok := s.mobile.take(webState); ok {
+		t.Fatal("failed mobile start left dangling s.mobile entry")
+	}
+	p.userinfo = `{"sub":"sub-1"}`
+	webRes := callbackWith(t, mux, webState, webCookies)
+	if webRes.Code != http.StatusFound || !strings.HasPrefix(webRes.Header().Get("Location"), "/login?setToken=") {
+		t.Fatalf("original web flow after failed mobile collision = %d %q", webRes.Code, webRes.Header().Get("Location"))
+	}
+
+	// Direct flows.put test: duplicate active key returns false and keeps original value.
+	f := newFlows[string](time.Hour)
+	if !f.put("k", "first") {
+		t.Fatal("first put returned false")
+	}
+	if f.put("k", "second") {
+		t.Fatal("duplicate put returned true")
+	}
+	if v, ok := f.take("k"); !ok || v != "first" {
+		t.Fatalf("got (%q, %v), want (first, true)", v, ok)
+	}
+	if !f.put("k", "reused") {
+		t.Fatal("put after take returned false")
+	}
+}

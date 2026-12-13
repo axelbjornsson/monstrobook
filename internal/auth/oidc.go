@@ -117,7 +117,13 @@ func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) error {
 		}
 		options = append(options, oauth2.SetAuthURLParam("code_challenge", challenge), oauth2.SetAuthURLParam("code_challenge_method", "S256"))
 		flow.redirectURI = providerRedirect(r, server, "/auth/openid/mobile-redirect")
-		s.mobile.put(state, returnURI)
+		if !s.mobile.put(state, returnURI) {
+			return httpx.BadRequest("Invalid state")
+		}
+		if !s.web.put(state, flow) {
+			s.mobile.take(state)
+			return httpx.BadRequest("Invalid state")
+		}
 		setCookie(w, r, "auth_method", "openid-mobile", tenYears)
 	} else {
 		callback := query.Get("callback")
@@ -131,10 +137,12 @@ func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) error {
 		options = append(options, oauth2.S256ChallengeOption(flow.verifier))
 		flow.redirectURI = providerRedirect(r, server, "/auth/openid/callback")
 		flow.callback = callback
+		if !s.web.put(state, flow) {
+			return httpx.Internal("Failed to create sign-in state", errors.New("state collision"))
+		}
 		setCookie(w, r, "auth_cb", callback, 10*time.Minute)
 		setCookie(w, r, "auth_method", "openid", tenYears)
 	}
-	s.web.put(state, flow)
 	http.Redirect(w, r, oauthConfig(server, flow.redirectURI).AuthCodeURL(state, options...), http.StatusFound)
 	return nil
 }
@@ -191,12 +199,16 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 		return errUnauthorized
 	}
 	query := r.URL.Query()
-	flow, ok := s.web.take(query.Get("state"))
-	if !ok || query.Get("state") == "" {
+	state := query.Get("state")
+	flow, ok := s.web.take(state)
+	if !ok || state == "" {
 		if cookieValue(r, "auth_method") == "openid-mobile" || query.Get("code_verifier") != "" {
 			return httpx.BadRequest("No session")
 		}
 		return s.loginFailure(w, r, "No sign-in session")
+	}
+	if flow.mobile {
+		s.mobile.take(state)
 	}
 	if providerError := query.Get("error"); providerError != "" {
 		slog.Error("openid callback: provider returned an error", "error", providerError, "description", query.Get("error_description"))
@@ -208,8 +220,8 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 		return s.oidcFailure(w, r, flow.mobile, http.StatusInternalServerError, "Error in callback")
 	}
 	verifier := flow.verifier
-	if supplied := query.Get("code_verifier"); supplied != "" {
-		verifier = supplied
+	if flow.mobile {
+		verifier = query.Get("code_verifier")
 	}
 	claims, idToken, err := s.exchange(r.Context(), server, flow, query.Get("code"), verifier)
 	var user db.User
@@ -220,31 +232,36 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 		slog.Error("openid callback", "error", err)
 		return s.oidcFailure(w, r, flow.mobile, http.StatusUnauthorized, "Unauthorized")
 	}
+	var callback string
+	if !flow.mobile {
+		callback = cookieValue(r, "auth_cb")
+		if callback == "" {
+			return s.loginFailure(w, r, "No callback or already expired")
+		}
+		if callback != flow.callback || !s.validWebCallback(callback, r) {
+			return s.loginFailure(w, r, "Invalid callback URL - must be same-origin")
+		}
+	}
 	access, refresh, err := s.createSession(r.Context(), user, r)
 	if err != nil {
 		slog.Error("openid login", "error", err)
 		return s.oidcFailure(w, r, flow.mobile, http.StatusInternalServerError, "Error in callback")
 	}
-	slog.Info("user logged in with OpenID", "username", db.Val(user.Username), "ip", httpx.ClientIP(r))
-	http.SetCookie(w, &http.Cookie{Name: "openid_id_token", Value: url.QueryEscape(idToken), Path: "/", MaxAge: int(tenYears.Seconds()),
-		HttpOnly: true, Secure: requestSecure(r), SameSite: http.SameSiteLaxMode})
-	method := cookieValue(r, "auth_method")
-	if flow.mobile || method == "openid-mobile" || method == "api" {
+	if flow.mobile {
 		payload, err := s.payloadFor(r.Context(), user)
 		if err != nil {
 			slog.Error("openid login", "error", err)
 			return s.oidcFailure(w, r, true, http.StatusInternalServerError, "Error in callback")
 		}
+		slog.Info("user logged in with OpenID", "username", db.Val(user.Username), "ip", httpx.ClientIP(r))
+		http.SetCookie(w, &http.Cookie{Name: "openid_id_token", Value: url.QueryEscape(idToken), Path: "/", MaxAge: int(tenYears.Seconds()),
+			HttpOnly: true, Secure: requestSecure(r), SameSite: http.SameSiteLaxMode})
 		return httpx.JSON(w, r, signedIn(payload, access, &refresh))
 	}
+	slog.Info("user logged in with OpenID", "username", db.Val(user.Username), "ip", httpx.ClientIP(r))
+	http.SetCookie(w, &http.Cookie{Name: "openid_id_token", Value: url.QueryEscape(idToken), Path: "/", MaxAge: int(tenYears.Seconds()),
+		HttpOnly: true, Secure: requestSecure(r), SameSite: http.SameSiteLaxMode})
 	s.setRefreshCookie(w, r, refresh)
-	callback := cookieValue(r, "auth_cb")
-	if callback == "" {
-		return s.loginFailure(w, r, "No callback or already expired")
-	}
-	if callback != flow.callback || !s.validWebCallback(callback, r) {
-		return s.loginFailure(w, r, "Invalid callback URL - must be same-origin")
-	}
 	http.Redirect(w, r, callback+"?setToken="+url.QueryEscape(db.Val(user.Token))+"&accessToken="+url.QueryEscape(access), http.StatusFound)
 	return nil
 }

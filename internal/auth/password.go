@@ -45,24 +45,26 @@ func checkPassword(user db.User, password string) error {
 // refused change is an httpx 400 whose text is shown to the user; any other
 // error is internal.
 func (s *Service) ChangePassword(ctx context.Context, userID, password, newPassword string) error {
-	user, err := s.userByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if db.Val(user.Type) != "root" && newPassword == "" {
-		return httpx.Error(http.StatusBadRequest, "Invalid new password - Only root can have an empty password")
-	}
-	if err := checkPassword(user, password); err != nil {
-		return err
-	}
-	user.Pash = db.Ptr("")
-	if newPassword != "" {
-		hash, err := HashPassword(newPassword)
+	return s.db.Tx(ctx, func(ctx context.Context) error {
+		user, err := s.userByID(ctx, userID)
 		if err != nil {
-			return httpx.Internal("Hash failed", err)
+			return err
 		}
-		user.Pash = &hash
-	}
-	user.UpdatedAt = db.Now()
-	return s.db.Update(ctx, "users", &user, "pash", "updatedAt")
+		if db.Val(user.Type) != "root" && newPassword == "" {
+			return httpx.Error(http.StatusBadRequest, "Invalid new password - Only root can have an empty password")
+		}
+		if err := checkPassword(user, password); err != nil {
+			return err
+		}
+		user.Pash = db.Ptr("")
+		if newPassword != "" {
+			hash, err := HashPassword(newPassword)
+			if err != nil {
+				return httpx.Internal("Hash failed", err)
+			}
+			user.Pash = &hash
+		}
+		user.UpdatedAt = db.Now()
+		return s.db.Update(ctx, "users", &user, "pash", "updatedAt")
+	})
 }

@@ -288,27 +288,37 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, me *auth.Pr
 	if err != nil {
 		return err
 	}
-	credentialsChanged := false
-	updated, _, err := h.editUser(ctx, r.PathValue("id"), func(ctx context.Context, u *db.User) (err error) {
-		if err := onlyRootTouchesRoot(me, *u); err != nil {
+	var (
+		updated db.User
+		refresh string
+	)
+	err = h.db.Tx(ctx, func(ctx context.Context) error {
+		credentialsChanged := false
+		var saved bool
+		var err error
+		updated, saved, err = h.editUser(ctx, r.PathValue("id"), func(ctx context.Context, u *db.User) (err error) {
+			if err := onlyRootTouchesRoot(me, *u); err != nil {
+				return err
+			}
+			credentialsChanged, err = h.apply(ctx, u, raw)
+			return err
+		}, "username", "email", "pash", "token", "type", "isActive", "permissions")
+		if err != nil || !saved {
 			return err
 		}
-		credentialsChanged, err = h.apply(ctx, u, raw)
-		return err
-	}, "username", "email", "pash", "token", "type", "isActive", "permissions")
+		if credentialsChanged {
+			_, refresh, err = h.auth.InvalidateUserSessions(ctx, updated.ID, refreshToken(r))
+			return err
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if credentialsChanged {
-		_, refresh, err := h.auth.InvalidateUserSessions(ctx, updated.ID, refreshToken(r))
-		if err != nil {
-			return err
-		}
-		if refresh != "" {
-			h.auth.SetRefreshTokenCookie(w, r, refresh)
-		}
-	}
 	h.userChanged(ctx, updated.ID)
+	if refresh != "" {
+		h.auth.SetRefreshTokenCookie(w, r, refresh)
+	}
 	view := auth.ViewOf(updated)
 	h.emit.ToUser(me.ID, "user_updated", view)
 	return httpx.JSON(w, r, struct {

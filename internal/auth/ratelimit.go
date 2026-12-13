@@ -11,6 +11,11 @@ import (
 	"golang.org/x/time/rate"
 )
 
+type limiterClient struct {
+	lim      *rate.Limiter
+	lastSeen time.Time
+}
+
 // limiter is a per-IP token bucket: a burst of max requests, refilled at max
 // per window (the practical limit of upstream's fixed window). A zero max or
 // window disables it.
@@ -19,12 +24,12 @@ type limiter struct {
 	window time.Duration
 
 	mu      sync.Mutex
-	clients map[string]*rate.Limiter // guarded by mu
-	swept   time.Time                // guarded by mu
+	clients map[string]*limiterClient // guarded by mu
+	swept   time.Time                 // guarded by mu
 }
 
 func newLimiter(max int, window time.Duration) *limiter {
-	return &limiter{max: max, window: window, clients: map[string]*rate.Limiter{}}
+	return &limiter{max: max, window: window, clients: map[string]*limiterClient{}, swept: time.Now()}
 }
 
 const maxLimiterClients = 10000
@@ -36,20 +41,38 @@ func (l *limiter) allow(ip string) bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if time.Since(l.swept) >= l.window || len(l.clients) >= maxLimiterClients {
-		l.swept = time.Now()
+	now := time.Now()
+	if now.Sub(l.swept) >= l.window {
+		l.swept = now
 		// A full bucket is what a new client gets, so forgetting it changes nothing.
-		maps.DeleteFunc(l.clients, func(_ string, c *rate.Limiter) bool { return c.Tokens() >= float64(c.Burst()) })
+		maps.DeleteFunc(l.clients, func(_ string, c *limiterClient) bool {
+			return c.lim.TokensAt(now) >= float64(c.lim.Burst())
+		})
 	}
 	c := l.clients[ip]
 	if c == nil {
 		if len(l.clients) >= maxLimiterClients {
-			return false
+			var oldestIP string
+			var oldestSeen time.Time
+			first := true
+			for k, entry := range l.clients {
+				if first || entry.lastSeen.Before(oldestSeen) {
+					oldestIP = k
+					oldestSeen = entry.lastSeen
+					first = false
+				}
+			}
+			if !first {
+				delete(l.clients, oldestIP)
+			}
 		}
-		c = rate.NewLimiter(rate.Limit(float64(l.max)/l.window.Seconds()), l.max)
+		c = &limiterClient{
+			lim: rate.NewLimiter(rate.Limit(float64(l.max)/l.window.Seconds()), l.max),
+		}
 		l.clients[ip] = c
 	}
-	return c.Allow()
+	c.lastSeen = now
+	return c.lim.AllowN(now, 1)
 }
 
 // wrap answers 429 {"error": message} to a client over its limit, else runs h.

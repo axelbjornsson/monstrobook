@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -76,7 +78,7 @@ WHERE id = ? AND refreshToken = ?`, refresh, db.Time{Time: now.Add(s.cfg.Auth.Re
 		return "", "", err
 	}
 	if n, _ := result.RowsAffected(); n == 0 { // lost the race; the error is irrelevant to the fallback below
-		err = s.db.Get(ctx, &refresh, `SELECT refreshToken FROM sessions WHERE id = ?`, session.ID)
+		err = s.db.Get(ctx, &refresh, `SELECT refreshToken FROM sessions WHERE id = ? AND lastRefreshToken = ?`, session.ID, session.RefreshToken)
 	}
 	return access, refresh, err
 }
@@ -85,38 +87,64 @@ WHERE id = ? AND refreshToken = ?`, refresh, db.Time{Time: now.Add(s.cfg.Auth.Re
 // grace-period columns to SQL NULL (TokenManager.rotateTokensForSession with
 // gracePeriod=false).
 func (s *Service) rotateWithoutGrace(ctx context.Context, session db.Session) (access, refresh string, err error) {
-	access, refresh, err = s.mintSessionTokens(ctx, session.UserID)
+	err = s.db.Tx(ctx, func(ctx context.Context) error {
+		var mintErr error
+		access, refresh, mintErr = s.mintSessionTokens(ctx, session.UserID)
+		if mintErr != nil {
+			return mintErr
+		}
+		now := db.Now()
+		result, execErr := s.db.Exec(ctx, `UPDATE sessions SET refreshToken = ?, expiresAt = ?, lastRefreshToken = NULL, lastRefreshTokenExpiresAt = NULL, updatedAt = ?
+WHERE id = ? AND expiresAt > ?`, refresh, db.Time{Time: now.Add(s.cfg.Auth.RefreshTTL)}, now, session.ID, now)
+		if execErr != nil {
+			return execErr
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return sql.ErrNoRows
+		}
+		return nil
+	})
 	if err != nil {
 		return "", "", err
 	}
-	now := db.Now()
-	result, err := s.db.Exec(ctx, `UPDATE sessions SET refreshToken = ?, expiresAt = ?, lastRefreshToken = NULL, lastRefreshTokenExpiresAt = NULL, updatedAt = ?
-WHERE id = ? AND refreshToken = ?`, refresh, db.Time{Time: now.Add(s.cfg.Auth.RefreshTTL)}, now, session.ID, session.RefreshToken)
-	if err != nil {
-		return "", "", err
-	}
-	if n, _ := result.RowsAffected(); n == 0 {
-		err = s.db.Get(ctx, &refresh, `SELECT refreshToken FROM sessions WHERE id = ?`, session.ID)
-	}
-	return access, refresh, err
+	return access, refresh, nil
 }
 
 // InvalidateUserSessions deletes every session of userID after a credential
-// change. When currentRefreshToken names one of the user's sessions that
-// session survives with rotated tokens (and cleared grace state), which are
-// returned; otherwise all go and the returned tokens are empty.
+// change. When currentRefreshToken names an unexpired session of the user
+// (directly or via an unexpired grace token) that session survives with rotated
+// tokens (and cleared grace state), which are returned; otherwise all go and the
+// returned tokens are empty.
 func (s *Service) InvalidateUserSessions(ctx context.Context, userID, currentRefreshToken string) (access, refresh string, err error) {
-	if currentRefreshToken != "" {
-		if session, err := s.sessionByToken(ctx, currentRefreshToken); err == nil && session.UserID == userID {
-			if access, refresh, err = s.rotateWithoutGrace(ctx, session); err != nil {
-				return "", "", err
+	err = s.db.Tx(ctx, func(ctx context.Context) error {
+		if currentRefreshToken != "" {
+			session, getErr := s.sessionByToken(ctx, currentRefreshToken)
+			if getErr != nil && !errors.Is(getErr, sql.ErrNoRows) {
+				return getErr
 			}
-			_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE userId = ? AND id <> ?`, userID, session.ID)
-			return access, refresh, err
+			now := db.Now()
+			valid := getErr == nil && session.UserID == userID && session.ExpiresAt.After(now.Time) &&
+				(session.RefreshToken == currentRefreshToken || session.LastRefreshTokenExpiresAt.After(now.Time))
+			if valid {
+				var rotErr error
+				access, refresh, rotErr = s.rotateWithoutGrace(ctx, session)
+				if rotErr == nil {
+					_, delErr := s.db.Exec(ctx, `DELETE FROM sessions WHERE userId = ? AND id <> ?`, userID, session.ID)
+					return delErr
+				}
+				if !errors.Is(rotErr, sql.ErrNoRows) {
+					return rotErr
+				}
+				access, refresh = "", ""
+			}
 		}
+		_, delErr := s.db.Exec(ctx, `DELETE FROM sessions WHERE userId = ?`, userID)
+		return delErr
+	})
+	if err != nil {
+		return "", "", err
 	}
-	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE userId = ?`, userID)
-	return "", "", err
+	return access, refresh, nil
 }
 
 // Sessions lists the unexpired sessions of a user, newest activity first, and

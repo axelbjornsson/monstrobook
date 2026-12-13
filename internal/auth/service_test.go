@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -557,15 +559,175 @@ func TestDeactivateExpiredAPIKeys(t *testing.T) {
 
 func TestRateLimiterCapsClients(t *testing.T) {
 	l := newLimiter(5, 10*time.Minute)
+	l.mu.Lock()
+	initialSwept := l.swept
+	l.mu.Unlock()
+
 	for i := range maxLimiterClients {
 		if !l.allow(fmt.Sprintf("ip-%d", i)) {
 			t.Fatalf("client %d unexpectedly rejected", i)
 		}
 	}
-	if l.allow("ip-overflow") {
-		t.Fatal("expected new client to be rejected when limiter map is at capacity")
+	// Make ip-0 more recently seen than ip-1 so ip-1 is the oldest-idle entry.
+	if !l.allow("ip-0") {
+		t.Fatal("existing client ip-0 unexpectedly rejected")
 	}
+	if !l.allow("ip-overflow") {
+		t.Fatal("expected new client to be allowed after evicting oldest-idle entry")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if len(l.clients) != maxLimiterClients {
 		t.Fatalf("clients map size = %d, want %d", len(l.clients), maxLimiterClients)
+	}
+	if _, ok := l.clients["ip-1"]; ok {
+		t.Fatal("expected oldest-idle client ip-1 to be evicted")
+	}
+	if _, ok := l.clients["ip-0"]; !ok {
+		t.Fatal("expected recently seen client ip-0 to be retained")
+	}
+	if _, ok := l.clients["ip-overflow"]; !ok {
+		t.Fatal("expected new client ip-overflow to be present")
+	}
+	if !l.swept.Equal(initialSwept) {
+		t.Fatalf("full sweep ran prematurely at capacity before sweepInterval elapsed")
+	}
+}
+
+func TestLogoutRevokesGraceToken(t *testing.T) {
+	_, d, mux := newService(t, nil)
+	_, oldToken := loginTokens(t, mux)
+	w := refreshWith(mux, oldToken)
+	if w.Code != 200 {
+		t.Fatalf("refresh = %d %s", w.Code, w.Body)
+	}
+	var body struct{ User struct{ RefreshToken string } }
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	newToken := body.User.RefreshToken
+
+	// Single-device logout using the grace token must delete the session.
+	out := send(mux, "POST", "/logout", "", map[string]string{"x-refresh-token": oldToken})
+	if out.Code != 200 {
+		t.Fatalf("logout = %d %s", out.Code, out.Body)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM sessions`); n != 0 {
+		t.Fatalf("sessions left = %d, want 0", n)
+	}
+	if r := refreshWith(mux, newToken); r.Code != 401 {
+		t.Fatalf("new token refreshed after grace logout = %d, want 401", r.Code)
+	}
+	if r := refreshWith(mux, oldToken); r.Code != 401 {
+		t.Fatalf("grace token refreshed after grace logout = %d, want 401", r.Code)
+	}
+}
+
+func TestInvalidateUserSessionsExpiryAndRotateWithoutGrace(t *testing.T) {
+	t.Run("expired session is deleted and returns empty tokens", func(t *testing.T) {
+		s, d, mux := newService(t, nil)
+		_, cur := loginTokens(t, mux)
+		mustExec(t, d, `UPDATE sessions SET expiresAt = '2020-01-01 00:00:00.000 +00:00'`)
+		access, refresh, err := s.InvalidateUserSessions(t.Context(), listenerID, cur)
+		if err != nil || access != "" || refresh != "" {
+			t.Fatalf("got (%q, %q, %v), want empty tokens and nil err", access, refresh, err)
+		}
+		if n := count(t, d, `SELECT COUNT(*) FROM sessions`); n != 0 {
+			t.Fatalf("sessions left = %d, want 0", n)
+		}
+	})
+
+	t.Run("expired grace token is deleted and returns empty tokens", func(t *testing.T) {
+		s, d, mux := newService(t, nil)
+		_, old := loginTokens(t, mux)
+		if w := refreshWith(mux, old); w.Code != 200 {
+			t.Fatalf("refresh = %d", w.Code)
+		}
+		mustExec(t, d, `UPDATE sessions SET lastRefreshTokenExpiresAt = '2020-01-01 00:00:00.000 +00:00'`)
+		access, refresh, err := s.InvalidateUserSessions(t.Context(), listenerID, old)
+		if err != nil || access != "" || refresh != "" {
+			t.Fatalf("got (%q, %q, %v), want empty tokens and nil err", access, refresh, err)
+		}
+		if n := count(t, d, `SELECT COUNT(*) FROM sessions`); n != 0 {
+			t.Fatalf("sessions left = %d, want 0", n)
+		}
+	})
+
+	t.Run("unexpired grace token rotates without grace", func(t *testing.T) {
+		s, d, mux := newService(t, nil)
+		_, old := loginTokens(t, mux)
+		if w := refreshWith(mux, old); w.Code != 200 {
+			t.Fatalf("refresh = %d", w.Code)
+		}
+		_, other := loginTokens(t, mux)
+		access, refresh, err := s.InvalidateUserSessions(t.Context(), listenerID, old)
+		if err != nil || access == "" || refresh == "" || refresh == old || refresh == other {
+			t.Fatalf("got (%q, %q, %v)", access, refresh, err)
+		}
+		if n := count(t, d, `SELECT COUNT(*) FROM sessions WHERE lastRefreshToken IS NULL AND lastRefreshTokenExpiresAt IS NULL`); n != 1 {
+			t.Fatalf("expected 1 session with cleared grace columns, got %d", n)
+		}
+	})
+
+	t.Run("rotateWithoutGrace does not fall back on deleted or expired session", func(t *testing.T) {
+		s, d, mux := newService(t, nil)
+		_, cur := loginTokens(t, mux)
+		sess, err := s.sessionByToken(t.Context(), cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, d, `DELETE FROM sessions WHERE id = ?`, sess.ID)
+		if _, _, err := s.rotateWithoutGrace(t.Context(), sess); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("deleted session rotateWithoutGrace err = %v, want sql.ErrNoRows", err)
+		}
+	})
+}
+
+func TestRefreshReturns401WhenSessionConcurrentlyLoggedOut(t *testing.T) {
+	s, d, mux := newService(t, func(c *config.Config, _ *db.DB) { c.Auth.RateMax = 0 })
+	_, cur := loginTokens(t, mux)
+	sess, err := s.sessionByToken(t.Context(), cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate concurrent logout deleting the session before rotate executes.
+	mustExec(t, d, `DELETE FROM sessions WHERE id = ?`, sess.ID)
+	if _, _, err := s.rotate(t.Context(), sess); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("rotate on deleted session err = %v, want sql.ErrNoRows", err)
+	}
+
+	// Race refresh (both primary and grace) against logout; never 500.
+	for range 10 {
+		_, tok := loginTokens(t, mux)
+		w := refreshWith(mux, tok)
+		if w.Code != 200 {
+			t.Fatalf("setup refresh = %d", w.Code)
+		}
+		var body struct{ User struct{ RefreshToken string } }
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		curTok := body.User.RefreshToken
+
+		var wg sync.WaitGroup
+		results := make(chan int, 3)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			results <- send(mux, "POST", "/logout", "", map[string]string{"x-refresh-token": curTok}).Code
+		}()
+		go func() {
+			defer wg.Done()
+			results <- refreshWith(mux, curTok).Code
+		}()
+		go func() {
+			defer wg.Done()
+			results <- refreshWith(mux, tok).Code // grace token
+		}()
+		wg.Wait()
+		close(results)
+		for code := range results {
+			if code != 200 && code != 401 {
+				t.Fatalf("concurrent refresh/logout returned %d (want 200 or 401)", code)
+			}
+		}
 	}
 }

@@ -34,9 +34,11 @@ func newFlows[T any](ttl time.Duration) *flows[T] {
 
 const maxOIDCFlows = 1024
 
-// put stores value under state, forgets the entries that have expired, and
-// evicts the earliest-expiring entry if the map is still at capacity.
-func (f *flows[T]) put(state string, value T) {
+// put stores value under state if no unexpired entry already uses that key,
+// forgets the entries that have expired, and evicts the earliest-expiring
+// entry if the map is still at capacity. It returns false if state is already
+// active.
+func (f *flows[T]) put(state string, value T) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := time.Now()
@@ -45,7 +47,10 @@ func (f *flows[T]) put(state string, value T) {
 			delete(f.items, key)
 		}
 	}
-	if _, exists := f.items[state]; !exists && len(f.items) >= maxOIDCFlows {
+	if _, exists := f.items[state]; exists {
+		return false
+	}
+	if len(f.items) >= maxOIDCFlows {
 		var oldestKey string
 		var oldestTime time.Time
 		first := true
@@ -61,6 +66,7 @@ func (f *flows[T]) put(state string, value T) {
 		}
 	}
 	f.items[state] = flowEntry[T]{value, now}
+	return true
 }
 
 // take removes and returns the value under state, if it has not expired.

@@ -1,6 +1,7 @@
 package user
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -37,16 +38,20 @@ func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request, me *aut
 	if err != nil || !req.Password.Present || !req.NewPassword.Present {
 		return httpx.BadRequest("Missing or invalid password or new password")
 	}
-	ctx := r.Context()
-	if err := h.auth.ChangePassword(ctx, me.ID, req.Password.Value, req.NewPassword.Value); err != nil {
-		slog.Error("failed to change password", "username", db.Val(me.Username), "error", err)
-		return err
-	}
-	slog.Info("user changed password", "username", db.Val(me.Username))
-	access, refresh, err := h.auth.InvalidateUserSessions(ctx, me.ID, refreshToken(r))
+	var access, refresh string
+	err = h.db.Tx(r.Context(), func(ctx context.Context) error {
+		if err := h.auth.ChangePassword(ctx, me.ID, req.Password.Value, req.NewPassword.Value); err != nil {
+			slog.Error("failed to change password", "username", db.Val(me.Username), "error", err)
+			return err
+		}
+		var invErr error
+		access, refresh, invErr = h.auth.InvalidateUserSessions(ctx, me.ID, refreshToken(r))
+		return invErr
+	})
 	if err != nil {
 		return err
 	}
+	slog.Info("user changed password", "username", db.Val(me.Username))
 	if refresh != "" {
 		h.auth.SetRefreshTokenCookie(w, r, refresh)
 		if r.Header.Get("x-refresh-token") != "" { // mobile apps also receive the new tokens in the JSON body

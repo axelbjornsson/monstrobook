@@ -416,3 +416,130 @@ func TestGetUserRedactsRootTokenForAdmin(t *testing.T) {
 		t.Fatalf("expected empty token for non-root admin, got %#v", rootAsAdmin["token"])
 	}
 }
+
+func TestChangePasswordRollsBackOnSessionInvalidationFailure(t *testing.T) {
+	r := newRig(t)
+	listenerID := r.id("trial-listener")
+	hash, err := auth.HashPassword("shelf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec(context.Background(), `UPDATE users SET pash = ? WHERE id = ?`, hash, listenerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec(context.Background(), `INSERT INTO sessions (id, refreshToken, expiresAt, createdAt, updatedAt, userId)
+		VALUES ('s-other', 'tok-other', '2099-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00', ?)`, listenerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec(context.Background(), `CREATE TRIGGER fail_session_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'session delete failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := r.status("trial-listener", "PATCH", "/api/me/password", `{"password":"shelf","newPassword":"new-shelf"}`); code != 500 {
+		t.Fatalf("status = %d, want 500", code)
+	}
+	var gotPash string
+	if err := r.db.Get(context.Background(), &gotPash, `SELECT pash FROM users WHERE id = ?`, listenerID); err != nil {
+		t.Fatal(err)
+	}
+	if gotPash != hash {
+		t.Fatal("password update was not rolled back when InvalidateUserSessions failed")
+	}
+}
+
+func TestUpdateUserAtomicityAndUserChanged(t *testing.T) {
+	t.Run("rolls back credential change and skips userChanged on session invalidation failure", func(t *testing.T) {
+		d := dbtest.Fixture(t)
+		var userChangedCalls int
+		emit := events.Emitter(func(string, string, any) {})
+		cfg := config.Config{JWTSecret: "user-test-secret"}
+		st, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := auth.New(d, st, emit, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		New(d, a, st, emit, playback.New(d, st, cfg, emit), Deps{
+			UserChanged: func(context.Context, string) error {
+				userChangedCalls++
+				return nil
+			},
+			UsersOnline: func() []realtime.OnlineUser { return nil },
+		}).Routes(mux)
+
+		var root, listener db.User
+		if err := d.Get(context.Background(), &root, `SELECT * FROM users WHERE username = 'trial-root'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Get(context.Background(), &listener, `SELECT * FROM users WHERE username = 'trial-listener'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(context.Background(), `INSERT INTO sessions (id, refreshToken, expiresAt, createdAt, updatedAt, userId)
+			VALUES ('s-1', 'tok-1', '2099-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00', ?)`, listener.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(context.Background(), `CREATE TRIGGER fail_session_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'session delete failed'); END`); err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequest("PATCH", "/api/users/"+listener.ID, strings.NewReader(`{"username":"renamed-listener"}`))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(root))))
+		if w.Code != 500 {
+			t.Fatalf("status = %d, want 500", w.Code)
+		}
+		var gotUsername string
+		if err := d.Get(context.Background(), &gotUsername, `SELECT username FROM users WHERE id = ?`, listener.ID); err != nil {
+			t.Fatal(err)
+		}
+		if gotUsername != "trial-listener" {
+			t.Fatalf("username = %q, want trial-listener (rolled back)", gotUsername)
+		}
+		if userChangedCalls != 0 {
+			t.Fatalf("userChangedCalls = %d, want 0 on rollback", userChangedCalls)
+		}
+	})
+
+	t.Run("calls userChanged on successful commit", func(t *testing.T) {
+		d := dbtest.Fixture(t)
+		var changedIDs []string
+		emit := events.Emitter(func(string, string, any) {})
+		cfg := config.Config{JWTSecret: "user-test-secret"}
+		st, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := auth.New(d, st, emit, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		New(d, a, st, emit, playback.New(d, st, cfg, emit), Deps{
+			UserChanged: func(_ context.Context, id string) error {
+				changedIDs = append(changedIDs, id)
+				return nil
+			},
+			UsersOnline: func() []realtime.OnlineUser { return nil },
+		}).Routes(mux)
+
+		var root, listener db.User
+		if err := d.Get(context.Background(), &root, `SELECT * FROM users WHERE username = 'trial-root'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Get(context.Background(), &listener, `SELECT * FROM users WHERE username = 'trial-listener'`); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("PATCH", "/api/users/"+listener.ID, strings.NewReader(`{"isActive":false}`))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(root))))
+		if w.Code != 200 {
+			t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+		}
+		if len(changedIDs) != 1 || changedIDs[0] != listener.ID {
+			t.Fatalf("changedIDs = %v, want [%s]", changedIDs, listener.ID)
+		}
+	})
+}
