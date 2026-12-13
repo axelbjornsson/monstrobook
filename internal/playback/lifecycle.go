@@ -346,16 +346,6 @@ type progressEvent struct {
 // non-zero, replaces the session's. A lastUpdate (offline sessions) skips the
 // progress when the stored row is strictly newer, and reports false.
 func (h *Handler) syncProgress(ctx context.Context, s *session, duration float64, lastUpdate *int64) (bool, error) {
-	mediaID, _ := s.mediaRef()
-	if lastUpdate != nil {
-		stored, found, err := h.progress.updatedAt(ctx, s.UserID, mediaID)
-		if err != nil {
-			return false, err
-		}
-		if found && stored > *lastUpdate {
-			return false, nil
-		}
-	}
 	var library db.Library
 	err := h.db.Get(ctx, &library, `SELECT * FROM libraries WHERE id = ?`, s.LibraryID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -364,14 +354,14 @@ func (h *Handler) syncProgress(ctx context.Context, s *session, duration float64
 	settings := library.Settings.V
 	update := Update{
 		LibraryItemID: s.LibraryItemID, EpisodeID: db.Val(s.EpisodeID),
-		Duration: Set(s.Duration), CurrentTime: &s.CurrentTime, Progress: db.Ptr(s.ratio()), LastUpdate: lastUpdate,
+		Duration: Set(s.Duration), CurrentTime: &s.CurrentTime, Progress: db.Ptr(s.ratio()), LastUpdate: lastUpdate, SkipIfNewer: lastUpdate != nil,
 		MarkAsFinishedPercentComplete: settings.MarkAsFinishedPercentComplete, MarkAsFinishedTimeRemaining: settings.MarkAsFinishedTimeRemaining,
 	}
 	if duration != 0 {
 		update.Duration = Set(duration)
 	}
-	progress, err := h.progress.applyTrusted(ctx, s.UserID, update)
-	if err != nil {
+	progress, skipped, err := h.progress.applyTrusted(ctx, s.UserID, update)
+	if err != nil || skipped {
 		return false, err
 	}
 	h.emit.ToUser(s.UserID, "user_item_progress_updated", progressEvent{ID: progress.ID, SessionID: s.ID, DeviceDescription: s.DeviceInfo.description(), Data: progress})

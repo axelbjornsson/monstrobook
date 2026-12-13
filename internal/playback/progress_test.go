@@ -152,3 +152,28 @@ func TestProgressCreatePreservesLastUpdate(t *testing.T) {
 		t.Fatalf("stored updatedAt = %d, want %d", updatedAt.Millis(), wantTS)
 	}
 }
+
+func TestProgressSkipIfNewer(t *testing.T) {
+	d := dbtest.Fixture(t)
+	p := NewProgress(d)
+	ctx := context.Background()
+	const stored int64 = 1700000000000
+	u := Update{LibraryItemID: novelItem, Duration: Set(45.0), CurrentTime: db.Ptr(12.0), LastUpdate: db.Ptr(stored)}
+	if _, skipped, err := p.applyTrusted(ctx, rootID, u); err != nil || skipped {
+		t.Fatalf("create: skipped %v err %v", skipped, err)
+	}
+	// An older offline sync is dropped inside the write; a newer one lands.
+	older := Update{LibraryItemID: novelItem, CurrentTime: db.Ptr(3.0), LastUpdate: db.Ptr(stored - 1000), SkipIfNewer: true}
+	if _, skipped, err := p.applyTrusted(ctx, rootID, older); err != nil || !skipped {
+		t.Fatalf("older: skipped %v err %v", skipped, err)
+	}
+	newer := Update{LibraryItemID: novelItem, CurrentTime: db.Ptr(20.0), LastUpdate: db.Ptr(stored + 1000), SkipIfNewer: true}
+	if v, skipped, err := p.applyTrusted(ctx, rootID, newer); err != nil || skipped || v.CurrentTime != 20 {
+		t.Fatalf("newer: %+v skipped %v err %v", v, skipped, err)
+	}
+	// Without the opt-in an older LastUpdate is applied (/api/me/progress).
+	older.SkipIfNewer = false
+	if v, skipped, err := p.applyTrusted(ctx, rootID, older); err != nil || skipped || v.CurrentTime != 3 {
+		t.Fatalf("no opt-in: %+v skipped %v err %v", v, skipped, err)
+	}
+}

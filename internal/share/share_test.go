@@ -374,3 +374,54 @@ func TestShareSessionCapacityAndTTLEviction(t *testing.T) {
 		t.Fatalf("expected expired s5 to be deleted on get, got len=%d", len(store.byID))
 	}
 }
+
+func TestShareCookieSecureOnHTTPS(t *testing.T) {
+	e := newEnv(t)
+	e.share("pub", false)
+	for _, tc := range []struct {
+		proto string
+		want  bool
+	}{{"", false}, {"https", true}} {
+		r := httptest.NewRequest("GET", "/public/share/pub", nil)
+		if tc.proto != "" {
+			r.Header.Set("X-Forwarded-Proto", tc.proto)
+		}
+		w := httptest.NewRecorder()
+		e.mux.ServeHTTP(w, r)
+		cookies := w.Result().Cookies()
+		if w.Code != 200 || len(cookies) == 0 || cookies[0].Secure != tc.want {
+			t.Errorf("proto %q: code %d cookies %v, want Secure=%v", tc.proto, w.Code, cookies, tc.want)
+		}
+	}
+}
+
+func TestWriteEpisodesDuplicateFilePath(t *testing.T) {
+	e := newEnv(t)
+	h := New(e.d, nil, "")
+	ctx := t.Context()
+	now := db.Now()
+	feed := db.Feed{ID: "feed-1", Slug: db.Ptr("s"), CreatedAt: now, UpdatedAt: now}
+	if err := e.d.Insert(ctx, "feeds", &feed); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(path *string) episodeSource { return episodeSource{FeedEpisode: db.FeedEpisode{FilePath: path}} }
+	same := db.Ptr("/a/1.mp3")
+	src := &source{episodes: []episodeSource{mk(same), mk(same), mk(nil), mk(nil)}}
+	for range 2 { // the second run matches the rows written by the first
+		var old []db.FeedEpisode
+		if err := e.d.Select(ctx, &old, `SELECT * FROM feedEpisodes WHERE feedId = ?`, feed.ID); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := h.writeEpisodes(ctx, feed, src, old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		for _, r := range rows {
+			if seen[r.ID] {
+				t.Fatalf("duplicate episode id %s", r.ID)
+			}
+			seen[r.ID] = true
+		}
+	}
+}

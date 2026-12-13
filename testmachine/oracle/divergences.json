@@ -1,6 +1,16 @@
 {
   "notes": [
     {
+      "id": "notify-library-scope",
+      "reason": "NotificationManager.js ignores the notification libraryId filter when delivering events. Go skips rules scoped to a different libraryId, including podcast RSS feed failure/disabled events.",
+      "client_impact": "Library-scoped notification rules fire only for events from that library."
+    },
+    {
+      "id": "share-session-cookie-secure",
+      "reason": "Upstream sets share_session_id without the Secure attribute even over HTTPS. Go sets Secure when served over TLS or X-Forwarded-Proto: https, matching auth cookies.",
+      "client_impact": "HTTPS share sessions set Secure on share_session_id; plain HTTP is unchanged."
+    },
+    {
       "id": "unavailable-library-root",
       "reason": "LibraryScanner.js can treat an unavailable folder as empty. Go aborts incomplete full scans and checks the root before watcher removals.",
       "client_impact": "Existing items keep their availability flags when the root cannot be read. Covered by internal/scan regression tests."

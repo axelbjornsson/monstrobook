@@ -53,15 +53,25 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.Handle("PATCH /public/share/{slug}/progress", httpx.Handler(h.shareProgress))
 }
 
+// requestSecure reports an HTTPS request, directly or behind a proxy.
+func requestSecure(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	for _, proto := range strings.Split(strings.ToLower(r.Header.Get("X-Forwarded-Proto")), ",") {
+		if strings.TrimSpace(proto) == "https" {
+			return true
+		}
+	}
+	return false
+}
+
 // hostPrefix is the request origin plus the router base path when the request
 // URL carried it (req.originalHostPrefix, server/Server.js:324). Feed XML
 // links are absolute with it.
 func hostPrefix(r *http.Request, base string) string {
 	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if strings.Contains(strings.ToLower(r.Header.Get("X-Forwarded-Proto")), "https") {
+	if requestSecure(r) {
 		scheme = "https"
 	}
 	prefix := ""

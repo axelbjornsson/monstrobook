@@ -57,6 +57,9 @@ type Update struct {
 	// LastUpdate, when non-zero, becomes the row's updatedAt after the save
 	// (offline sync keeps the time the client last listened).
 	LastUpdate *int64 `json:"lastUpdate"`
+	// SkipIfNewer (offline sync only) leaves the stored row alone when its
+	// updatedAt is strictly after LastUpdate. /api/me/progress never sets it.
+	SkipIfNewer bool `json:"-"`
 	// The library's auto-finish settings; percent (0-100) wins over seconds.
 	MarkAsFinishedPercentComplete *float64 `json:"markAsFinishedPercentComplete"`
 	MarkAsFinishedTimeRemaining   *float64 `json:"markAsFinishedTimeRemaining"`
@@ -140,27 +143,34 @@ func (p *Progress) Apply(ctx context.Context, user *auth.Principal, u Update) (P
 	if t.libraryID != "" && !user.CanAccessLibrary(t.libraryID) {
 		return ProgressView{}, httpx.Error(http.StatusForbidden, "Forbidden")
 	}
-	return p.write(ctx, user.ID, t, u)
+	view, _, err := p.write(ctx, user.ID, t, u)
+	return view, err
 }
 
 // applyTrusted is Apply for a session that was authorised when it started.
-func (p *Progress) applyTrusted(ctx context.Context, userID string, u Update) (ProgressView, error) {
+// skipped reports an update dropped by SkipIfNewer.
+func (p *Progress) applyTrusted(ctx context.Context, userID string, u Update) (view ProgressView, skipped bool, err error) {
 	t, err := p.resolve(ctx, u)
 	if err != nil {
-		return ProgressView{}, err
+		return ProgressView{}, false, err
 	}
 	return p.write(ctx, userID, t, u)
 }
 
-func (p *Progress) write(ctx context.Context, userID string, t target, u Update) (ProgressView, error) {
+func (p *Progress) write(ctx context.Context, userID string, t target, u Update) (ProgressView, bool, error) {
 	if t.notBook {
-		return ProgressView{}, httpx.Error(http.StatusBadRequest, "Library item is not a book")
+		return ProgressView{}, false, httpx.Error(http.StatusBadRequest, "Library item is not a book")
 	}
 	var saved db.MediaProgress
+	skipped := false
 	err := p.db.Tx(ctx, func(ctx context.Context) error {
 		old, found, err := p.load(ctx, userID, t.mediaItemID)
 		if err != nil {
 			return err
+		}
+		if u.SkipIfNewer && u.LastUpdate != nil && found && !old.UpdatedAt.IsZero() && old.UpdatedAt.Millis() > *u.LastUpdate {
+			skipped = true
+			return nil
 		}
 		if !found {
 			if saved, err = newProgress(userID, t, u); err != nil {
@@ -177,9 +187,12 @@ func (p *Progress) write(ctx context.Context, userID string, t target, u Update)
 			"ebookLocation", "ebookProgress", "finishedAt", "extraData", "updatedAt")
 	})
 	if err != nil {
-		return ProgressView{}, fmt.Errorf("apply progress: %w", err)
+		return ProgressView{}, false, fmt.Errorf("apply progress: %w", err)
 	}
-	return view(saved), nil
+	if skipped {
+		return ProgressView{}, true, nil
+	}
+	return view(saved), false, nil
 }
 
 func (p *Progress) load(ctx context.Context, userID, mediaItemID string) (row db.MediaProgress, found bool, err error) {
@@ -188,16 +201,6 @@ func (p *Progress) load(ctx context.Context, userID, mediaItemID string) (row db
 		return row, false, nil
 	}
 	return row, err == nil, err
-}
-
-// updatedAt is when the user's progress for the book or episode last changed, in
-// epoch milliseconds; ok is false when there is none.
-func (p *Progress) updatedAt(ctx context.Context, userID, mediaItemID string) (ms int64, ok bool, err error) {
-	row, found, err := p.load(ctx, userID, mediaItemID)
-	if err != nil || !found || row.UpdatedAt.IsZero() {
-		return 0, false, err
-	}
-	return row.UpdatedAt.Millis(), true, nil
 }
 
 // Read lists the user's progress in the order upstream loads it (the

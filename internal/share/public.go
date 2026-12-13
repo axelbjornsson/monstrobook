@@ -60,10 +60,14 @@ func (h *Handler) publicShare(w http.ResponseWriter, r *http.Request) error {
 			if existing.shareID != share.ID {
 				h.sessions.remove(shareSessionID) // the cookie came from another share
 			} else {
+				live := true
 				if start > 0 && start < existing.Duration {
-					existing, _ = h.sessions.update(shareSessionID, func(s *session) { s.CurrentTime = start })
+					// the session may expire between get and update; then open a new one
+					existing, live = h.sessions.update(shareSessionID, func(s *session) { s.CurrentTime = start })
 				}
-				return httpx.JSON(w, r, publicShareResponse{viewOf(share), existing})
+				if live {
+					return httpx.JSON(w, r, publicShareResponse{viewOf(share), existing})
+				}
 			}
 		}
 	}
@@ -80,7 +84,7 @@ func (h *Handler) publicShare(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	h.sessions.put(sess)
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: shareSessionID, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 30 * 24 * 60 * 60})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: shareSessionID, Path: "/", HttpOnly: true, Secure: requestSecure(r), SameSite: http.SameSiteLaxMode, MaxAge: 30 * 24 * 60 * 60})
 	return httpx.JSON(w, r, publicShareResponse{viewOf(share), sess})
 }
 
