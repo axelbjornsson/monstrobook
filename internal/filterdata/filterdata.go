@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -271,11 +270,24 @@ func parseDecade(year string) (string, bool) {
 }
 
 func sortedKeys(set map[string]struct{}) []string {
-	out := slices.Collect(maps.Keys(set))
-	if out == nil {
+	if len(set) == 0 {
 		return []string{}
 	}
-	slices.SortFunc(out, foldCompare)
+	type keyed struct {
+		lower string
+		orig  string
+	}
+	items := make([]keyed, 0, len(set))
+	for k := range set {
+		items = append(items, keyed{lower: strings.ToLower(k), orig: k})
+	}
+	slices.SortFunc(items, func(a, b keyed) int {
+		return cmp.Or(cmp.Compare(a.lower, b.lower), cmp.Compare(a.orig, b.orig))
+	})
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.orig
+	}
 	return out
 }
 
@@ -285,11 +297,22 @@ func named(ctx context.Context, d *db.DB, query, libraryID string) ([]Named, err
 	if err := d.Select(ctx, &out, query, libraryID); err != nil {
 		return nil, fmt.Errorf("filter data: %w", err)
 	}
-	slices.SortFunc(out, func(a, b Named) int { return cmp.Or(foldCompare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
+	if len(out) <= 1 {
+		return out, nil
+	}
+	type keyedNamed struct {
+		lower string
+		entry Named
+	}
+	items := make([]keyedNamed, len(out))
+	for i, e := range out {
+		items[i] = keyedNamed{lower: strings.ToLower(e.Name), entry: e}
+	}
+	slices.SortFunc(items, func(a, b keyedNamed) int {
+		return cmp.Or(cmp.Compare(a.lower, b.lower), cmp.Compare(a.entry.Name, b.entry.Name), cmp.Compare(a.entry.ID, b.entry.ID))
+	})
+	for i, it := range items {
+		out[i] = it.entry
+	}
 	return out, nil
-}
-
-// foldCompare orders case-insensitively, then by bytes so distinct values stay in a fixed order.
-func foldCompare(a, b string) int {
-	return cmp.Or(cmp.Compare(strings.ToLower(a), strings.ToLower(b)), cmp.Compare(a, b))
 }

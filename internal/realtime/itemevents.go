@@ -19,14 +19,25 @@ func canSee[T itemView](user *auth.Principal, view T) bool {
 }
 
 // filterItems keeps the items user may see; it reports false when none remain.
+// When every item is visible, views is returned without copying.
 func filterItems[T itemView](user *auth.Principal, views []T) (any, bool) {
-	out := make([]T, 0, len(views))
-	for _, view := range views {
-		if canSee(user, view) {
-			out = append(out, view)
-		}
+	if len(views) == 0 {
+		return views, false
 	}
-	return out, len(out) > 0
+	for i, view := range views {
+		if canSee(user, view) {
+			continue
+		}
+		out := make([]T, i, len(views)-1)
+		copy(out, views[:i])
+		for _, rest := range views[i+1:] {
+			if canSee(user, rest) {
+				out = append(out, rest)
+			}
+		}
+		return out, len(out) > 0
+	}
+	return views, true
 }
 
 // payloadForUser returns what user may receive of a broadcast payload, and
