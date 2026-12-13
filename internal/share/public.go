@@ -185,7 +185,8 @@ func (h *Handler) guarded(r *http.Request, check func(db.MediaItemShare) error) 
 
 // shareProgress is ShareController.updateMediaItemShareProgress.
 func (h *Handler) shareProgress(w http.ResponseWriter, r *http.Request) error {
-	if cookieValue(r) == "" {
+	cookie := cookieValue(r)
+	if cookie == "" {
 		return notFound("Share session not set")
 	}
 	body, err := httpx.Decode[struct {
@@ -197,12 +198,15 @@ func (h *Handler) shareProgress(w http.ResponseWriter, r *http.Request) error {
 	if body.CurrentTime == nil || *body.CurrentTime < 0 {
 		return httpx.BadRequest("Invalid current time")
 	}
-	if _, err := h.guarded(r, nil); err != nil {
+	share, err := h.loadShare(r.Context(), r.PathValue("slug"))
+	if err != nil {
 		return err
 	}
-	h.sessions.update(cookieValue(r), func(s *session) {
+	if !h.sessions.updateForShare(cookie, share.ID, func(s *session) {
 		s.CurrentTime, s.UpdatedAt = min(*body.CurrentTime, s.Duration), time.Now().UnixMilli()
-	})
+	}) {
+		return httpx.NotFound()
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

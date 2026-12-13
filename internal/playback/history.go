@@ -245,9 +245,11 @@ func (h *Handler) deleteHistory(w http.ResponseWriter, r *http.Request, user *au
 	if !user.IsAdmin() && owner != user.ID {
 		return httpx.Forbidden()
 	}
-	h.remove(id)
 	if _, err := h.db.Exec(r.Context(), `DELETE FROM playbackSessions WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete session: %w", err)
+	}
+	if s, removed := h.remove(id); removed {
+		h.emit.ToUser(s.UserID, "user_session_closed", s.ID)
 	}
 	return ok(w)
 }
@@ -261,12 +263,14 @@ func (h *Handler) batchDelete(w http.ResponseWriter, r *http.Request, user *auth
 	if err != nil || len(body.Sessions) == 0 || slices.ContainsFunc(body.Sessions, func(id string) bool { return !ids.Valid(id) }) {
 		return httpx.BadRequest(invalid)
 	}
-	for _, id := range body.Sessions {
-		h.remove(id)
-	}
 	result, err := h.db.Exec(r.Context(), `DELETE FROM playbackSessions WHERE id IN (?)`, body.Sessions)
 	if err != nil {
 		return httpx.Internal("Failed to remove sessions", err)
+	}
+	for _, id := range body.Sessions {
+		if s, removed := h.remove(id); removed {
+			h.emit.ToUser(s.UserID, "user_session_closed", s.ID)
+		}
 	}
 	removed, _ := result.RowsAffected() // only logged
 	slog.Info("playback sessions removed", "count", removed, "by", db.Val(user.Username))

@@ -28,6 +28,7 @@ type event struct{ audience, name string }
 
 type env struct {
 	t      *testing.T
+	h      *Handler
 	d      *db.DB
 	mux    *http.ServeMux
 	events []event
@@ -52,7 +53,8 @@ func newEnv(t *testing.T) *env {
 	patched, _ := json.Marshal(parsed)
 	e.exec(`UPDATE books SET audioFiles = ? WHERE id = ?`, string(patched), bookMid)
 	e.exec(`UPDATE libraryItems SET path = ?, isFile = 1, relPath = 'The Middle.flac' WHERE id = ?`, e.media, itemMid)
-	New(e.d, func(audience, name string, _ any) { e.events = append(e.events, event{audience, name}) }, "").Routes(e.mux)
+	e.h = New(e.d, func(audience, name string, _ any) { e.events = append(e.events, event{audience, name}) }, "")
+	e.h.Routes(e.mux)
 	return e
 }
 
@@ -372,5 +374,135 @@ func TestShareSessionCapacityAndTTLEviction(t *testing.T) {
 	}
 	if len(store.byID) != 0 {
 		t.Fatalf("expected expired s5 to be deleted on get, got len=%d", len(store.byID))
+	}
+}
+
+func TestCreateSharePurgesExpiredConflictAndDropsSessions(t *testing.T) {
+	e := newEnv(t)
+	e.share("exp-slug", true)
+	cookie := e.do("", "GET", "/public/share/exp-slug", "", nil).Result().Cookies()[0]
+	if len(e.h.OpenSessions()) != 1 {
+		t.Fatalf("expected 1 open share session")
+	}
+
+	// Expire the share in DB, then re-create a share for the same item and slug.
+	e.exec(`UPDATE mediaItemShares SET expiresAt = ? WHERE slug = 'exp-slug'`, db.FromMillis(time.Now().Add(-time.Minute).UnixMilli()))
+	body := `{"slug":"exp-slug","expiresAt":0,"mediaItemType":"book","mediaItemId":"` + bookMid + `","isDownloadable":false}`
+	if w := e.do(rootID, "POST", "/api/share/mediaitem", body, nil); w.Code != 201 {
+		t.Fatalf("re-creating expired share = %d %s, want 201", w.Code, w.Body)
+	}
+	if e.closed() != 1 {
+		t.Fatalf("share_closed = %d, want 1", e.closed())
+	}
+	if got := e.h.OpenSessions(); len(got) != 0 {
+		t.Fatalf("expired share session not dropped: %+v", got)
+	}
+	// Old cookie no longer resumes the old session (a fresh session ID is created for the new share).
+	w2 := e.do("", "GET", "/public/share/exp-slug", "", cookie)
+	if w2.Code != 200 || len(e.h.OpenSessions()) != 1 {
+		t.Fatalf("re-opening new share = %d, open=%d", w2.Code, len(e.h.OpenSessions()))
+	}
+
+	// Rollback check: if another live conflict fails the transaction, the expired share is NOT purged or announced closed.
+	otherBook := "54374ca2-e3c2-4121-93eb-4b0d806b241f"
+	liveBody := `{"slug":"live-slug","expiresAt":0,"mediaItemType":"book","mediaItemId":"` + otherBook + `","isDownloadable":false}`
+	if w := e.do(rootID, "POST", "/api/share/mediaitem", liveBody, nil); w.Code != 201 {
+		t.Fatalf("create live share = %d %s", w.Code, w.Body)
+	}
+	e.exec(`UPDATE mediaItemShares SET expiresAt = ? WHERE slug = 'exp-slug'`, db.FromMillis(time.Now().Add(-time.Minute).UnixMilli()))
+	closedBefore := e.closed()
+	conflictBody := `{"slug":"live-slug","expiresAt":0,"mediaItemType":"book","mediaItemId":"` + bookMid + `","isDownloadable":false}`
+	if w := e.do(rootID, "POST", "/api/share/mediaitem", conflictBody, nil); w.Code != 409 {
+		t.Fatalf("live slug conflict = %d, want 409", w.Code)
+	}
+	if e.closed() != closedBefore {
+		t.Fatalf("rolled-back createShare emitted share_closed")
+	}
+	if len(e.h.OpenSessions()) != 1 {
+		t.Fatalf("rolled-back createShare dropped in-memory session")
+	}
+}
+
+func TestDeleteShareAndCloseFeedTransactions(t *testing.T) {
+	e := newEnv(t)
+	if w := e.do(rootID, "DELETE", "/api/share/mediaitem/missing-id", "", nil); w.Code != 404 {
+		t.Fatalf("delete missing share = %d, want 404", w.Code)
+	}
+	if w := e.do(rootID, "POST", "/api/feeds/missing-id/close", "", nil); w.Code != 404 {
+		t.Fatalf("close missing feed = %d, want 404", w.Code)
+	}
+	if e.closed() != 0 {
+		t.Fatalf("share_closed = %d, want 0", e.closed())
+	}
+
+	e.share("tx-share", false)
+	var shareID string
+	_ = e.d.Get(t.Context(), &shareID, `SELECT id FROM mediaItemShares WHERE slug = 'tx-share'`)
+	_ = e.do("", "GET", "/public/share/tx-share", "", nil)
+	e.exec(`CREATE TRIGGER fail_share_del BEFORE DELETE ON mediaItemShares BEGIN SELECT RAISE(ABORT, 'fail'); END;`)
+	if w := e.do(rootID, "DELETE", "/api/share/mediaitem/"+shareID, "", nil); w.Code != 500 {
+		t.Fatalf("delete share with trigger = %d, want 500", w.Code)
+	}
+	if e.closed() != 0 || len(e.h.OpenSessions()) != 1 {
+		t.Fatalf("failed deleteShare emitted share_closed or dropped session")
+	}
+	e.exec(`DROP TRIGGER fail_share_del;`)
+	if w := e.do(rootID, "DELETE", "/api/share/mediaitem/"+shareID, "", nil); w.Code != 204 || e.closed() != 1 {
+		t.Fatalf("delete share = %d, closed=%d", w.Code, e.closed())
+	}
+
+	feedBody := `{"serverAddress":"https://abs.example","slug":"tx-feed","metadataDetails":{"ownerName":"Owner","preventIndexing":false}}`
+	if w := e.do(rootID, "POST", "/api/feeds/item/"+itemMid+"/open", feedBody, nil); w.Code != 200 {
+		t.Fatalf("open feed = %d %s", w.Code, w.Body)
+	}
+	var feedID string
+	_ = e.d.Get(t.Context(), &feedID, `SELECT id FROM feeds WHERE slug = 'tx-feed'`)
+	e.exec(`CREATE TRIGGER fail_feed_del BEFORE DELETE ON feeds BEGIN SELECT RAISE(ABORT, 'fail'); END;`)
+	if w := e.do(rootID, "POST", "/api/feeds/"+feedID+"/close", "", nil); w.Code != 500 {
+		t.Fatalf("close feed with trigger = %d, want 500", w.Code)
+	}
+	for _, ev := range e.events {
+		if ev.name == "rss_feed_closed" {
+			t.Fatalf("failed closeFeed emitted rss_feed_closed")
+		}
+	}
+	e.exec(`DROP TRIGGER fail_feed_del;`)
+	if w := e.do(rootID, "POST", "/api/feeds/"+feedID+"/close", "", nil); w.Code != 200 {
+		t.Fatalf("close feed = %d", w.Code)
+	}
+	var feedClosed int
+	for _, ev := range e.events {
+		if ev.name == "rss_feed_closed" {
+			feedClosed++
+		}
+	}
+	if feedClosed != 1 {
+		t.Fatalf("rss_feed_closed = %d, want 1", feedClosed)
+	}
+}
+
+func TestShareProgressRejectsCrossShareCookieAndOpenSessions(t *testing.T) {
+	e := newEnv(t)
+	e.exec(`DELETE FROM mediaItemShares`)
+	if w := e.do(rootID, "POST", "/api/share/mediaitem", `{"slug":"share-a","expiresAt":0,"mediaItemType":"book","mediaItemId":"`+bookMid+`"}`, nil); w.Code != 201 {
+		t.Fatalf("create share-a = %d %s", w.Code, w.Body)
+	}
+	otherBook := "54374ca2-e3c2-4121-93eb-4b0d806b241f"
+	if w := e.do(rootID, "POST", "/api/share/mediaitem", `{"slug":"share-b","expiresAt":0,"mediaItemType":"book","mediaItemId":"`+otherBook+`"}`, nil); w.Code != 201 {
+		t.Fatalf("create share-b = %d %s", w.Code, w.Body)
+	}
+	cookieA := e.do("", "GET", "/public/share/share-a?t=5", "", nil).Result().Cookies()[0]
+
+	// Using share A's cookie against share B's progress endpoint must fail 404 and leave A untouched.
+	if w := e.do("", "PATCH", "/public/share/share-b/progress", `{"currentTime":20}`, cookieA); w.Code != 404 {
+		t.Fatalf("cross-share progress = %d, want 404", w.Code)
+	}
+	open := e.h.OpenSessions()
+	if len(open) != 1 {
+		t.Fatalf("OpenSessions len = %d, want 1", len(open))
+	}
+	sess, ok := open[0].(session)
+	if !ok || sess.CurrentTime != 5 {
+		t.Fatalf("OpenSessions[0] = %+v, want CurrentTime=5", open[0])
 	}
 }

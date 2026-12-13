@@ -117,15 +117,25 @@ func (h *Handler) openFeed(w http.ResponseWriter, r *http.Request, kind entityKi
 func (h *Handler) closeFeed(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
 	var feed db.Feed
-	err := h.db.Get(r.Context(), &feed, `SELECT * FROM feeds WHERE id = ?`, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.NotFound()
-	}
+	err := h.db.Tx(r.Context(), func(ctx context.Context) error {
+		err := h.db.Get(ctx, &feed, `SELECT * FROM feeds WHERE id = ?`, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return httpx.NotFound()
+		}
+		if err != nil {
+			return fmt.Errorf("load feed: %w", err)
+		}
+		res, err := h.db.Exec(ctx, `DELETE FROM feeds WHERE id = ?`, id) // feedEpisodes cascade
+		if err != nil {
+			return fmt.Errorf("delete feed: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return httpx.NotFound()
+		}
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("load feed: %w", err)
-	}
-	if _, err := h.db.Exec(r.Context(), `DELETE FROM feeds WHERE id = ?`, id); err != nil { // feedEpisodes cascade
-		return fmt.Errorf("delete feed: %w", err)
+		return err
 	}
 	h.emit.ToAdmins("rss_feed_closed", minified(feed))
 	return httpx.Status(w, http.StatusOK)

@@ -176,10 +176,19 @@ func (h *Handler) openSessions(w http.ResponseWriter, r *http.Request, user *aut
 	if !user.IsAdmin() {
 		return httpx.NotFound()
 	}
+	h.mu.Lock()
+	shareFn := h.shareSessions
+	h.mu.Unlock()
+	shareSessions := []any{}
+	if shareFn != nil {
+		if list := shareFn(); list != nil {
+			shareSessions = list
+		}
+	}
 	return httpx.JSON(w, r, struct {
 		Sessions      []Session `json:"sessions"`
-		ShareSessions []Session `json:"shareSessions"`
-	}{h.listing(h.snapshot()), []Session{}})
+		ShareSessions []any     `json:"shareSessions"`
+	}{h.listing(h.snapshot()), shareSessions})
 }
 
 // track is /public/session/{id}/track/{index}: a capability URL, no user.
@@ -252,68 +261,151 @@ func (h *Handler) sync(w http.ResponseWriter, r *http.Request, user *auth.Princi
 // closeSession is POST /api/session/{id}/close: a last sync when the body has
 // one, otherwise a save of what was listened; then the session is forgotten.
 func (h *Handler) closeSession(w http.ResponseWriter, r *http.Request, user *auth.Principal) error {
-	s, err := h.openSession(user, r.PathValue("id"))
-	if err != nil {
+	id := r.PathValue("id")
+	if _, err := h.openSession(user, id); err != nil {
 		return err
 	}
 	req, err := decodeBody[syncRequest](w, r)
 	if err != nil {
 		return err
 	}
+	h.mu.Lock()
+	s, found := h.sessions[id]
+	if !found || s.closing {
+		h.mu.Unlock()
+		return httpx.NotFound()
+	}
+	if s.UserID != user.ID && !user.IsAdmin() {
+		h.mu.Unlock()
+		return httpx.Forbidden()
+	}
+	s.closing = true
+	syncMu := s.syncMu
+	h.mu.Unlock()
+
+	closedOK := false
+	defer func() {
+		if !closedOK {
+			h.mu.Lock()
+			if cur := h.sessions[id]; cur == s {
+				cur.closing = false
+			}
+			h.mu.Unlock()
+		}
+	}()
+
+	var snap session
 	if req.present() {
-		s, err = h.applySync(r.Context(), s.ID, req)
+		snap, err = h.applySyncWithClosing(r.Context(), id, req, true)
 	} else {
-		err = h.saveListened(r.Context(), &s)
+		if syncMu != nil {
+			syncMu.Lock()
+			defer syncMu.Unlock()
+		}
+		h.mu.Lock()
+		cur, ok := h.sessions[id]
+		if !ok {
+			h.mu.Unlock()
+			return httpx.NotFound()
+		}
+		snap = *cur
+		h.mu.Unlock()
+		err = h.saveListened(r.Context(), &snap)
 	}
 	if err != nil {
 		return err
 	}
 	owner := user
-	if s.UserID != user.ID {
+	if snap.UserID != user.ID {
 		var row db.User
-		if err := h.db.Get(r.Context(), &row, `SELECT * FROM users WHERE id = ?`, s.UserID); err != nil {
+		if err := h.db.Get(r.Context(), &row, `SELECT * FROM users WHERE id = ?`, snap.UserID); err != nil {
 			if !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("load session owner %s: %w", s.UserID, err)
+				return fmt.Errorf("load session owner %s: %w", snap.UserID, err)
 			}
 			// Fallback if the user row was deleted while the session was open.
-			owner = &auth.Principal{User: db.User{ID: s.UserID}}
+			owner = &auth.Principal{User: db.User{ID: snap.UserID}}
 		} else {
 			owner = auth.NewPrincipal(row)
 		}
 	}
+	closedOK = true
 	// Upstream emits user_stream_update before removing the session from memory.
-	h.emit.ToAdmins("user_stream_update", onlineUserOf(owner, h.userStreamSession(s.UserID)))
-	h.emit.ToUser(s.UserID, "user_session_closed", s.ID)
-	h.remove(s.ID)
+	h.emit.ToAdmins("user_stream_update", onlineUserOf(owner, h.userStreamSession(snap.UserID)))
+	h.emit.ToUser(snap.UserID, "user_session_closed", snap.ID)
+	h.remove(snap.ID)
 	return ok(w)
 }
 
 // applySync records the position and listened time on the open session, stores
 // it and writes the progress. It returns the session as stored.
 func (h *Handler) applySync(ctx context.Context, id string, req syncRequest) (session, error) {
+	return h.applySyncWithClosing(ctx, id, req, false)
+}
+
+func (h *Handler) applySyncWithClosing(ctx context.Context, id string, req syncRequest, allowClosing bool) (session, error) {
 	if req.CurrentTime == nil || *req.CurrentTime < 0 {
 		return session{}, httpx.BadRequest("Invalid currentTime")
 	}
 	if req.TimeListened == nil || *req.TimeListened < 0 {
 		return session{}, httpx.BadRequest("Invalid timeListened")
 	}
-	s, found := h.update(id, func(s *Session) {
-		s.CurrentTime = *req.CurrentTime
-		s.TimeListening += *req.TimeListened
-		s.touch(time.Now())
-	})
-	if !found {
+	h.mu.Lock()
+	s, found := h.sessions[id]
+	if !found || (s.closing && !allowClosing) {
+		h.mu.Unlock()
 		return session{}, httpx.NotFound() // closed while this request ran
 	}
-	// Concurrent syncs of one session may store out of order; the next sync
-	// writes the newer totals.
-	if err := h.saveListened(ctx, &s); err != nil {
+	syncMu := s.syncMu
+	h.mu.Unlock()
+
+	if syncMu != nil {
+		syncMu.Lock()
+		defer syncMu.Unlock()
+	}
+
+	h.mu.Lock()
+	s, found = h.sessions[id]
+	if !found || (s.closing && !allowClosing) {
+		h.mu.Unlock()
+		return session{}, httpx.NotFound()
+	}
+	next := *s
+	h.mu.Unlock()
+
+	next.CurrentTime = *req.CurrentTime
+	next.TimeListening += *req.TimeListened
+	next.touch(time.Now())
+
+	var ev progressEvent
+	var progressUpdated bool
+	err := h.db.Tx(ctx, func(ctx context.Context) error {
+		if err := h.saveListened(ctx, &next); err != nil {
+			return err
+		}
+		var err error
+		ev, progressUpdated, err = h.writeProgress(ctx, &next, db.Val(req.Duration), nil)
+		return err
+	})
+	if err != nil {
 		return session{}, err
 	}
-	if _, err := h.syncProgress(ctx, &s, db.Val(req.Duration), nil); err != nil {
-		return session{}, err
+
+	h.mu.Lock()
+	if cur, ok := h.sessions[id]; ok {
+		cur.CurrentTime = next.CurrentTime
+		cur.TimeListening = next.TimeListening
+		cur.UpdatedAt = next.UpdatedAt
+		cur.Date = next.Date
+		cur.DayOfWeek = next.DayOfWeek
+		cur.lastActivity = time.Now()
+		next = *cur
 	}
-	return s, nil
+	h.mu.Unlock()
+
+	if progressUpdated {
+		h.emit.ToUser(next.UserID, "user_item_progress_updated", ev)
+	}
+	return next, nil
 }
 
 // saveListened stores a session that has listening time; others leave no row.
@@ -346,20 +438,19 @@ type progressEvent struct {
 // non-zero, replaces the session's. A lastUpdate (offline sessions) skips the
 // progress when the stored row is strictly newer, and reports false.
 func (h *Handler) syncProgress(ctx context.Context, s *session, duration float64, lastUpdate *int64) (bool, error) {
-	mediaID, _ := s.mediaRef()
-	if lastUpdate != nil {
-		stored, found, err := h.progress.updatedAt(ctx, s.UserID, mediaID)
-		if err != nil {
-			return false, err
-		}
-		if found && stored > *lastUpdate {
-			return false, nil
-		}
+	ev, applied, err := h.writeProgress(ctx, s, duration, lastUpdate)
+	if err != nil || !applied {
+		return false, err
 	}
+	h.emit.ToUser(s.UserID, "user_item_progress_updated", ev)
+	return true, nil
+}
+
+func (h *Handler) writeProgress(ctx context.Context, s *session, duration float64, lastUpdate *int64) (progressEvent, bool, error) {
 	var library db.Library
 	err := h.db.Get(ctx, &library, `SELECT * FROM libraries WHERE id = ?`, s.LibraryID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("read library %s: %w", s.LibraryID, err)
+		return progressEvent{}, false, fmt.Errorf("read library %s: %w", s.LibraryID, err)
 	}
 	settings := library.Settings.V
 	update := Update{
@@ -370,10 +461,9 @@ func (h *Handler) syncProgress(ctx context.Context, s *session, duration float64
 	if duration != 0 {
 		update.Duration = Set(duration)
 	}
-	progress, err := h.progress.applyTrusted(ctx, s.UserID, update)
-	if err != nil {
-		return false, err
+	progress, applied, err := h.progress.applyTrusted(ctx, s.UserID, update)
+	if err != nil || !applied {
+		return progressEvent{}, false, err
 	}
-	h.emit.ToUser(s.UserID, "user_item_progress_updated", progressEvent{ID: progress.ID, SessionID: s.ID, DeviceDescription: s.DeviceInfo.description(), Data: progress})
-	return true, nil
+	return progressEvent{ID: progress.ID, SessionID: s.ID, DeviceDescription: s.DeviceInfo.description(), Data: progress}, true, nil
 }

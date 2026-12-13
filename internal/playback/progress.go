@@ -140,23 +140,26 @@ func (p *Progress) Apply(ctx context.Context, user *auth.Principal, u Update) (P
 	if t.libraryID != "" && !user.CanAccessLibrary(t.libraryID) {
 		return ProgressView{}, httpx.Error(http.StatusForbidden, "Forbidden")
 	}
-	return p.write(ctx, user.ID, t, u)
+	v, _, err := p.write(ctx, user.ID, t, u, false)
+	return v, err
 }
 
 // applyTrusted is Apply for a session that was authorised when it started.
-func (p *Progress) applyTrusted(ctx context.Context, userID string, u Update) (ProgressView, error) {
+// It skips updates whose LastUpdate is strictly older than the stored row.
+func (p *Progress) applyTrusted(ctx context.Context, userID string, u Update) (ProgressView, bool, error) {
 	t, err := p.resolve(ctx, u)
 	if err != nil {
-		return ProgressView{}, err
+		return ProgressView{}, false, err
 	}
-	return p.write(ctx, userID, t, u)
+	return p.write(ctx, userID, t, u, true)
 }
 
-func (p *Progress) write(ctx context.Context, userID string, t target, u Update) (ProgressView, error) {
+func (p *Progress) write(ctx context.Context, userID string, t target, u Update, guardStale bool) (ProgressView, bool, error) {
 	if t.notBook {
-		return ProgressView{}, httpx.Error(http.StatusBadRequest, "Library item is not a book")
+		return ProgressView{}, false, httpx.Error(http.StatusBadRequest, "Library item is not a book")
 	}
 	var saved db.MediaProgress
+	stale := false
 	err := p.db.Tx(ctx, func(ctx context.Context) error {
 		old, found, err := p.load(ctx, userID, t.mediaItemID)
 		if err != nil {
@@ -168,6 +171,11 @@ func (p *Progress) write(ctx context.Context, userID string, t target, u Update)
 			}
 			return p.db.Insert(ctx, "mediaProgresses", &saved)
 		}
+		if guardStale && u.LastUpdate != nil && *u.LastUpdate != 0 && !old.UpdatedAt.IsZero() && old.UpdatedAt.Millis() > *u.LastUpdate {
+			saved = old
+			stale = true
+			return nil
+		}
 		var changed bool
 		saved, changed = merge(old, u, db.Now())
 		if !changed {
@@ -177,9 +185,9 @@ func (p *Progress) write(ctx context.Context, userID string, t target, u Update)
 			"ebookLocation", "ebookProgress", "finishedAt", "extraData", "updatedAt")
 	})
 	if err != nil {
-		return ProgressView{}, fmt.Errorf("apply progress: %w", err)
+		return ProgressView{}, false, fmt.Errorf("apply progress: %w", err)
 	}
-	return view(saved), nil
+	return view(saved), !stale, nil
 }
 
 func (p *Progress) load(ctx context.Context, userID, mediaItemID string) (row db.MediaProgress, found bool, err error) {
@@ -188,16 +196,6 @@ func (p *Progress) load(ctx context.Context, userID, mediaItemID string) (row db
 		return row, false, nil
 	}
 	return row, err == nil, err
-}
-
-// updatedAt is when the user's progress for the book or episode last changed, in
-// epoch milliseconds; ok is false when there is none.
-func (p *Progress) updatedAt(ctx context.Context, userID, mediaItemID string) (ms int64, ok bool, err error) {
-	row, found, err := p.load(ctx, userID, mediaItemID)
-	if err != nil || !found || row.UpdatedAt.IsZero() {
-		return 0, false, err
-	}
-	return row.UpdatedAt.Millis(), true, nil
 }
 
 // Read lists the user's progress in the order upstream loads it (the

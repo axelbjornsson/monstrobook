@@ -79,17 +79,36 @@ func (h *Handler) createShare(w http.ResponseWriter, r *http.Request) error {
 	if *req.ExpiresAt > 0 {
 		share.ExpiresAt = db.FromMillis(*req.ExpiresAt)
 	}
+	var expired []db.MediaItemShare
 	err = h.db.Tx(r.Context(), func(ctx context.Context) error {
+		expired = nil
 		var taken []db.MediaItemShare
 		if err := h.db.Select(ctx, &taken, `SELECT * FROM mediaItemShares WHERE slug = ? OR mediaItemId = ?`, req.Slug, req.MediaItemID); err != nil {
 			return fmt.Errorf("find conflicting shares: %w", err)
 		}
+		var live []db.MediaItemShare
 		for _, other := range taken {
+			if !other.ExpiresAt.IsZero() && !other.ExpiresAt.After(now.Time) {
+				expired = append(expired, other)
+				continue
+			}
+			live = append(live, other)
+		}
+		if len(expired) > 0 {
+			expiredIDs := make([]string, len(expired))
+			for i, ex := range expired {
+				expiredIDs[i] = ex.ID
+			}
+			if _, err := h.db.Exec(ctx, `DELETE FROM mediaItemShares WHERE id IN (?)`, expiredIDs); err != nil {
+				return fmt.Errorf("purge expired shares: %w", err)
+			}
+		}
+		for _, other := range live {
 			if db.Val(other.MediaItemID) == req.MediaItemID {
 				return httpx.Error(http.StatusConflict, "Item is already shared")
 			}
 		}
-		if len(taken) > 0 {
+		if len(live) > 0 {
 			return httpx.Error(http.StatusConflict, "Slug is already in use")
 		}
 		var found int
@@ -111,6 +130,10 @@ func (h *Handler) createShare(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	for _, ex := range expired {
+		h.sessions.dropShare(ex.ID)
+		h.emit.ToAdmins("share_closed", viewOf(ex))
+	}
 	h.emit.ToAdmins("share_open", viewOf(share))
 	return httpx.JSONStatus(w, r, http.StatusCreated, viewOf(share))
 }
@@ -120,15 +143,25 @@ func (h *Handler) createShare(w http.ResponseWriter, r *http.Request) error {
 func (h *Handler) deleteShare(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
 	var share db.MediaItemShare
-	err := h.db.Get(r.Context(), &share, `SELECT * FROM mediaItemShares WHERE id = ?`, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.Error(http.StatusNotFound, "Media item share not found")
-	}
+	err := h.db.Tx(r.Context(), func(ctx context.Context) error {
+		err := h.db.Get(ctx, &share, `SELECT * FROM mediaItemShares WHERE id = ?`, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return httpx.Error(http.StatusNotFound, "Media item share not found")
+		}
+		if err != nil {
+			return fmt.Errorf("load share: %w", err)
+		}
+		res, err := h.db.Exec(ctx, `DELETE FROM mediaItemShares WHERE id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("delete share: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return httpx.NotFound()
+		}
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("load share: %w", err)
-	}
-	if _, err := h.db.Exec(r.Context(), `DELETE FROM mediaItemShares WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("delete share: %w", err)
+		return err
 	}
 	h.sessions.dropShare(id)
 	h.emit.ToAdmins("share_closed", viewOf(share))

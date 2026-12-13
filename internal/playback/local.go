@@ -2,6 +2,8 @@ package playback
 
 import (
 	"cmp"
+	"crypto/sha1" //nolint:gosec // RFC 4122 UUIDv5 requires SHA-1; used for deterministic non-secret offline session IDs
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -146,8 +148,26 @@ func (h *Handler) localSyncAll(w http.ResponseWriter, r *http.Request, user *aut
 	}{results})
 }
 
-// localSessionID maps a client's play_local_* id to the server id it was first
-// stored under for userID; any other client id is kept and a missing one is new.
+// localSessionNamespace is a fixed UUIDv4 namespace for deterministic UUIDv5
+// mapping of offline play_local_* session IDs across server restarts.
+var localSessionNamespace = [16]byte{0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8}
+
+func uuidV5(ns [16]byte, name string) string {
+	buf := make([]byte, len(ns)+len(name))
+	copy(buf, ns[:])
+	copy(buf[len(ns):], name)
+	sum := sha1.Sum(buf) //nolint:gosec // RFC 4122 UUIDv5 requires SHA-1
+	var b [16]byte
+	copy(b[:], sum[:16])
+	b[6] = (b[6] & 0x0f) | 0x50 // version 5
+	b[8] = (b[8] & 0x3f) | 0x80 // RFC 4122 variant
+	encoded := hex.EncodeToString(b[:])
+	return encoded[:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:]
+}
+
+// localSessionID maps a client's play_local_* id deterministically to a UUIDv5
+// scoped to userID so offline syncs are idempotent across restarts; any other
+// client id is kept and a missing one is new.
 func (h *Handler) localSessionID(userID, id string) (string, error) {
 	if !strings.HasPrefix(id, "play_local_") {
 		if id != "" {
@@ -155,23 +175,7 @@ func (h *Handler) localSessionID(userID, id string) (string, error) {
 		}
 		return ids.New()
 	}
-	key := userID + "\x00" + id
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.localIDs[key] == "" {
-		generated, err := ids.New()
-		if err != nil {
-			return "", err
-		}
-		if len(h.localIDs) >= maxLocalIDs {
-			for k := range h.localIDs {
-				delete(h.localIDs, k)
-				break
-			}
-		}
-		h.localIDs[key] = generated
-	}
-	return h.localIDs[key], nil
+	return uuidV5(localSessionNamespace, userID+"\x00"+id), nil
 }
 
 // syncLocal stores an uploaded session and applies its progress. The result

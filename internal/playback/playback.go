@@ -24,7 +24,6 @@ import (
 const (
 	defaultIdleTTL      = 36 * time.Hour // upstream closes open playback sessions after 36h of inactivity (PlaybackSessionManager.js:490)
 	defaultReapInterval = 5 * time.Minute
-	maxLocalIDs         = 10000
 )
 
 // Handler owns the playback routes and the open sessions.
@@ -40,10 +39,10 @@ type Handler struct {
 	stop         context.CancelFunc
 	wg           sync.WaitGroup
 
-	mu       sync.Mutex // guards closed, sessions, localIDs and the mutable fields of every session
-	closed   bool
-	sessions map[string]*session
-	localIDs map[string]string // (userID + "\x00" + client play_local_* id) -> the server id it was stored under
+	mu            sync.Mutex // guards closed, sessions, shareSessions and the mutable fields of every session
+	closed        bool
+	sessions      map[string]*session
+	shareSessions func() []any // returns active share sessions ([]any because playback cannot import share)
 }
 
 // New returns a Handler; settings supplies the sorting prefixes of the item view
@@ -58,10 +57,19 @@ func newHandler(d *db.DB, settings *settings.Store, cfg config.Config, emit even
 		db: d, settings: settings, cfg: cfg, emit: emit, progress: NewProgress(d),
 		idleTTL: idleTTL, reapInterval: reapInterval,
 		ctx: ctx, stop: stop,
-		sessions: map[string]*session{}, localIDs: map[string]string{},
+		sessions: map[string]*session{},
 	}
 	h.startReaper()
 	return h
+}
+
+// SetShareSessions sets the callback that supplies active share sessions for
+// GET /api/sessions/open. It uses []any because playback and share are sibling
+// packages that cannot import each other.
+func (h *Handler) SetShareSessions(fn func() []any) {
+	h.mu.Lock()
+	h.shareSessions = fn
+	h.mu.Unlock()
 }
 
 func (h *Handler) startReaper() {

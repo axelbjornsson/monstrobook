@@ -27,6 +27,18 @@ import (
 // segmentSeconds is the HLS segment length (Stream.js hls_time).
 const segmentSeconds = 6
 
+// streamState is the lifecycle state of an HLS transcode stream.
+type streamState int
+
+const (
+	streamIdle streamState = iota
+	streamRunning
+	streamResetting
+	streamComplete
+	streamFailed
+	streamClosed
+)
+
 // stream supervises the ffmpeg process that writes the HLS segments of one
 // transcoded session into root. The playlist for the whole duration is written
 // up front; ffmpeg starts 30 seconds before the requested position. A request
@@ -41,6 +53,8 @@ type stream struct {
 	duration     float64
 	aacEncodable bool
 
+	wg sync.WaitGroup // tracks supervise, restart, and fail goroutines
+
 	mu           sync.Mutex // guards the mutable fields below
 	audioCodec   string
 	resetDelay   time.Duration
@@ -48,12 +62,13 @@ type stream struct {
 	segmentStart int     // the first segment of the current run
 	cancel       context.CancelFunc
 	done         chan struct{} // closed when the current run exits
-	complete     bool          // the current run exited
-	resetting    bool          // a restart is in flight
-	closed       bool          // a pending restart must not start ffmpeg again
+	state        streamState
 	initialized  bool
 	segments     map[int]struct{}
-	runReset     bool
+}
+
+func (t *stream) isTerminal() bool {
+	return t.state == streamFailed || t.state == streamClosed
 }
 
 type streamOpen struct {
@@ -216,23 +231,34 @@ func (t *stream) start() {
 }
 
 func (t *stream) startLocked() {
-	if t.closed {
+	if t.isTerminal() {
 		return
 	}
 	seek := math.Max(t.startTime-30, 0)
 	trackStartTime, err := writeConcatFile(t.files, filepath.Join(t.root, "files.txt"), seek)
 	if err != nil {
 		slog.Error("write FFmpeg concat file", "dir", t.root, "error", err)
-		go t.fail()
+		t.wg.Add(1)
+		go func() {
+			defer t.wg.Done()
+			t.fail()
+		}()
 		return
 	}
 	args := t.ffmpegArgs(seek, trackStartTime)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	runReset := t.resetting
-	t.cancel, t.done, t.complete = cancel, done, false
-	t.runReset = runReset
-	go t.supervise(ctx, cancel, done, args)
+	runReset := t.state == streamResetting
+	resetDelay := t.resetDelay
+	if !runReset {
+		t.state = streamRunning
+	}
+	t.cancel, t.done = cancel, done
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		t.supervise(ctx, cancel, done, args, runReset, resetDelay)
+	}()
 }
 
 func (t *stream) ffmpegArgs(seek, trackStartTime float64) []string {
@@ -248,7 +274,7 @@ func (t *stream) ffmpegArgs(seek, trackStartTime float64) []string {
 		"-hls_segment_filename", filepath.Join(t.root, "output-%d.ts"), filepath.Join(t.root, "final-output.m3u8"))
 }
 
-func (t *stream) supervise(ctx context.Context, cancel context.CancelFunc, done chan struct{}, args []string) {
+func (t *stream) supervise(ctx context.Context, cancel context.CancelFunc, done chan struct{}, args []string, runReset bool, resetDelay time.Duration) {
 	defer close(done)
 	started := make(chan struct{})
 	finished := make(chan error, 1)
@@ -287,11 +313,8 @@ func (t *stream) supervise(ctx context.Context, cancel context.CancelFunc, done 
 				continue
 			}
 			startedOK = true
-			t.mu.Lock()
-			resetting := t.runReset
-			t.mu.Unlock()
-			if resetting {
-				delayed = time.NewTimer(t.resetDelay)
+			if runReset {
+				delayed = time.NewTimer(resetDelay)
 				delayedTick = delayed.C
 			} else {
 				startLoop()
@@ -299,7 +322,9 @@ func (t *stream) supervise(ctx context.Context, cancel context.CancelFunc, done 
 		case <-delayedTick:
 			delayedTick = nil
 			t.mu.Lock()
-			t.resetting = false
+			if t.state == streamResetting {
+				t.state = streamRunning
+			}
 			t.mu.Unlock()
 			startLoop()
 		case <-tick:
@@ -325,17 +350,19 @@ func (t *stream) supervise(ctx context.Context, cancel context.CancelFunc, done 
 			}
 			complete = true
 			t.mu.Lock()
-			initialized, resetting := t.initialized, t.runReset
+			initialized := t.initialized
 			t.mu.Unlock()
 			if !initialized {
 				t.open()
 			}
 			t.mu.Lock()
-			t.complete = true
+			if !t.isTerminal() {
+				t.state = streamComplete
+			}
 			t.mu.Unlock()
 			// Stream.js clears the regular completion loop. A reset's delayed
 			// startLoop can still observe completion and emit stream_ready.
-			if !resetting || delayedTick == nil {
+			if !runReset || delayedTick == nil {
 				return
 			}
 		case <-ctx.Done():
@@ -356,11 +383,11 @@ func (t *stream) retryAAC(ctx context.Context, err error) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if ctx.Err() != nil || t.closed || t.audioCodec != "copy" {
+	if ctx.Err() != nil || t.isTerminal() || t.audioCodec != "copy" {
 		return false
 	}
 	t.audioCodec = "aac"
-	t.resetting = true
+	t.state = streamResetting
 	t.resetDelay = 3 * time.Second
 	t.startLocked()
 	return true
@@ -370,7 +397,7 @@ func (t *stream) id() string { return filepath.Base(t.root) }
 
 func (t *stream) open() {
 	t.mu.Lock()
-	if t.initialized || t.closed {
+	if t.initialized || t.isTerminal() {
 		t.mu.Unlock()
 		return
 	}
@@ -384,7 +411,7 @@ func (t *stream) open() {
 func (t *stream) openPayloadLocked() streamOpen {
 	return streamOpen{ID: t.id(), UserID: t.userID, LibraryItem: t.libraryItem, Episode: t.episode,
 		SegmentLength: segmentSeconds, PlaylistPath: filepath.Join(t.root, "output.m3u8"), ClientPlaylistURI: hlsPlaylist(t.id()),
-		StartTime: t.startTime, SegmentStartNumber: segmentOf(t.startTime), Complete: t.complete}
+		StartTime: t.startTime, SegmentStartNumber: segmentOf(t.startTime), Complete: t.state == streamComplete}
 }
 
 func (t *stream) reportFiles() {
@@ -393,7 +420,7 @@ func (t *stream) reportFiles() {
 		return
 	}
 	t.mu.Lock()
-	if t.closed {
+	if t.isTerminal() {
 		t.mu.Unlock()
 		return
 	}
@@ -447,11 +474,11 @@ func (t *stream) reportFiles() {
 
 func (t *stream) fail() {
 	t.mu.Lock()
-	if t.closed {
+	if t.isTerminal() {
 		t.mu.Unlock()
 		return
 	}
-	t.closed = true
+	t.state = streamFailed
 	t.mu.Unlock()
 	_ = os.RemoveAll(t.root) // failed stream output must not remain available
 	t.emit("stream_error", streamError{ID: t.id(), Error: "Failed to transcode stream"})
@@ -459,10 +486,16 @@ func (t *stream) fail() {
 		return
 	}
 	t.handler.mu.Lock()
-	if s := t.handler.sessions[t.id()]; s != nil && s.stream == t {
-		s.stream = nil
+	s := t.handler.sessions[t.id()]
+	var removed *session
+	if s != nil && s.stream == t {
+		delete(t.handler.sessions, t.id())
+		removed = s
 	}
 	t.handler.mu.Unlock()
+	if removed != nil {
+		t.handler.emit.ToUser(removed.UserID, "user_session_closed", removed.ID)
+	}
 }
 
 // killed reports a SIGKILL, the intentional stop on close or seek (Stream.js:318).
@@ -482,11 +515,11 @@ func killed(err error) bool {
 func (t *stream) checkSegment(seg int) float64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.resetting || t.closed {
+	if t.state == streamResetting || t.isTerminal() {
 		return -1
 	}
 	reset := t.segmentStart > seg
-	if !reset && !t.complete {
+	if !reset && t.state != streamComplete {
 		furthest := 0
 		if entries, err := os.ReadDir(t.root); err == nil {
 			for _, entry := range entries {
@@ -501,24 +534,25 @@ func (t *stream) checkSegment(seg int) float64 {
 		return -1
 	}
 	at := seg * segmentSeconds
-	t.resetting = true
+	t.state = streamResetting
 	if t.cancel != nil {
 		t.cancel()
 	}
 	previous := t.done
+	t.wg.Add(1)
 	go func() {
+		defer t.wg.Done()
 		if previous != nil {
 			<-previous
 		}
 		t.mu.Lock()
-		if t.closed {
-			t.mu.Unlock()
+		defer t.mu.Unlock()
+		if t.isTerminal() {
 			return
 		}
-		t.startTime = math.Max(float64(at-30), 0)
+		t.startTime = float64(at)
 		t.segmentStart = segmentOf(t.startTime)
-		t.mu.Unlock()
-		t.start()
+		t.startLocked()
 	}()
 	return float64(at)
 }
@@ -529,20 +563,20 @@ func (t *stream) stop(sessionID string) {
 		return
 	}
 	t.mu.Lock()
-	wasClosed := t.closed
-	t.closed = true
-	cancel, done := t.cancel, t.done
+	wasTerminal := t.isTerminal()
+	if !wasTerminal {
+		t.state = streamClosed
+	}
+	cancel := t.cancel
 	t.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if done != nil {
-		<-done
-	}
+	t.wg.Wait()
 	if err := os.RemoveAll(t.root); err != nil {
 		slog.Error("remove HLS stream directory", "session", sessionID, "error", err)
 	}
-	if !wasClosed {
+	if !wasTerminal {
 		t.emit("stream_closed", sessionID)
 	}
 }

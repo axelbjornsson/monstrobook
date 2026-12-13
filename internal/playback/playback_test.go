@@ -17,6 +17,7 @@ import (
 	"monstrobook/internal/config"
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/ids"
 	"monstrobook/internal/media"
 	"monstrobook/internal/settings"
 )
@@ -759,13 +760,13 @@ func waitIdle(t *testing.T, st *stream, segmentStart int) {
 	t.Helper()
 	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
 		st.mu.Lock()
-		idle, at := !st.resetting, st.segmentStart
+		idle, at, state := st.state != streamResetting, st.segmentStart, st.state
 		st.mu.Unlock()
 		if idle && at == segmentStart {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("restart did not finish: resetting=%v segmentStart=%d, want %d", !idle, at, segmentStart)
+			t.Fatalf("restart did not finish: state=%d segmentStart=%d, want %d", state, at, segmentStart)
 		}
 	}
 }
@@ -823,7 +824,7 @@ func TestMissingSegmentsResetOnlyWhenFarFromTheTranscode(t *testing.T) {
 	if !ok || payload.StartTime != 72 || payload.StreamID != id {
 		t.Fatalf("payload %#v", e.payload["stream_reset"])
 	}
-	waitIdle(t, st, 2) // sent to 72 s, started 30 s earlier: segment 2
+	waitIdle(t, st, 7) // sent to 72 s, started 30 s earlier: 42 s = segment 7
 	if playlist, err := os.ReadFile(filepath.Join(dir, "output.m3u8")); err != nil || !strings.Contains(string(playlist), "output-10.ts") {
 		t.Fatalf("the full playlist must survive a reset: %v", err)
 	}
@@ -835,7 +836,7 @@ func TestBackwardResetAtSegmentZeroIsSilent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "files.txt"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	st := &stream{root: root, startTime: 42, segmentStart: 2, complete: true}
+	st := &stream{root: root, startTime: 42, segmentStart: 2, state: streamComplete}
 	e.add(&session{Session: Session{ID: "zero", UserID: listenerID}, stream: st})
 	e.expect(t, 404, "", "GET", "/hls/zero/output-0.ts", "")
 	waitIdle(t, st, 0)
@@ -912,17 +913,31 @@ func TestLocalSyncCrossUserIDORAndAccess(t *testing.T) {
 		t.Fatalf("unauthorized local sync created session row")
 	}
 
-	// localIDs map is capped at maxLocalIDs.
-	for i := range maxLocalIDs + 50 {
-		if _, err := e.localSessionID(listenerID, fmt.Sprintf("play_local_%d", i)); err != nil {
-			t.Fatal(err)
-		}
+	// Deterministic UUIDv5 mapping is idempotent across restarts and high cardinality.
+	fresh := newEnv(t)
+	id1, err := e.localSessionID(listenerID, "play_local_same")
+	if err != nil {
+		t.Fatal(err)
 	}
-	e.Handler.mu.Lock()
-	nLocal := len(e.Handler.localIDs)
-	e.Handler.mu.Unlock()
-	if nLocal > maxLocalIDs {
-		t.Fatalf("localIDs grew to %d > %d", nLocal, maxLocalIDs)
+	id2, err := fresh.localSessionID(listenerID, "play_local_same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id1 != id2 || !ids.Valid(id1) || id1[14] != '5' {
+		t.Fatalf("localSessionID = %q / %q, want identical valid UUIDv5", id1, id2)
+	}
+	otherUserID, err := e.localSessionID(finisherID, "play_local_same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherUserID == id1 {
+		t.Fatalf("different users got identical localSessionID %q", id1)
+	}
+	for i := range 10050 {
+		got, err := e.localSessionID(listenerID, fmt.Sprintf("play_local_%d", i))
+		if err != nil || !ids.Valid(got) {
+			t.Fatalf("high-cardinality localSessionID %d: %q %v", i, got, err)
+		}
 	}
 }
 
@@ -1237,5 +1252,162 @@ func TestHandlerCloseRejectsNewSessions(t *testing.T) {
 	}
 	if _, ok := e.Handler.get("late-session"); ok {
 		t.Fatal("late session was stored after Handler.Close()")
+	}
+}
+
+func TestApplySyncRollbackOnDBError(t *testing.T) {
+	e := newEnv(t)
+	id := e.startDirect(t, novelItem)
+	ctx := context.Background()
+	if _, err := e.d.Exec(ctx, `CREATE TRIGGER fail_progress_insert BEFORE INSERT ON mediaProgresses BEGIN SELECT RAISE(ABORT, 'injected failure'); END; CREATE TRIGGER fail_progress_update BEFORE UPDATE ON mediaProgresses BEGIN SELECT RAISE(ABORT, 'injected failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(t, 500, listenerID, "POST", "/api/session/"+id+"/sync", `{"currentTime":15,"timeListened":5}`)
+	if n := e.count(t, `SELECT COUNT(*) FROM playbackSessions WHERE id = ?`, id); n != 0 {
+		t.Fatalf("playbackSessions was not rolled back on progress failure: count=%d", n)
+	}
+	s, ok := e.get(id)
+	if !ok || s.TimeListening != 0 || s.CurrentTime != 0 {
+		t.Fatalf("in-memory session mutated on failed sync: ok=%v timeListening=%v currentTime=%v", ok, s.TimeListening, s.CurrentTime)
+	}
+	if n := e.events("user_item_progress_updated"); n != 0 {
+		t.Fatalf("emitted %d progress events on rolled-back sync", n)
+	}
+	if _, err := e.d.Exec(ctx, `DROP TRIGGER fail_progress_insert; DROP TRIGGER fail_progress_update;`); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(t, 200, listenerID, "POST", "/api/session/"+id+"/sync", `{"currentTime":15,"timeListened":5}`)
+	var tl float64
+	e.row(t, &tl, `SELECT timeListening FROM playbackSessions WHERE id = ?`, id)
+	if tl != 5 {
+		t.Fatalf("retry double-counted timeListening: got %v, want 5", tl)
+	}
+	s, _ = e.get(id)
+	if s.TimeListening != 5 || s.CurrentTime != 15 {
+		t.Fatalf("session after retry = (%v, %v), want (5, 15)", s.TimeListening, s.CurrentTime)
+	}
+}
+
+func TestProgressWriteStalenessGuardInsideTx(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	tNew := time.Now().UnixMilli() + 60000
+	tOld := tNew - 30000
+	if _, applied, err := e.progress.applyTrusted(ctx, rootID, Update{
+		LibraryItemID: novelItem, Duration: Set(45.0), CurrentTime: db.Ptr(30.0), LastUpdate: &tNew,
+	}); err != nil || !applied {
+		t.Fatalf("seed applyTrusted: applied=%v err=%v", applied, err)
+	}
+
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, _ = e.progress.applyTrusted(ctx, rootID, Update{
+				LibraryItemID: novelItem, Duration: Set(45.0), CurrentTime: db.Ptr(2.0), LastUpdate: &tOld,
+			})
+		}()
+	}
+	wg.Wait()
+
+	var stored struct {
+		CurrentTime float64 `db:"currentTime"`
+		UpdatedAt   db.Time `db:"updatedAt"`
+	}
+	e.row(t, &stored, `SELECT currentTime, updatedAt FROM mediaProgresses WHERE userId = ? AND mediaItemId = ?`, rootID, novelBook)
+	if stored.CurrentTime != 30 || stored.UpdatedAt.Millis() != tNew {
+		t.Fatalf("stale concurrent writes regressed progress: got (%v, %d), want (30, %d)", stored.CurrentTime, stored.UpdatedAt.Millis(), tNew)
+	}
+}
+
+func TestCloseSessionConcurrentDoubleCloseAndLatestState(t *testing.T) {
+	e := newEnv(t)
+	id := e.startDirect(t, novelItem)
+	e.expect(t, 200, listenerID, "POST", "/api/session/"+id+"/sync", `{"currentTime":20,"timeListened":7}`)
+
+	codes := make(chan int, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- e.serve(t, listenerID, "POST", "/api/session/"+id+"/close", "").Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	var got200, got404 int
+	for code := range codes {
+		switch code {
+		case 200:
+			got200++
+		case 404:
+			got404++
+		default:
+			t.Fatalf("unexpected close status %d", code)
+		}
+	}
+	if got200 != 1 || got404 != 1 {
+		t.Fatalf("concurrent close statuses: 200=%d 404=%d, want 1 and 1", got200, got404)
+	}
+	if n := e.events("user_session_closed"); n != 1 {
+		t.Fatalf("user_session_closed = %d, want 1", n)
+	}
+	var stored struct {
+		CurrentTime   float64 `db:"currentTime"`
+		TimeListening float64 `db:"timeListening"`
+	}
+	e.row(t, &stored, `SELECT currentTime, timeListening FROM playbackSessions WHERE id = ?`, id)
+	if stored.CurrentTime != 20 || stored.TimeListening != 7 {
+		t.Fatalf("stored = %+v, want currentTime=20 timeListening=7", stored)
+	}
+}
+
+func TestDeleteHistoryAndBatchDeleteSQLiteFirst(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	id := e.startDirect(t, novelItem)
+	e.expect(t, 200, listenerID, "POST", "/api/session/"+id+"/sync", `{"currentTime":3,"timeListened":2}`)
+
+	if _, err := e.d.Exec(ctx, `CREATE TRIGGER fail_session_delete BEFORE DELETE ON playbackSessions BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(t, 500, rootID, "DELETE", "/api/sessions/"+id, "")
+	e.expect(t, 500, rootID, "POST", "/api/sessions/batch/delete", fmt.Sprintf(`{"sessions":[%q]}`, id))
+	if open := e.openIDs(t); len(open) != 1 || open[0] != id {
+		t.Fatalf("failed SQLite delete still removed open session: %v", open)
+	}
+	if n := e.events("user_session_closed"); n != 0 {
+		t.Fatalf("failed SQLite delete emitted user_session_closed %d times", n)
+	}
+
+	if _, err := e.d.Exec(ctx, `DROP TRIGGER fail_session_delete;`); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(t, 200, rootID, "POST", "/api/sessions/batch/delete", fmt.Sprintf(`{"sessions":[%q]}`, id))
+	if open := e.openIDs(t); len(open) != 0 {
+		t.Fatalf("batch delete left open session: %v", open)
+	}
+	if n := e.events("user_session_closed"); n != 1 {
+		t.Fatalf("user_session_closed = %d, want 1", n)
+	}
+}
+
+func TestOpenSessionsIncludesShareSessions(t *testing.T) {
+	e := newEnv(t)
+	e.SetShareSessions(func() []any {
+		return []any{map[string]any{"id": "share-sess-1", "mediaType": "book"}}
+	})
+	w := e.expect(t, 200, rootID, "GET", "/api/sessions/open", "")
+	var resp struct {
+		Sessions      []Session        `json:"sessions"`
+		ShareSessions []map[string]any `json:"shareSessions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.ShareSessions) != 1 || resp.ShareSessions[0]["id"] != "share-sess-1" {
+		t.Fatalf("shareSessions = %+v, want [share-sess-1]", resp.ShareSessions)
 	}
 }

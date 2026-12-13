@@ -31,6 +31,18 @@ func New(d *db.DB, emit events.Emitter, routerBasePath string) *Handler {
 	return &Handler{db: d, emit: emit, base: routerBasePath, sessions: &sessions{byID: map[string]*session{}}}
 }
 
+// OpenSessions returns a snapshot of active share playback sessions for
+// GET /api/sessions/open. It returns []any because playback and share are
+// sibling packages that cannot import each other.
+func (h *Handler) OpenSessions() []any {
+	snaps := h.sessions.snapshot()
+	out := make([]any, len(snaps))
+	for i := range snaps {
+		out[i] = snaps[i]
+	}
+	return out
+}
+
 // Routes registers the routes on mux. Admin routes are wrapped in auth.Admin;
 // the /feed and /public/share routes are public (the runtime mounts them
 // without a user).

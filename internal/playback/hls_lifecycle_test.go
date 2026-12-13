@@ -132,7 +132,13 @@ func TestStreamLifecycleRealFailure(t *testing.T) {
 	if w := e.serve(t, "", "GET", "/hls/"+id+"/output.m3u8", ""); w.Code != 404 {
 		t.Errorf("failed stream HLS status = %d, want 404", w.Code)
 	}
-	e.expect(t, 200, listenerID, "POST", "/api/session/"+id+"/close", "")
+	if open := e.openIDs(t); len(open) != 0 {
+		t.Errorf("failed transcode left zombie open sessions: %v", open)
+	}
+	if n := e.events("user_session_closed"); n != 1 {
+		t.Errorf("user_session_closed = %d, want 1", n)
+	}
+	e.expect(t, 404, listenerID, "POST", "/api/session/"+id+"/close", "")
 	if n := e.events("stream_closed"); n != 0 {
 		t.Errorf("failed stream also closed %d times", n)
 	}
@@ -474,9 +480,9 @@ func TestMultiFileHLSTranscodeSeekAndResume(t *testing.T) {
 	assertArgsContainPair(t, args1, "-ss", "20.0s")
 	assertArgsContainPair(t, args1, "-start_number", "45")
 
-	// Seeking backward to segment 20 (at = 120s, t.startTime = 90s, seek = 60s) rewrites files.txt from track 1.
+	// Seeking backward to segment 20 (at = 120s, seek = 90s -> segment 15) rewrites files.txt from track 1.
 	e.expect(t, 404, "", "GET", "/hls/"+id+"/output-20.ts", "")
-	waitIdle(t, e.streamOf(id), 10)
+	waitIdle(t, e.streamOf(id), 15)
 	waitForFile(t, filepath.Join(captureDir, "done-2"))
 	rawConcat2, err := os.ReadFile(filepath.Join(captureDir, "concat-2"))
 	if err != nil {
@@ -492,8 +498,8 @@ func TestMultiFileHLSTranscodeSeekAndResume(t *testing.T) {
 	}
 	args2 := strings.Split(strings.TrimSpace(string(rawArgs2)), "\n")
 	assertArgsContainPair(t, args2, "-seek_timestamp", "1")
-	assertArgsContainPair(t, args2, "-ss", "60.0s")
-	assertArgsContainPair(t, args2, "-start_number", "10")
+	assertArgsContainPair(t, args2, "-ss", "90.0s")
+	assertArgsContainPair(t, args2, "-start_number", "15")
 }
 
 func waitForFile(t *testing.T, path string) {
@@ -561,5 +567,27 @@ func assertStreamError(t *testing.T, e *env, id string) {
 		if event.Event == "stream_error" && event.Audience != listenerID {
 			t.Errorf("error audience = %q", event.Audience)
 		}
+	}
+}
+
+func TestStreamStopWaitsForCheckSegmentRestart(t *testing.T) {
+	e := newEnv(t)
+	id, dir := e.startTranscoded(t)
+	st := e.streamOf(id)
+	if err := os.WriteFile(filepath.Join(dir, "output-1.ts"), []byte("segment"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(t, 404, "", "GET", "/hls/"+id+"/output-12.ts", "")
+	// Immediately close handler while checkSegment restart goroutine is active;
+	// stop must wait for all spawned goroutines before removing dir.
+	e.Handler.Close()
+	st.mu.Lock()
+	closedState := st.state
+	st.mu.Unlock()
+	if closedState != streamClosed {
+		t.Fatalf("state = %d, want streamClosed", closedState)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("stream directory survived Close after checkSegment: %v", err)
 	}
 }

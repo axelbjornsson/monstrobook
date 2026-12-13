@@ -1,6 +1,8 @@
 package share
 
 import (
+	"cmp"
+	"slices"
 	"sync"
 	"time"
 
@@ -163,4 +165,44 @@ func (s *sessions) update(id string, change func(*session)) (session, bool) {
 	found.lastSeen = now
 	change(found)
 	return *found, true
+}
+
+// updateForShare applies change to session id only when it belongs to shareID.
+func (s *sessions) updateForShare(id, shareID string, change func(*session)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found, ok := s.byID[id]
+	if !ok {
+		return false
+	}
+	now := s.currentTime()
+	if s.isExpired(found, now) {
+		delete(s.byID, id)
+		return false
+	}
+	if found.shareID != shareID {
+		return false
+	}
+	found.lastSeen = now
+	change(found)
+	return true
+}
+
+// snapshot returns copies of all unexpired share sessions, oldest first.
+func (s *sessions) snapshot() []session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.currentTime()
+	out := make([]session, 0, len(s.byID))
+	for id, sess := range s.byID {
+		if s.isExpired(sess, now) {
+			delete(s.byID, id)
+			continue
+		}
+		out = append(out, *sess)
+	}
+	slices.SortFunc(out, func(a, b session) int {
+		return cmp.Or(cmp.Compare(a.StartedAt, b.StartedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return out
 }

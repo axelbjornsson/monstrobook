@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"sync"
 	"time"
 
 	"monstrobook/internal/db"
@@ -81,6 +82,8 @@ type session struct {
 	stream       *stream       // nil unless transcoding
 	item         item.Expanded // the library item as it was at start, for the client view
 	lastActivity time.Time
+	closing      bool
+	syncMu       *sync.Mutex // serializes sync/close persistence per session without holding h.mu
 }
 
 // mediaRef is the progress row the session reads and writes: the episode of a
@@ -233,6 +236,9 @@ func (h *Handler) add(s *session) bool {
 	if s.lastActivity.IsZero() {
 		s.lastActivity = time.Now()
 	}
+	if s.syncMu == nil {
+		s.syncMu = &sync.Mutex{}
+	}
 	h.sessions[s.ID] = s
 	return true
 }
@@ -266,32 +272,24 @@ func (h *Handler) touchActivity(id string) {
 	h.mu.Unlock()
 }
 
-// update applies fn to the open session id and returns a copy of the result.
-func (h *Handler) update(id string, fn func(*Session)) (session, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	s, ok := h.sessions[id]
-	if !ok {
-		return session{}, false
-	}
-	s.lastActivity = time.Now()
-	fn(&s.Session)
-	return *s, true
-}
-
-// remove forgets the open session id and stops its transcode.
-func (h *Handler) remove(id string) {
+// remove forgets the open session id, stops its transcode, and returns a copy
+// of the removed session when it was open.
+func (h *Handler) remove(id string) (session, bool) {
 	h.mu.Lock()
 	s := h.sessions[id]
 	delete(h.sessions, id)
 	var transcode *stream
+	var snap session
 	if s != nil {
 		transcode = s.stream
+		snap = *s
 	}
 	h.mu.Unlock()
 	if s != nil {
 		transcode.stop(s.ID)
+		return snap, true
 	}
+	return session{}, false
 }
 
 // reapIdle closes open sessions whose lastActivity is older than h.idleTTL.

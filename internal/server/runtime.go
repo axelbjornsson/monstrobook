@@ -141,12 +141,16 @@ func (rt *Runtime) build(getenv func(string) string, restore backup.Restore) (er
 	toolbox := tools.New(rt.data, cfg, emit)
 	rt.own(toolbox.Close)
 
-	// Settings changes reach the running server (log level, watcher toggle);
-	// backup follows them itself.
+	shares := share.New(rt.data, emit, cfg.RouterBasePath)
+	rt.playback.SetShareSessions(shares.OpenSessions)
+
+	// Settings changes reach the running server (log level, daily log retention,
+	// watcher toggle); backup follows them itself.
 	var disableWatcher atomic.Bool
 	disableWatcher.Store(rt.settings.Server().ScannerDisableWatcher)
 	rt.settings.OnChange(func(server settings.Server) {
 		logging.Default().SetLevel(logging.Level(server.LogLevel))
+		logging.Default().SetDailyLogsToKeep(server.LoggerDailyLogsToKeep)
 		if disableWatcher.Swap(server.ScannerDisableWatcher) != server.ScannerDisableWatcher {
 			refreshWatchers()
 		}
@@ -159,7 +163,7 @@ func (rt *Runtime) build(getenv func(string) string, restore backup.Restore) (er
 	routes := http.NewServeMux()
 	for _, domain := range []interface{ Routes(*http.ServeMux) }{
 		lists, items, libs, authors, browse.New(rt.data, rt.settings, emit, filters), adm, toolbox, rt.metadata,
-		share.New(rt.data, emit, cfg.RouterBasePath), users, rt.playback, notifier,
+		shares, users, rt.playback, notifier,
 		mail.New(rt.data, rt.settings, emit), rt.scanner, podcasts, backups,
 	} {
 		domain.Routes(routes)
