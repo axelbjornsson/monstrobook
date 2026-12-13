@@ -632,3 +632,105 @@ func TestRevokedClientAndResetAuthEnforced(t *testing.T) {
 		t.Fatalf("UsersOnline = %d after ResetAuth, want 0", len(srv.hub.UsersOnline()))
 	}
 }
+
+func TestRefreshRemovesLogListenerOnAdminDemotion(t *testing.T) {
+	srv := testServer(t)
+	removed := make(chan string, 4)
+	origRemove := srv.backend.removeLogListener
+	srv.backend.removeLogListener = func(id string) {
+		removed <- id
+		if origRemove != nil {
+			origRemove(id)
+		}
+	}
+
+	admin, adminID := connect(t, srv.url)
+	login(t, admin, "tok-admin")
+
+	send(t, admin, `42["set_log_listener",3]`)
+	select {
+	case got := <-srv.actions:
+		if got != "set_log_listener 3" {
+			t.Fatalf("action = %q, want set_log_listener 3", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("set_log_listener action never ran")
+	}
+
+	if _, err := srv.backend.d.Exec(context.Background(), `UPDATE users SET type = 'user' WHERE id = 'admin-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.hub.Refresh(context.Background(), "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case got := <-removed:
+		if got != adminID {
+			t.Fatalf("RemoveLogListener(%q), want %q", got, adminID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RemoveLogListener was not called on admin demotion")
+	}
+
+	// Socket stays connected as a non-admin, and future set_log_listener is rejected.
+	send(t, admin, `42["set_log_listener",4]`)
+	send(t, admin, `42["ping"]`)
+	if e := next(t, admin); e.name != "pong" {
+		t.Fatalf("got %s, want pong", e.name)
+	}
+	select {
+	case got := <-srv.actions:
+		t.Fatalf("demoted admin triggered action %q", got)
+	default:
+	}
+}
+
+func TestDisconnectDuringAuthDoesNotEmitGhostUserOnline(t *testing.T) {
+	srv := testServer(t)
+	admin, _ := connect(t, srv.url)
+	login(t, admin, "tok-admin")
+
+	inAuth := make(chan struct{})
+	releaseAuth := make(chan struct{})
+	authDone := make(chan struct{})
+	origAuth := srv.backend.auth
+	srv.backend.auth = func(r *http.Request) (*auth.Principal, error) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if tok == "tok-alice" {
+			close(inAuth)
+			<-releaseAuth
+			defer close(authDone)
+		}
+		return origAuth(r)
+	}
+
+	alice, aliceID := connect(t, srv.url)
+	send(t, alice, `42["auth","tok-alice"]`)
+	<-inAuth
+
+	// Simulate the client entry being removed (disconnected) while handleAuth
+	// is still in flight; handleAuth must not emit a ghost user_online.
+	srv.hub.mu.Lock()
+	delete(srv.hub.clients, aliceID)
+	srv.hub.mu.Unlock()
+
+	close(releaseAuth)
+	<-authDone
+	_ = alice.Close()
+
+	if got := collect(t, admin, "user_online", mark(srv)); len(got) != 0 {
+		t.Fatalf("admin received ghost user_online for disconnected socket: %v", got)
+	}
+}
+
+func TestMaxPayloadBytesEnforced(t *testing.T) {
+	srv := testServer(t)
+	ws, id := connect(t, srv.url)
+
+	oversized := `42["ping","` + strings.Repeat("a", maxPayload+1) + `"]`
+	_ = websocket.Message.Send(ws, oversized)
+
+	expectClosed(t, ws)
+	srv.waitDisconnect(t, id)
+}

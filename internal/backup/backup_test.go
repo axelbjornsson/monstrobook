@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -477,5 +478,74 @@ func TestConcurrentConfigureAndSundaySchedule(t *testing.T) {
 	e.h.mu.Unlock()
 	if afterClose != nil {
 		t.Fatal("cron non-nil after Close()")
+	}
+}
+
+func TestUpdatePathOverrideAndRevertWithEnv(t *testing.T) {
+	d := dbtest.Fixture(t)
+	root := t.TempDir()
+	envPath := filepath.Join(root, "env-backups")
+	moved := filepath.Join(root, "moved-backups")
+	cfg := config.Config{ConfigPath: root, MetadataPath: filepath.Join(root, "metadata")}
+	getenv := func(key string) string {
+		if key == "BACKUP_PATH" {
+			return envPath
+		}
+		return ""
+	}
+	store, err := settings.NewStore(t.Context(), d, getenv, cfg.Dirs().Backups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(store, cfg, getenv, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	mux := http.NewServeMux()
+	h.Routes(mux)
+
+	doAdmin := func(method, target, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		adminType := "admin"
+		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		r = r.WithContext(auth.WithUser(r.Context(), auth.NewPrincipal(db.User{ID: rootID, Type: &adminType, IsActive: true})))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+
+	getLocation := func() (string, bool) {
+		t.Helper()
+		w := doAdmin("GET", "/api/backups", "")
+		if w.Code != 200 {
+			t.Fatalf("GET /api/backups: %d %s", w.Code, w.Body.String())
+		}
+		var out struct {
+			BackupLocation   string `json:"backupLocation"`
+			BackupPathEnvSet bool   `json:"backupPathEnvSet"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.BackupLocation, out.BackupPathEnvSet
+	}
+
+	if loc, envSet := getLocation(); loc != envPath || !envSet {
+		t.Fatalf("initial GET /api/backups = (%q, %v), want (%q, true)", loc, envSet, envPath)
+	}
+
+	if w := doAdmin("PATCH", "/api/backups/path", `{"path":"`+moved+`"}`); w.Code != 200 {
+		t.Fatalf("override PATCH /api/backups/path: %d %s", w.Code, w.Body.String())
+	}
+	if loc, envSet := getLocation(); loc != moved || !envSet {
+		t.Fatalf("overridden GET /api/backups = (%q, %v), want (%q, true)", loc, envSet, moved)
+	}
+
+	if w := doAdmin("PATCH", "/api/backups/path", `{"path":"`+envPath+`"}`); w.Code != 200 {
+		t.Fatalf("revert PATCH /api/backups/path: %d %s", w.Code, w.Body.String())
+	}
+	if loc, envSet := getLocation(); loc != envPath || !envSet {
+		t.Fatalf("reverted GET /api/backups = (%q, %v), want (%q, true)", loc, envSet, envPath)
 	}
 }

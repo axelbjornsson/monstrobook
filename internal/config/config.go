@@ -50,7 +50,7 @@ func DefaultAuth() Auth {
 
 // authFromEnv reads ACCESS_TOKEN_EXPIRY, REFRESH_TOKEN_EXPIRY,
 // REFRESH_TOKEN_GRACE_PERIOD (seconds) and RATE_LIMIT_AUTH_MAX, _WINDOW (ms),
-// _MESSAGE; an unset, invalid or (but for RATE_LIMIT_AUTH_MAX) zero value
+// _MESSAGE; an unset, invalid or (but for RATE_LIMIT_AUTH_MAX) non-positive value
 // keeps the default.
 func authFromEnv() Auth {
 	a := DefaultAuth()
@@ -67,7 +67,7 @@ func authFromEnv() Auth {
 
 func envSeconds(name string, fallback time.Duration) time.Duration {
 	value, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
-	if err != nil || value == 0 {
+	if err != nil || value <= 0 {
 		return fallback
 	}
 	return time.Duration(value) * time.Second

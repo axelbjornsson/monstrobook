@@ -14,7 +14,8 @@ rewrite (`git log 7051b3e5..HEAD`).
   logged.
 - Panics and unknown paths answer plain text.
 - The request pipeline is one middleware chain: recover, security headers,
-  CORS, base path, clean path.
+  CORS, base path, clean path, `validateJSONBody` (validates non-empty JSON
+  bodies up to 10 MiB before auth and routing).
 - CORS is ported from upstream, so mobile cover and ebook loads work.
 - The web client fallback serves `index.html` for any extension-less GET.
 
@@ -92,6 +93,8 @@ rewrite (`git log 7051b3e5..HEAD`).
 - The watcher follows a moved file like a full scan.
 - A bad library cron expression is logged and skipped; it no longer fails
   server start.
+- `ScannerFindCovers` and `ScannerCoverProvider` are persisted in settings,
+  but are not currently wired for automatic remote cover fetching during scans.
 
 ## Shares and feeds
 
@@ -106,6 +109,12 @@ rewrite (`git log 7051b3e5..HEAD`).
 
 - A settings PATCH value of the wrong type is a 400.
 - An invalid backup cron expression no longer stops the server.
+
+## Notifications
+
+- `MaxNotificationQueue` and `NotificationDelay` are persisted in notification
+  settings, but notifications are delivered synchronously without queueing or
+  artificial delay.
 
 ## Realtime
 

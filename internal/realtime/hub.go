@@ -285,10 +285,11 @@ func (h *Hub) Refresh(ctx context.Context, userID string) error {
 	}
 	principal := auth.NewPrincipal(row)
 	var drop []*Socket
+	var demotedLogIDs []string
 	h.mu.Lock()
 	h.authGen++
 	h.userGen[userID] = h.authGen
-	for _, c := range h.clients {
+	for id, c := range h.clients {
 		user, ok := c.activeUser()
 		if !ok || user.ID != userID {
 			continue
@@ -301,8 +302,17 @@ func (h *Hub) Refresh(ctx context.Context, userID string) error {
 			continue
 		}
 		c.user = principal
+		if !principal.IsAdmin() {
+			demotedLogIDs = append(demotedLogIDs, id)
+		}
 	}
 	h.mu.Unlock()
+	if len(demotedLogIDs) > 0 {
+		backend := h.backend()
+		for _, id := range demotedLogIDs {
+			backend.RemoveLogListener(id)
+		}
+	}
 	for _, s := range drop {
 		s.Disconnect()
 	}

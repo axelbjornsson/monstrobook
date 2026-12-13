@@ -192,10 +192,13 @@ func TestPatchSettings(t *testing.T) {
 	if got := e.store.Server().LogLevel; got != 3 {
 		t.Fatalf("logLevel %d", got)
 	}
-	for _, body := range []string{`{"allowedOrigins":"x"}`, `{"backupsToKeep":"many"}`, `[]`, `{`, ``} {
+	for _, body := range []string{`{"allowedOrigins":"x"}`, `{"backupsToKeep":"many"}`, `{"logLevel":99}`, `{"logLevel":-1}`, `[]`, `{`, ``} {
 		if w := e.admin("PATCH", "/api/settings", body); w.Code != 400 {
 			t.Errorf("%q: status %d, want 400", body, w.Code)
 		}
+	}
+	if got := e.store.Server().LogLevel; got != 3 {
+		t.Fatalf("out-of-range logLevel modified stored value to %d", got)
 	}
 	e.getenv["ALLOW_IFRAME"] = "1"
 	if w := e.admin("PATCH", "/api/settings", `{"allowIframe":false}`); w.Code != 400 {

@@ -115,6 +115,7 @@ func (h *Hub) handleAuth(s *Socket, raw any) {
 	user.LastSeen = now // the principal is ours until it is stored below
 	var previous *auth.Principal
 	stale := false
+	attached := false
 	h.mu.Lock()
 	if h.resetGen > startGen || h.userGen[user.ID] > startGen {
 		stale = true
@@ -124,10 +125,14 @@ func (h *Hub) handleAuth(s *Socket, raw any) {
 		}
 		c.user = user
 		c.state = clientAuthenticated
+		attached = true
 	}
 	h.mu.Unlock()
 	if stale {
 		s.Emit("auth_failed", authFailed{"Invalid user"})
+		return
+	}
+	if !attached {
 		return
 	}
 	// SocketAuthority.js:336-345

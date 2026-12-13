@@ -13,6 +13,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/httpx"
+	"monstrobook/internal/logging"
 	"monstrobook/internal/settings"
 	"monstrobook/internal/text"
 )
@@ -82,7 +83,7 @@ func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request) error {
 		return httpx.BadRequest("Cannot disable iframe when ALLOW_IFRAME is enabled in environment")
 	}
 	_, snapshot, err := h.update(r, func(s *settings.Server) error {
-		return body.decode([]field{
+		if err := body.decode([]field{
 			{"scannerParseSubtitle", &s.ScannerParseSubtitle}, {"scannerFindCovers", &s.ScannerFindCovers},
 			{"scannerCoverProvider", &s.ScannerCoverProvider}, {"scannerPreferMatchedMetadata", &s.ScannerPreferMatchedData},
 			{"scannerDisableWatcher", &s.ScannerDisableWatcher}, {"storeCoverWithItem", &s.StoreCoverWithItem},
@@ -91,7 +92,13 @@ func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request) error {
 			{"maxBackupSize", &s.MaxBackupSize}, {"logLevel", &s.LogLevel}, {"homeBookshelfView", &s.HomeBookshelfView},
 			{"bookshelfView", &s.BookshelfView}, {"dateFormat", &s.DateFormat}, {"timeFormat", &s.TimeFormat},
 			{"language", &s.Language}, {"chromecastEnabled", &s.ChromecastEnabled}, {"sortingIgnorePrefix", &s.SortingIgnorePrefix},
-		})
+		}); err != nil {
+			return err
+		}
+		if s.LogLevel < 0 || s.LogLevel > int(logging.LevelNote) {
+			return httpx.BadRequest("Invalid logLevel")
+		}
+		return nil
 	})
 	if err != nil {
 		return err

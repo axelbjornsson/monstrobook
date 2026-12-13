@@ -77,6 +77,7 @@ func (h *Hub) serveEngine(w http.ResponseWriter, r *http.Request, path string) {
 }
 
 func (h *Hub) serveConn(ws *websocket.Conn, r *http.Request, path string) {
+	ws.MaxPayloadBytes = maxPayload
 	c := &conn{ws: ws, hub: h, path: path, out: make(chan string, outBuffer), done: make(chan struct{}), pong: make(chan struct{}, 1)}
 	if !h.addConn(c) {
 		_ = ws.Close()

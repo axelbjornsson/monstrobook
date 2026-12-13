@@ -113,6 +113,9 @@ func NewSafeClient() *http.Client {
 			return nil, lastErr
 		},
 	}
+	if policy.proxy {
+		transport.Proxy = http.ProxyFromEnvironment
+	}
 	return &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if code := req.Response.StatusCode; policy.proxy && code != http.StatusMovedPermanently && code != http.StatusFound {
 			return http.ErrUseLastResponse

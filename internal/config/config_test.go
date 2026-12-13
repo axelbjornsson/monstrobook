@@ -123,3 +123,98 @@ func TestLoadPodcastFeedTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthFromEnv(t *testing.T) {
+	defaults := DefaultAuth()
+	clearAuthEnv := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{
+			"ACCESS_TOKEN_EXPIRY",
+			"REFRESH_TOKEN_EXPIRY",
+			"REFRESH_TOKEN_GRACE_PERIOD",
+			"RATE_LIMIT_AUTH_MAX",
+			"RATE_LIMIT_AUTH_WINDOW",
+			"RATE_LIMIT_AUTH_MESSAGE",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("defaults", func(t *testing.T) {
+		clearAuthEnv(t)
+		if got := authFromEnv(); got != defaults {
+			t.Fatalf("authFromEnv() = %+v, want %+v", got, defaults)
+		}
+	})
+
+	t.Run("negative zero and invalid TTLs fall back to defaults", func(t *testing.T) {
+		for _, bad := range []string{"-60", "0", "abc"} {
+			clearAuthEnv(t)
+			t.Setenv("ACCESS_TOKEN_EXPIRY", bad)
+			t.Setenv("REFRESH_TOKEN_EXPIRY", bad)
+			t.Setenv("REFRESH_TOKEN_GRACE_PERIOD", bad)
+			got := authFromEnv()
+			if got.AccessTTL != defaults.AccessTTL || got.RefreshTTL != defaults.RefreshTTL || got.RefreshGrace != defaults.RefreshGrace {
+				t.Fatalf("bad=%q: got %+v, want default TTLs %+v", bad, got, defaults)
+			}
+		}
+	})
+
+	t.Run("valid overrides", func(t *testing.T) {
+		clearAuthEnv(t)
+		t.Setenv("ACCESS_TOKEN_EXPIRY", "120")
+		t.Setenv("REFRESH_TOKEN_EXPIRY", "3600")
+		t.Setenv("REFRESH_TOKEN_GRACE_PERIOD", "30")
+		t.Setenv("RATE_LIMIT_AUTH_MAX", "0")
+		t.Setenv("RATE_LIMIT_AUTH_WINDOW", "5000")
+		t.Setenv("RATE_LIMIT_AUTH_MESSAGE", "slow down")
+		got := authFromEnv()
+		want := Auth{
+			AccessTTL:    120 * time.Second,
+			RefreshTTL:   3600 * time.Second,
+			RefreshGrace: 30 * time.Second,
+			RateMax:      0,
+			RateWindow:   5 * time.Second,
+			RateMessage:  "slow down",
+		}
+		if got != want {
+			t.Fatalf("authFromEnv() = %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestClientProxyURL(t *testing.T) {
+	t.Run("valid with and without router base path", func(t *testing.T) {
+		t.Setenv("ABS_GO_CLIENT_PROXY_URL", " http://localhost:3000 ")
+		t.Setenv("ROUTER_BASE_PATH", "")
+		if err := os.Unsetenv("ROUTER_BASE_PATH"); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadArgs(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ClientProxyURL != "http://localhost:3000" || cfg.ClientProxyBasePath != "" {
+			t.Fatalf("got url=%q base=%q", cfg.ClientProxyURL, cfg.ClientProxyBasePath)
+		}
+
+		t.Setenv("ABS_GO_CLIENT_PROXY_URL", "https://ui.example.com")
+		t.Setenv("ROUTER_BASE_PATH", "/abs")
+		cfg, err = LoadArgs(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ClientProxyURL != "https://ui.example.com" || cfg.ClientProxyBasePath != "/abs" {
+			t.Fatalf("got url=%q base=%q", cfg.ClientProxyURL, cfg.ClientProxyBasePath)
+		}
+	})
+
+	for _, invalid := range []string{"ftp://localhost:3000", "http://", "not-a-url", "://bad"} {
+		t.Run("invalid_"+invalid, func(t *testing.T) {
+			t.Setenv("ABS_GO_CLIENT_PROXY_URL", invalid)
+			if _, err := LoadArgs(nil); err == nil {
+				t.Fatalf("LoadArgs() accepted invalid ABS_GO_CLIENT_PROXY_URL %q", invalid)
+			}
+		})
+	}
+}
