@@ -91,7 +91,8 @@ func (h *Handler) subseriesPage(w http.ResponseWriter, r *http.Request, s librar
 	}
 	var ids []string
 	err := h.db.Select(ctx, &ids, `SELECT li.id FROM bookSeries bs JOIN books b ON b.id=bs.bookId JOIN libraryItems li ON li.mediaId=b.id AND li.mediaType='book'
-		WHERE bs.seriesId=? AND EXISTS (SELECT 1 FROM series WHERE id=?) ORDER BY bs.rowid`, seriesID, seriesID)
+		WHERE bs.seriesId=? AND li.libraryId=? AND EXISTS (SELECT 1 FROM series WHERE id=? AND libraryId=?) ORDER BY bs.rowid`,
+		seriesID, s.Library.ID, seriesID, s.Library.ID)
 	if err != nil {
 		return httpx.Internal("database read failed", err)
 	}

@@ -535,6 +535,7 @@ func subseriesRig(t *testing.T) *rig {
 	s := seeder{t, d}
 	s.ins("libraries", "id", "lib1", "name", "Lib", "displayOrder", 0, "mediaType", "book", "provider", "google", "settings", "{}", "extraData", "{}", "createdAt", old, "updatedAt", old)
 	s.ins("libraryFolders", "id", "f1", "path", "/books", "libraryId", "lib1", "createdAt", old, "updatedAt", old)
+	s.ins("libraries", "id", "lib2", "name", "Other", "displayOrder", 1, "mediaType", "book", "provider", "google", "settings", "{}", "extraData", "{}", "createdAt", old, "updatedAt", old)
 	s.series("mega", "Mega", "Mega", "lib1", old)
 	s.series("sub", "The Sub", "Sub, The", "lib1", old)
 	for i, title := range []string{"Alpha", "Bravo", "Charlie", "Delta"} {
@@ -616,6 +617,15 @@ func TestCollapseSubseriesFilteredPage(t *testing.T) {
 	code, body := r.do(root, "GET", "/api/libraries/lib1/items?collapseseries=1&filter=series."+b64("sub"), "")
 	if code != 200 || !strings.Contains(string(body), `"total":2`) || strings.Contains(string(body), `"collapsedSeries"`) {
 		t.Errorf("sub-series alone: %d %s", code, body)
+	}
+}
+
+// A series of another library yields nothing on this library's page.
+func TestSubseriesPageScopedToLibrary(t *testing.T) {
+	r, root := subseriesRig(t), users()["root"]
+	code, body := r.do(root, "GET", "/api/libraries/lib2/items?collapseseries=1&filter=series."+b64("mega"), "")
+	if code != 200 || !strings.Contains(string(body), `"total":0`) {
+		t.Errorf("foreign series: %d %s", code, body)
 	}
 }
 
