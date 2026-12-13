@@ -131,7 +131,7 @@ func (h *Handler) editNarrator(w http.ResponseWriter, r *http.Request, scope Sco
 		Narrators db.JSON[[]string] `db:"narrators"`
 	}
 	err = h.db.Tx(ctx, func(ctx context.Context) error {
-		if err := h.db.Select(ctx, &books, `SELECT li.id AS itemId, b.id AS bookId, b.narrators FROM books b JOIN libraryItems li ON li.mediaId=b.id WHERE li.libraryId = ? AND EXISTS(SELECT 1 FROM json_each(COALESCE(b.narrators,'[]')) WHERE json_each.value = ?)`, scope.ID, oldName); err != nil {
+		if err := h.db.Select(ctx, &books, `SELECT li.id AS itemId, b.id AS bookId, b.narrators FROM books b JOIN libraryItems li ON li.mediaId=b.id WHERE li.libraryId = ? AND json_valid(b.narrators) AND EXISTS(SELECT 1 FROM json_each(b.narrators) WHERE json_each.value = ?)`, scope.ID, oldName); err != nil {
 			return err
 		}
 		now := db.Now()

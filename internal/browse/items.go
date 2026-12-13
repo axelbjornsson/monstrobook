@@ -32,7 +32,7 @@ type itemsPage struct {
 func newItemsPage(q url.Values, s library.Scope, collapse bool, include []string) itemsPage {
 	p := itemsPage{Results: []item.Minified{}, Limit: s.Limit, Page: s.Page, SortDesc: q.Get("desc") == "1",
 		FilterBy: q.Get("filter"), MediaType: db.Val(s.Library.MediaType), Minified: q.Get("minified") == "1",
-		CollapseSeries: collapse, Include: strings.Join(include, ","), Offset: s.Page * s.Limit}
+		CollapseSeries: collapse, Include: strings.Join(include, ","), Offset: s.Offset()}
 	if sortBy := q.Get("sort"); sortBy != "" {
 		p.SortBy = &sortBy
 	}
@@ -45,8 +45,10 @@ func (h *Handler) items(w http.ResponseWriter, r *http.Request, s library.Scope)
 	collapse := q.Get("collapseseries") == "1"
 	include := includes(r)
 	server := h.settings.Server()
-	if seriesID, ok := subseriesFilter(q); ok {
-		return h.subseriesPage(w, r, s, seriesID, server.SortingIgnorePrefix, server.SortingPrefixes)
+	if !s.Podcast() {
+		if seriesID, ok := subseriesFilter(q); ok {
+			return h.subseriesPage(w, r, s, seriesID, server.SortingIgnorePrefix, server.SortingPrefixes)
+		}
 	}
 	table, err := s.MediaTable()
 	if err != nil {

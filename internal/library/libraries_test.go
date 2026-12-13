@@ -108,11 +108,18 @@ func TestCreateUpdateRefreshWatchersAfterCommit(t *testing.T) {
 	if w.Code != 200 || r.changed != 2 || r.count(`SELECT COUNT(*) FROM libraries WHERE id = ? AND name = 'Renamed' AND settings LIKE '%"disableWatcher":true%'`, id) != 1 {
 		t.Fatalf("update %d changed=%d %s", w.Code, r.changed, w.Body)
 	}
-	// A cron change alone does not refresh; null clears a nullable setting.
-	r.do("PATCH", "/api/libraries/"+id, `{"settings":{"autoScanCronExpression":"0 * * * *"}}`, "root")
-	r.do("PATCH", "/api/libraries/"+id, `{"settings":{"autoScanCronExpression":null}}`, "root")
-	if r.changed != 2 || r.count(`SELECT COUNT(*) FROM libraries WHERE id = ? AND settings LIKE '%"autoScanCronExpression":null%'`, id) != 1 {
-		t.Fatalf("changed=%d", r.changed)
+	// A cron change refreshes watchers; null clears a nullable setting and refreshes again.
+	if w := r.do("PATCH", "/api/libraries/"+id, `{"settings":{"autoScanCronExpression":"0 * * * *"}}`, "root"); w.Code != 200 || r.changed != 3 {
+		t.Fatalf("cron set %d changed=%d %s", w.Code, r.changed, w.Body)
+	}
+	if w := r.do("PATCH", "/api/libraries/"+id, `{"settings":{"autoScanCronExpression":null}}`, "root"); w.Code != 200 || r.changed != 4 {
+		t.Fatalf("cron clear %d changed=%d %s", w.Code, r.changed, w.Body)
+	}
+	if w := r.do("PATCH", "/api/libraries/"+id, `{"settings":{"autoScanCronExpression":null}}`, "root"); w.Code != 200 || r.changed != 4 {
+		t.Fatalf("cron no-op %d changed=%d %s", w.Code, r.changed, w.Body)
+	}
+	if r.count(`SELECT COUNT(*) FROM libraries WHERE id = ? AND settings LIKE '%"autoScanCronExpression":null%'`, id) != 1 {
+		t.Fatalf("autoScanCronExpression was not cleared to null")
 	}
 	if w := r.do("PATCH", "/api/libraries/"+id, `{"settings":{"disableWatcher":"x"}}`, "root"); w.Code != 400 {
 		t.Fatalf("bad setting type %d", w.Code)
@@ -1019,5 +1026,268 @@ func TestEditNarratorBumpsItemUpdatedAtAndWritesMetadata(t *testing.T) {
 	}
 	if !slices.Equal(touched, []string{itemID}) {
 		t.Errorf("WriteMetadata called for %v, want [%s]", touched, itemID)
+	}
+}
+
+func TestLibraryEventsImplementEventLibraryID(t *testing.T) {
+	d := dbtest.Fixture(t)
+	store, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters := filterdata.NewCache()
+	type emitted struct {
+		name    string
+		payload any
+	}
+	var got []emitted
+	emit := func(_, name string, payload any) {
+		got = append(got, emitted{name: name, payload: payload})
+	}
+	items := item.New(d, store, emit, item.Deps{Filters: filters, CoverCacheDir: t.TempDir(), ItemMetadataDir: t.TempDir()})
+	h := New(d, store, emit, Deps{Filters: filters, Items: items})
+	t.Cleanup(h.Close)
+	mux := http.NewServeMux()
+	h.Routes(mux)
+
+	do := func(method, target, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(users["root"].row)))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	folder := filepath.Join(t.TempDir(), "scoped")
+	w := do("POST", "/api/libraries", `{"name":"Scoped","folders":[{"fullPath":"`+folder+`"}]}`)
+	if w.Code != 200 {
+		t.Fatalf("create %d %s", w.Code, w.Body)
+	}
+	var res struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if w := do("PATCH", "/api/libraries/"+res.ID, `{"name":"Scoped 2"}`); w.Code != 200 {
+		t.Fatalf("update %d %s", w.Code, w.Body)
+	}
+	if w := do("DELETE", "/api/libraries/"+res.ID, ""); w.Code != 200 {
+		t.Fatalf("delete %d %s", w.Code, w.Body)
+	}
+
+	wantEvents := map[string]bool{"library_added": false, "library_updated": false, "library_removed": false}
+	for _, ev := range got {
+		if _, ok := wantEvents[ev.name]; !ok {
+			continue
+		}
+		wantEvents[ev.name] = true
+		scoped, ok := ev.payload.(interface{ EventLibraryID() string })
+		if !ok {
+			t.Fatalf("%s payload %T does not implement EventLibraryID()", ev.name, ev.payload)
+		}
+		if scoped.EventLibraryID() != res.ID {
+			t.Fatalf("%s EventLibraryID() = %q, want %q", ev.name, scoped.EventLibraryID(), res.ID)
+		}
+	}
+	for name, seen := range wantEvents {
+		if !seen {
+			t.Fatalf("missing event %s", name)
+		}
+	}
+}
+
+func TestUpdateRejectsNonexistentCustomProvider(t *testing.T) {
+	r := newRig(t)
+	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"provider":"custom-missing"}`, "root"); w.Code != 400 {
+		t.Fatalf("nonexistent custom provider = %d %s, want 400", w.Code, w.Body)
+	}
+	if r.count(`SELECT COUNT(*) FROM libraries WHERE id = ? AND provider = 'custom-missing'`, bookLib) != 0 {
+		t.Fatal("nonexistent custom provider was persisted")
+	}
+
+	now := "2024-01-01 00:00:00.000 +00:00"
+	if _, err := r.d.Exec(context.Background(), `INSERT INTO customMetadataProviders(id,name,mediaType,url,createdAt,updatedAt) VALUES('prov1','Custom','book','http://example.test',?,?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"provider":"custom-prov1"}`, "root"); w.Code != 200 {
+		t.Fatalf("existing custom provider = %d %s, want 200", w.Code, w.Body)
+	}
+	if r.count(`SELECT COUNT(*) FROM libraries WHERE id = ? AND provider = 'custom-prov1'`, bookLib) != 1 {
+		t.Fatal("existing custom provider was not saved")
+	}
+}
+
+func TestEditNarratorSkipsEmptyAndMalformedJSON(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	var bookIDs []string
+	if err := r.d.Select(ctx, &bookIDs, `SELECT b.id FROM books b JOIN libraryItems li ON li.mediaId=b.id WHERE li.libraryId = ? ORDER BY b.rowid`, bookLib); err != nil || len(bookIDs) < 3 {
+		t.Fatalf("select books: %v (%d)", err, len(bookIDs))
+	}
+	for _, u := range []struct {
+		id, val string
+	}{
+		{bookIDs[0], `["Old Voice"]`},
+		{bookIDs[1], ``},
+		{bookIDs[2], `{malformed`},
+	} {
+		if _, err := r.d.Exec(ctx, `UPDATE books SET narrators = ? WHERE id = ?`, u.val, u.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if w := r.do("PATCH", "/api/libraries/"+bookLib+"/narrators/"+narratorID("Old Voice"), `{"name":"New Voice"}`, "root"); w.Code != 200 {
+		t.Fatalf("rename narrator with malformed rows: %d %s", w.Code, w.Body)
+	}
+	if r.count(`SELECT COUNT(*) FROM books WHERE id = ? AND narrators = '["New Voice"]'`, bookIDs[0]) != 1 {
+		t.Fatal("valid book narrator was not renamed")
+	}
+	if w := r.do("DELETE", "/api/libraries/"+bookLib+"/narrators/"+narratorID("New Voice"), "", "root"); w.Code != 200 {
+		t.Fatalf("remove narrator with malformed rows: %d %s", w.Code, w.Body)
+	}
+	if r.count(`SELECT COUNT(*) FROM books WHERE id = ? AND narrators = '[]'`, bookIDs[0]) != 1 {
+		t.Fatal("valid book narrator was not removed")
+	}
+}
+
+func TestPodcastLibraryStats(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	w := r.do("POST", "/api/libraries", `{"name":"Pods","mediaType":"podcast","folders":[]}`, "root")
+	if w.Code != 200 {
+		t.Fatalf("create podcast lib: %d %s", w.Code, w.Body)
+	}
+	var lib struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &lib); err != nil {
+		t.Fatal(err)
+	}
+
+	now := "2024-01-01 00:00:00.000 +00:00"
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO podcasts(id,title,genres,createdAt,updatedAt) VALUES('pod-1','Pod One','["Tech","News"]',?,?),('pod-2','Pod Two','{bad',?,?)`, []any{now, now, now, now}},
+		{`INSERT INTO libraryItems(id,path,relPath,mediaId,mediaType,isFile,isMissing,isInvalid,size,libraryFiles,extraData,libraryId,createdAt,updatedAt) VALUES('pod-li-1','/p/1','1','pod-1','podcast',0,0,0,1000,'[]','{}',?,?,?),('pod-li-2','/p/2','2','pod-2','podcast',0,0,0,2500,'[]','{}',?,?,?)`, []any{lib.ID, now, now, lib.ID, now, now}},
+		{`INSERT INTO podcastEpisodes(id,title,audioFile,podcastId,createdAt,updatedAt) VALUES('ep-1','Ep 1','{"duration":12.5}','pod-1',?,?),('ep-2','Ep 2','{"duration":7.5}','pod-1',?,?),('ep-3','Ep 3','{"duration":30}','pod-2',?,?)`, []any{now, now, now, now, now, now}},
+	} {
+		if _, err := r.d.Exec(ctx, stmt.q, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sw := r.do("GET", "/api/libraries/"+lib.ID+"/stats", "", "root")
+	if sw.Code != 200 {
+		t.Fatalf("podcast stats: %d %s", sw.Code, sw.Body)
+	}
+	var got Stats
+	if err := json.Unmarshal(sw.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.TotalItems != 2 || got.TotalSize != 3500 || got.TotalDuration != 50 || got.NumAudioTracks != 3 || got.TotalGenres != 2 {
+		t.Fatalf("unexpected podcast stats: %+v", got)
+	}
+	if len(got.LongestItems) != 2 || got.LongestItems[0].ID != "pod-li-2" || len(got.LargestItems) != 2 || got.LargestItems[0].ID != "pod-li-2" {
+		t.Fatalf("unexpected longest/largest: %+v", got)
+	}
+	if strings.Contains(sw.Body.String(), `"authorsWithCount"`) {
+		t.Fatalf("podcast stats unexpectedly contains authorsWithCount: %s", sw.Body)
+	}
+}
+
+func TestPodcastOPML(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	now := "2024-01-01 00:00:00.000 +00:00"
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO podcasts(id,title,feedURL,description,language,explicit,tags,createdAt,updatedAt) VALUES
+			('opml-p1','News & Views','https://example.test/feed.xml?a=1&b=2','A <great> show','en',0,'["public"]',?,?),
+			('opml-p2',NULL,'https://example.test/nulltitle.xml',NULL,NULL,1,'["secret"]',?,?),
+			('opml-p3','No Feed','','skipped','en',0,'[]',?,?)`, []any{now, now, now, now, now, now}},
+		{`INSERT INTO libraryItems(id,path,relPath,mediaId,mediaType,isFile,isMissing,isInvalid,size,libraryFiles,extraData,libraryId,createdAt,updatedAt) VALUES
+			('opml-li-1','/p/opml1','opml1','opml-p1','podcast',0,0,0,10,'[]','{}',?,?,?),
+			('opml-li-2','/p/opml2','opml2','opml-p2','podcast',0,0,0,10,'[]','{}',?,?,?),
+			('opml-li-3','/p/opml3','opml3','opml-p3','podcast',0,0,0,10,'[]','{}',?,?,?)`, []any{podcastLib, now, now, podcastLib, now, now, podcastLib, now, now}},
+	} {
+		if _, err := r.d.Exec(ctx, stmt.q, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := r.do("GET", "/api/libraries/"+podcastLib+"/opml", "", "root")
+	if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Type"), "application/xml") {
+		t.Fatalf("opml: %d %q %s", w.Code, w.Header().Get("Content-Type"), w.Body)
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`<opml version="1.0">`,
+		`text="News &amp;amp; Views"`,
+		`xmlUrl="https://example.test/feed.xml?a=1&amp;amp;b=2"`,
+		`description="A &amp;lt;great&amp;gt; show"`,
+		`language="en"`,
+		`text="null"`,
+		`xmlUrl="https://example.test/nulltitle.xml"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("opml missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "No Feed") {
+		t.Errorf("opml included podcast without feedURL:\n%s", body)
+	}
+
+	// HEAD writes Content-Length without body.
+	hw := r.do("HEAD", "/api/libraries/"+podcastLib+"/opml", "", "root")
+	if hw.Code != 200 || hw.Body.Len() != 0 || hw.Header().Get("Content-Length") != fmt.Sprint(len(body)) {
+		t.Fatalf("HEAD opml: code=%d len=%d cl=%q", hw.Code, hw.Body.Len(), hw.Header().Get("Content-Length"))
+	}
+
+	// Non-explicit user does not see opml-p2 (explicit=1).
+	noExplicit := db.User{ID: "u-noexp", Username: db.Ptr("noexp"), Type: db.Ptr("user"), IsActive: true,
+		Permissions: db.JSON[db.Permissions]{V: db.Permissions{AccessAllLibraries: true, AccessAllTags: true, AccessExplicitContent: false}}}
+	req := httptest.NewRequest("GET", "/api/libraries/"+podcastLib+"/opml", nil)
+	req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(noExplicit)))
+	rw := httptest.NewRecorder()
+	r.mux.ServeHTTP(rw, req)
+	if rw.Code != 200 || strings.Contains(rw.Body.String(), "nulltitle.xml") || !strings.Contains(rw.Body.String(), "feed.xml") {
+		t.Fatalf("restricted opml: %d %s", rw.Code, rw.Body)
+	}
+}
+
+func TestLibraryDownloadAuthz(t *testing.T) {
+	r := newRig(t)
+	var itemID string
+	if err := r.d.Get(context.Background(), &itemID, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 1`, bookLib); err != nil {
+		t.Fatal(err)
+	}
+
+	noDownload := db.User{ID: "u-nodl", Username: db.Ptr("nodl"), Type: db.Ptr("user"), IsActive: true,
+		Permissions: db.JSON[db.Permissions]{V: db.Permissions{AccessAllLibraries: true, AccessAllTags: true, AccessExplicitContent: true, Download: false}}}
+	req := httptest.NewRequest("GET", "/api/libraries/"+bookLib+"/download?ids="+itemID, nil)
+	req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(noDownload)))
+	w := httptest.NewRecorder()
+	r.mux.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("download without CanDownload = %d %s, want 403", w.Code, w.Body)
+	}
+
+	// User has Download=true, but requested item is hidden by explicit restriction.
+	if _, err := r.d.Exec(context.Background(), `UPDATE books SET explicit = 1 WHERE id = (SELECT mediaId FROM libraryItems WHERE id = ?)`, itemID); err != nil {
+		t.Fatal(err)
+	}
+	noExplicit := db.User{ID: "u-dl-noexp", Username: db.Ptr("dlnoexp"), Type: db.Ptr("user"), IsActive: true,
+		Permissions: db.JSON[db.Permissions]{V: db.Permissions{AccessAllLibraries: true, AccessAllTags: true, AccessExplicitContent: false, Download: true}}}
+	req2 := httptest.NewRequest("GET", "/api/libraries/"+bookLib+"/download?ids="+itemID, nil)
+	req2 = req2.WithContext(auth.WithUser(req2.Context(), auth.NewPrincipal(noExplicit)))
+	w2 := httptest.NewRecorder()
+	r.mux.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusForbidden {
+		t.Fatalf("download of restricted item = %d %s, want 403", w2.Code, w2.Body)
 	}
 }

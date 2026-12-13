@@ -336,3 +336,68 @@ func TestSeriesListAggregationsAndHideSingleBook(t *testing.T) {
 		}
 	}
 }
+
+func TestSubseriesPageScopingAndIncludes(t *testing.T) {
+	r := subseriesRig(t)
+	s := seeder{t, r.d}
+	// Seed a second book library with a book linked to lib1's series "mega", plus a podcast library.
+	s.ins("libraries", "id", "lib2", "name", "Lib2", "displayOrder", 1, "mediaType", "book", "provider", "google", "settings", "{}", "extraData", "{}", "createdAt", old, "updatedAt", old)
+	s.ins("libraryFolders", "id", "f2", "path", "/books2", "libraryId", "lib2", "createdAt", old, "updatedAt", old)
+	s.book(bookRow{id: "Z", itemID: "liZ", title: "Zeta", titleIgnore: "Zeta", duration: 10, narrators: "[]", audio: "[]", ebook: "null", tags: "[]", genres: "[]", size: 10, files: "[]", created: old, lib: "lib2", folder: "f2", mtimeDay: 1})
+	s.linkSeries("Z", "mega", "4")
+
+	s.ins("libraries", "id", "pod1", "name", "Pods", "displayOrder", 2, "mediaType", "podcast", "provider", "itunes", "settings", "{}", "extraData", "{}", "createdAt", old, "updatedAt", old)
+	s.ins("libraryFolders", "id", "fp1", "path", "/pods", "libraryId", "pod1", "createdAt", old, "updatedAt", old)
+	s.podcast("p1", "pip1", "pod1", "fp1", "Pod One", "[]", 0, old, 1)
+
+	// Attach an open feed on liA and an active share on A (the collapsed entry) and C.
+	s.ins("feeds", "id", "feed-liA", "entityType", "libraryItem", "entityId", "liA", "feedURL", "/feed/liA", "title", "A", "preventIndexing", 0, "createdAt", old, "updatedAt", old)
+	s.ins("mediaItemShares", "id", "share-C", "mediaItemType", "book", "mediaItemId", "C", "slug", "c-share", "isDownloadable", 1, "createdAt", old, "updatedAt", old)
+
+	type page struct {
+		MediaType string `json:"mediaType"`
+		Total     int    `json:"total"`
+		Results   []struct {
+			ID      string `json:"id"`
+			RSSFeed *struct {
+				ID string `json:"id"`
+			} `json:"rssFeed"`
+			MediaItemShare *struct {
+				ID string `json:"id"`
+			} `json:"mediaItemShare"`
+		} `json:"results"`
+	}
+
+	// Library scoping: liZ (from lib2) must not appear in lib1's subseries page,
+	// and include=rssfeed,share attaches feeds and (for admins) shares.
+	var p page
+	r.get(users()["root"], "/api/libraries/lib1/items?minified=1&collapseseries=1&include=rssfeed,share&filter=series."+b64("mega"), &p)
+	if p.Total != 3 || len(p.Results) != 3 {
+		t.Fatalf("lib1 subseries total=%d len=%d", p.Total, len(p.Results))
+	}
+	for _, res := range p.Results {
+		if res.ID == "liZ" {
+			t.Fatalf("subseriesPage leaked book from lib2")
+		}
+		if res.ID == "liA" && (res.RSSFeed == nil || res.RSSFeed.ID != "feed-liA") {
+			t.Fatalf("liA missing rssFeed: %+v", res)
+		}
+		if res.ID == "liC" && (res.MediaItemShare == nil || res.MediaItemShare.ID != "share-C") {
+			t.Fatalf("liC missing mediaItemShare for admin: %+v", res)
+		}
+	}
+
+	// Non-admin reader receives rssFeed but not mediaItemShare.
+	var readerPage page
+	r.get(users()["reader"], "/api/libraries/lib1/items?minified=1&collapseseries=1&include=rssfeed,share&filter=series."+b64("mega"), &readerPage)
+	if readerPage.Results[0].RSSFeed == nil || readerPage.Results[1].MediaItemShare != nil {
+		t.Fatalf("reader includes = %+v", readerPage.Results)
+	}
+
+	// Podcast library must not dispatch to subseriesPage even with filter=series.<b64>&collapseseries=1.
+	var podPage page
+	r.get(users()["root"], "/api/libraries/pod1/items?collapseseries=1&filter=series."+b64("mega"), &podPage)
+	if podPage.MediaType != "podcast" || podPage.Total != 1 || len(podPage.Results) != 1 || podPage.Results[0].ID != "pip1" {
+		t.Fatalf("podcast items with series filter = %+v, want podcast pip1", podPage)
+	}
+}

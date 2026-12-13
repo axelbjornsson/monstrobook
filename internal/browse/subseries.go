@@ -81,7 +81,8 @@ type collapsedSubseries struct {
 
 func (h *Handler) subseriesPage(w http.ResponseWriter, r *http.Request, s library.Scope, seriesID string, ignorePrefix bool, prefixes []string) error {
 	ctx, q := r.Context(), r.URL.Query()
-	out := newItemsPage(q, s, true, includes(r))
+	include := includes(r)
+	out := newItemsPage(q, s, true, include)
 	sortBy := q.Get("sort")
 	if q.Has("sort") {
 		out.SortBy = &sortBy
@@ -91,7 +92,7 @@ func (h *Handler) subseriesPage(w http.ResponseWriter, r *http.Request, s librar
 	}
 	var ids []string
 	err := h.db.Select(ctx, &ids, `SELECT li.id FROM bookSeries bs JOIN books b ON b.id=bs.bookId JOIN libraryItems li ON li.mediaId=b.id AND li.mediaType='book'
-		WHERE bs.seriesId=? AND EXISTS (SELECT 1 FROM series WHERE id=?) ORDER BY bs.rowid`, seriesID, seriesID)
+		WHERE bs.seriesId=? AND li.libraryId = ? AND EXISTS (SELECT 1 FROM series WHERE id=?) ORDER BY bs.rowid`, seriesID, s.Library.ID, seriesID)
 	if err != nil {
 		return httpx.Internal("database read failed", err)
 	}
@@ -116,7 +117,9 @@ func (h *Handler) subseriesPage(w http.ResponseWriter, r *http.Request, s librar
 		books = page(books, s.Page, s.Limit)
 	}
 	out.Results = make([]item.Minified, len(books))
+	items := make([]item.Item, len(books))
 	for i, b := range books {
+		items[i] = b.it
 		row := b.it.Minified(prefixes)
 		updateBookMedia(&row, func(m *item.BookMinified) { m.Metadata.Series = b.ref(seriesID) })
 		if c := b.collapsed; c != nil {
@@ -128,6 +131,10 @@ func (h *Handler) subseriesPage(w http.ResponseWriter, r *http.Request, s librar
 				NumBooks: len(c.books), SeriesSequenceList: c.sequenceList()}
 		}
 		out.Results[i] = row
+	}
+	extras := extrasOf(include, isAdmin(s.User))
+	if err := h.attach(ctx, s.User.ID, extras, items, out.Results); err != nil {
+		return httpx.Internal("database read failed", err)
 	}
 	return httpx.JSON(w, r, out)
 }

@@ -249,7 +249,7 @@ func sqlLikeASCII(s, pat string) bool {
 func (h *Handler) valueCounts(ctx context.Context, libraryID, table, column, pattern string, limit int) ([]valueCount, error) {
 	rows := []valueCount{}
 	err := h.db.Select(ctx, &rows, `SELECT j.value AS name, COUNT(*) AS numItems FROM `+table+` b JOIN libraryItems li ON li.mediaId=b.id, json_each(b.`+column+`) j
-		WHERE li.libraryId=? AND lower(b.`+column+`) LIKE lower(?) AND lower(CAST(j.value AS TEXT)) LIKE lower(?) GROUP BY j.value ORDER BY COUNT(*) DESC LIMIT ?`, libraryID, pattern, pattern, limit)
+		WHERE li.libraryId=? AND json_valid(b.`+column+`) AND lower(b.`+column+`) LIKE lower(?) AND lower(CAST(j.value AS TEXT)) LIKE lower(?) GROUP BY j.value ORDER BY COUNT(*) DESC LIMIT ?`, libraryID, pattern, pattern, limit)
 	return rows, err
 }
 

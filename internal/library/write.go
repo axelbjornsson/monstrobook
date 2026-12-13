@@ -56,6 +56,19 @@ type createRequest struct {
 	Settings  *settingsPatch `json:"settings"`
 }
 
+// validateCustomProvider rejects a "custom-<id>" metadata provider that is
+// not registered in customMetadataProviders.
+func (h *Handler) validateCustomProvider(ctx context.Context, provider string) error {
+	if !strings.HasPrefix(provider, "custom-") {
+		return nil
+	}
+	var n int
+	if err := h.db.Get(ctx, &n, `SELECT COUNT(*) FROM customMetadataProviders WHERE id = ?`, strings.TrimPrefix(provider, "custom-")); err != nil || n == 0 {
+		return httpx.BadRequest("Invalid request. Custom metadata provider does not exist")
+	}
+	return nil
+}
+
 // create is POST /api/libraries (LibraryController.create).
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -77,11 +90,8 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) error {
 	if req.Folders == nil {
 		return httpx.BadRequest("Invalid request. Folders must be an array of objects with path string")
 	}
-	if strings.HasPrefix(provider, "custom-") {
-		var n int
-		if err := h.db.Get(ctx, &n, `SELECT COUNT(*) FROM customMetadataProviders WHERE id = ?`, strings.TrimPrefix(provider, "custom-")); err != nil || n == 0 {
-			return httpx.BadRequest("Invalid request. Custom metadata provider does not exist")
-		}
+	if err := h.validateCustomProvider(ctx, provider); err != nil {
+		return err
 	}
 	paths := make([]string, len(*req.Folders))
 	for i, folder := range *req.Folders {
@@ -175,7 +185,7 @@ func (req updateRequest) apply(lib *db.Library, hasItems bool) (columns []string
 		req.Settings.apply(&lib.Settings.V, podcast)
 		if !reflect.DeepEqual(before, lib.Settings.V) {
 			columns = append(columns, "settings")
-			watcherChanged = before.DisableWatcher != lib.Settings.V.DisableWatcher
+			watcherChanged = before.DisableWatcher != lib.Settings.V.DisableWatcher || (before.AutoScanCronExpression == nil) != (lib.Settings.V.AutoScanCronExpression == nil) || db.Val(before.AutoScanCronExpression) != db.Val(lib.Settings.V.AutoScanCronExpression)
 		}
 	}
 	return columns, watcherChanged, nil
@@ -199,6 +209,11 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) error {
 	}
 	if req.MediaType != nil && *req.MediaType != "" && *req.MediaType != "book" && *req.MediaType != "podcast" {
 		return httpx.BadRequest(errInvalidMediaType.Error())
+	}
+	if req.Provider != nil && *req.Provider != "" {
+		if err := h.validateCustomProvider(ctx, *req.Provider); err != nil {
+			return err
+		}
 	}
 	var added, removed []string // new folder paths, ids of the folders to drop
 	if req.Folders != nil {

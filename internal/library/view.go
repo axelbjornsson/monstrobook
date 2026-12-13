@@ -32,6 +32,10 @@ type View struct {
 	Stats           any                `json:"stats,omitempty"`
 }
 
+// EventLibraryID scopes library_added, library_updated, and library_removed
+// broadcasts to users who can access the library.
+func (v View) EventLibraryID() string { return v.ID }
+
 // created is the answer to a create: upstream serialises a freshly built
 // instance there, so lastScanVersion, which was never persisted, is left out
 // (clients ignore it, the other routes send null).

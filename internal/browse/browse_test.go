@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -924,5 +925,46 @@ func TestPageOverflow(t *testing.T) {
 	items := []int{1, 2, 3}
 	if got := page(items, 3037000500, 3037000500); len(got) != 0 {
 		t.Fatalf("overflowing page = %v, want empty", got)
+	}
+}
+
+func TestItemsPageOffsetOverflow(t *testing.T) {
+	r, root := newRig(t), users()["root"]
+	var got struct {
+		Results []json.RawMessage `json:"results"`
+		Offset  int               `json:"offset"`
+		Total   int               `json:"total"`
+	}
+	r.get(root, "/api/libraries/l1/items?limit=3037000500&page=3037000500", &got)
+	if got.Offset != math.MaxInt || len(got.Results) != 0 || got.Total != 6 {
+		t.Fatalf("overflow page = %+v, want offset=%d results=0 total=6", got, math.MaxInt)
+	}
+}
+
+func TestNarratorFilterAndPodcastSearchSkipMalformedJSON(t *testing.T) {
+	d := seeded(t)
+	s := seeder{t, d}
+	s.exec(`UPDATE books SET narrators = '' WHERE id = 'b3'`)
+	s.exec(`UPDATE books SET narrators = '{bad' WHERE id = 'b6'`)
+	s.exec(`UPDATE podcasts SET tags = '{bad', genres = '' WHERE id = 'p3'`)
+
+	r, root := newRigOn(t, d), users()["root"]
+	ids, total := r.items(root, "/api/libraries/l1/items?filter=narrators."+b64("Nora"))
+	slices.Sort(ids)
+	if total != 2 || !slices.Equal(ids, []string{"i1", "i2"}) {
+		t.Fatalf("narrators filter = %v (total=%d), want [i1 i2]", ids, total)
+	}
+
+	var psearch struct {
+		Tags []struct {
+			Name string `json:"name"`
+		} `json:"tags"`
+		Genres []struct {
+			Name string `json:"name"`
+		} `json:"genres"`
+	}
+	r.get(root, "/api/libraries/l2/search?q=sci", &psearch)
+	if len(psearch.Tags) != 1 || psearch.Tags[0].Name != "sci" || len(psearch.Genres) != 1 || psearch.Genres[0].Name != "science" {
+		t.Fatalf("podcast search = %+v", psearch)
 	}
 }

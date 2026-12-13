@@ -79,7 +79,7 @@ var filterDefs = map[string]filterDef{
 
 	"share-open": {sql: ` AND EXISTS (SELECT 1 FROM mediaItemShares ms WHERE ms.mediaItemType='book' AND ms.mediaItemId=b.id)`},
 	"abridged":   {sql: ` AND b.abridged=1`},
-	"narrators":  {valued: true, sql: ` AND EXISTS (SELECT 1 FROM json_each(b.narrators) WHERE json_each.value=:v)`},
+	"narrators":  {valued: true, sql: jsonHas("narrators")},
 	"publishers": {valued: true, sql: ` AND b.publisher=:v`},
 	"authors":    {valued: true, sql: ` AND EXISTS(SELECT 1 FROM bookAuthors ba WHERE ba.bookId=b.id AND ba.authorId=:v)`},
 	"series": {valued: true, values: map[string]string{"no-series": noSeriesSQL},
