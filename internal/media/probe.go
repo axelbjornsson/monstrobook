@@ -11,8 +11,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -147,6 +150,9 @@ func runStarted(ctx context.Context, onStarted func(), stdin io.Reader, bin stri
 		onStarted()
 	}
 	if err := cmd.Wait(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("%w: %w", ctxErr, commandError(err, stderr.String()))
+		}
 		return nil, commandError(err, stderr.String())
 	}
 	return stdout.Bytes(), nil
@@ -164,22 +170,115 @@ func FFmpegAvailable() bool {
 	return err == nil
 }
 
+// resizeSem bounds concurrent ffmpeg image-resize subprocesses across cover
+// and author-image requests.
+var resizeSem = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+
+type resizeFlight struct {
+	done   chan struct{}
+	cancel context.CancelFunc
+	err    error
+	refs   int
+}
+
+var (
+	resizeMu      sync.Mutex
+	resizeFlights = map[string]*resizeFlight{}
+)
+
+// runAtomicOutput runs ffmpeg writing into a sibling temp file that preserves
+// output's extension (required for ffmpeg muxer selection), removing the temp
+// file on error and atomically renaming it into output on success.
+func runAtomicOutput(ctx context.Context, output string, buildArgs func(tmp string) []string) error {
+	dir := filepath.Dir(output)
+	ext := filepath.Ext(output)
+	tmp, err := os.CreateTemp(dir, ".ffmpeg-*"+ext)
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := Run(ctx, buildArgs(tmpPath)...); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, output); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
 // ResizeImage is ffmpegHelpers.resizeImage: scale to width/height, with -1
 // preserving the aspect ratio; the output extension selects the muxer.
-// JPEG and PNG outputs are resized natively in Go; other formats fall back to ffmpeg.
+// JPEG and PNG outputs are resized natively in Go; other formats fall back to
+// bounded, deduplicated, atomic ffmpeg execution.
 func ResizeImage(ctx context.Context, input, output string, width, height int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	key := filepath.Clean(output)
+	resizeMu.Lock()
+	flight := resizeFlights[key]
+	if flight == nil {
+		flightCtx, cancel := context.WithCancel(context.Background())
+		flight = &resizeFlight{done: make(chan struct{}), cancel: cancel, refs: 1}
+		resizeFlights[key] = flight
+		go func() {
+			defer func() {
+				cancel()
+				resizeMu.Lock()
+				delete(resizeFlights, key)
+				resizeMu.Unlock()
+				close(flight.done)
+			}()
+			flight.err = runResizeImage(flightCtx, input, output, width, height)
+		}()
+	} else {
+		flight.refs++
+	}
+	resizeMu.Unlock()
+
+	select {
+	case <-flight.done:
+		return flight.err
+	case <-ctx.Done():
+		resizeMu.Lock()
+		flight.refs--
+		if flight.refs == 0 {
+			flight.cancel()
+		}
+		resizeMu.Unlock()
+		return ctx.Err()
+	}
+}
+
+func runResizeImage(ctx context.Context, input, output string, width, height int) error {
 	if !forceExternalMedia() && resizeImageNative(input, output, width, height) {
 		return nil
 	}
-	return Run(ctx, "-y", "-i", input, "-vf", fmt.Sprintf("scale=%d:%d", width, height), output)
+	select {
+	case resizeSem <- struct{}{}:
+		defer func() { <-resizeSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return runAtomicOutput(ctx, output, func(tmp string) []string {
+		return []string{"-y", "-i", input, "-vf", fmt.Sprintf("scale=%d:%d", width, height), tmp}
+	})
 }
 
 // ExtractCover extracts embedded cover art from audioPath to coverPath using
 // pure-Go parsers when the embedded image format matches coverPath's extension,
-// falling back to ffmpeg otherwise.
+// falling back to atomic ffmpeg output otherwise.
 func ExtractCover(ctx context.Context, audioPath, coverPath string) error {
 	if !forceExternalMedia() && extractCoverNative(audioPath, coverPath) {
 		return nil
 	}
-	return Run(ctx, "-y", "-i", audioPath, "-map", "0:v:0", "-frames:v", "1", coverPath)
+	return runAtomicOutput(ctx, coverPath, func(tmp string) []string {
+		return []string{"-y", "-i", audioPath, "-map", "0:v:0", "-frames:v", "1", tmp}
+	})
 }
