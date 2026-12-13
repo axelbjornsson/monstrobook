@@ -58,12 +58,12 @@ func (d *DB) Tune(ctx context.Context) error {
 			return fmt.Errorf("enable WAL journal mode: got %q", actual)
 		}
 		d.walEnabled = true
-		if d.read == nil {
+		if d.read.Load() == nil {
 			readDB, err := openReadPool(ctx, d.path)
 			if err != nil {
 				return err
 			}
-			d.read = readDB
+			d.read.Store(readDB)
 		}
 	}
 	if err := d.Tx(ctx, func(ctx context.Context) error {
@@ -74,9 +74,8 @@ func (d *DB) Tune(ctx context.Context) error {
 		}
 		return nil
 	}); err != nil {
-		if d.read != nil {
-			_ = d.read.Close() // best-effort cleanup on Tune failure
-			d.read = nil
+		if r := d.read.Swap(nil); r != nil {
+			_ = r.Close() // best-effort cleanup on Tune failure
 		}
 		return err
 	}

@@ -107,7 +107,9 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) error {
 	if err = os.Rename(tmp.Name(), b.FullPath); err != nil {
 		return moveFailed(err)
 	}
-	h.put(b, 0)
+	for _, old := range h.put(b, 0) {
+		h.removeFile(old)
+	}
 	return httpx.JSON(w, r, listReply{h.list()})
 }
 
@@ -138,8 +140,12 @@ func (h *Handler) updatePath(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Internal("failed to save backup path", err)
 	}
 	// The environment overrides the stored path in the settings; this route
-	// moves the running server regardless (until the next start).
+	// moves the running server regardless (until the next start) and keeps the
+	// override pinned across later OnChange callbacks.
 	if server.BackupPath != path {
+		h.mu.Lock()
+		h.dirOverride = path
+		h.mu.Unlock()
 		server.BackupPath = path
 		if err = h.configure(server); err != nil {
 			return httpx.Internal("failed to reload backup path", err)

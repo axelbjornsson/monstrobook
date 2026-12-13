@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 
 	"github.com/robfig/cron/v3"
@@ -53,7 +54,8 @@ type Runtime struct {
 	playback    *playback.Handler
 	handler     http.Handler
 	cleanupCron *cron.Cron
-	closers     []func() // domain Close methods, in construction order
+	inflight    sync.WaitGroup // active HTTP requests borrowed through Manager
+	closers     []func()       // domain Close methods, in construction order
 }
 
 // newRuntime allocates the domains over data. It starts no background work

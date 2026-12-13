@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/jmoiron/sqlx/reflectx"
@@ -33,7 +34,7 @@ var Schema string
 // read-only pool (read).
 type DB struct {
 	x          *sqlx.DB
-	read       *sqlx.DB
+	read       atomic.Pointer[sqlx.DB]
 	path       string
 	walEnabled bool
 	cols       sync.Map // reflect.Type -> []column, the memoized writable columns of a row struct
@@ -76,8 +77,8 @@ func (d *DB) readConn(ctx context.Context) querier {
 	if tx := d.tx(ctx); tx != nil {
 		return tx
 	}
-	if d.read != nil {
-		return d.read
+	if r := d.read.Load(); r != nil {
+		return r
 	}
 	return d.x
 }

@@ -253,11 +253,10 @@ func Open(path string) (*DB, error) {
 // no -wal/-shm files for upstream rollback, and closes the write handle.
 func (d *DB) Close() error {
 	var errs []error
-	if d.read != nil {
-		if err := d.read.Close(); err != nil {
+	if r := d.read.Swap(nil); r != nil {
+		if err := r.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close read pool: %w", err))
 		}
-		d.read = nil
 	}
 	if d.walEnabled {
 		// Best-effort checkpoint and restore rollback-journal mode; ignore

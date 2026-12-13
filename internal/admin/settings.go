@@ -116,12 +116,10 @@ func (h *Handler) sortingPrefixes(w http.ResponseWriter, r *http.Request) error 
 	if len(prefixes) == 0 {
 		return httpx.BadRequest("Invalid sortingPrefixes in request body")
 	}
-	_, snapshot, err := h.update(r, func(s *settings.Server) error { s.SortingPrefixes = prefixes; return nil })
-	if err != nil {
-		return err
-	}
 	rows := 0
-	err = h.db.Tx(r.Context(), func(ctx context.Context) error {
+	snapshot, err := h.settings.UpdateServerTx(r.Context(), func(ctx context.Context, s *settings.Server) error {
+		s.SortingPrefixes = prefixes
+		rows = 0
 		for _, table := range []struct{ name, title, ignore string }{
 			{"books", "title", "titleIgnorePrefix"}, {"podcasts", "title", "titleIgnorePrefix"}, {"series", "name", "nameIgnorePrefix"},
 		} {

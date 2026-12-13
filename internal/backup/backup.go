@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -50,6 +51,7 @@ type Handler struct {
 
 	mu          sync.Mutex // guards the fields below
 	dir         string     // the folder the archives live in
+	dirOverride string     // runtime path set by PATCH /api/backups/path when BACKUP_PATH is in env
 	backups     []Backup   // sorted by CreatedAt
 	cron        *cron.Cron
 	closed      bool
@@ -74,8 +76,8 @@ func New(store *settings.Store, cfg config.Config, getenv func(string) string, e
 	return h, nil
 }
 
-// Close stops the schedule, waiting for any in-flight configure or running
-// scheduled backup.
+// Close stops the schedule, waiting for any in-flight configure, scheduled
+// backup, or HTTP-triggered backup creation.
 func (h *Handler) Close() {
 	h.configureMu.Lock()
 	defer h.configureMu.Unlock()
@@ -91,6 +93,8 @@ func (h *Handler) Close() {
 	if c != nil {
 		<-c.Stop().Done()
 	}
+	h.createMu.Lock()
+	h.createMu.Unlock() // wait for any in-flight Create() to finish
 }
 
 // configure follows the server settings: backup folder (re-read when it
@@ -104,8 +108,9 @@ func (h *Handler) configure(server settings.Server) error {
 		h.mu.Unlock()
 		return nil
 	}
+	override := h.dirOverride
 	h.mu.Unlock()
-	dir := cmp.Or(strings.TrimSpace(server.BackupPath), h.cfg.Dirs().Backups)
+	dir := cmp.Or(override, strings.TrimSpace(server.BackupPath), h.cfg.Dirs().Backups)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create backup directory: %w", err)
 	}
@@ -198,19 +203,29 @@ func (h *Handler) folder() string {
 	return h.dir
 }
 
-// put adds or replaces b in the index, then drops the oldest backups beyond
-// keep (0 keeps all) and returns them.
+// put adds or replaces b in the index when b belongs to the active backup
+// directory, reconciling both ID and FullPath collisions, then drops the
+// oldest backups beyond keep (0 keeps all) and returns them.
 func (h *Handler) put(b Backup, keep int) (expired []Backup) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if i := slices.IndexFunc(h.backups, func(x Backup) bool { return x.ID == b.ID }); i >= 0 {
-		h.backups[i] = b
-	} else {
-		h.backups = append(h.backups, b)
+	if h.dir != "" && b.BackupDirPath != "" && h.dir != b.BackupDirPath {
+		return nil
 	}
+	kept := h.backups[:0]
+	for _, x := range h.backups {
+		if x.ID == b.ID || (b.FullPath != "" && x.FullPath == b.FullPath) {
+			if x.ID == b.ID && x.FullPath != "" && x.FullPath != b.FullPath {
+				expired = append(expired, x)
+			}
+			continue
+		}
+		kept = append(kept, x)
+	}
+	h.backups = append(kept, b)
 	h.sortLocked()
 	if excess := len(h.backups) - keep; keep > 0 && excess > 0 {
-		expired = slices.Clone(h.backups[:excess])
+		expired = append(expired, h.backups[:excess]...)
 		h.backups = h.backups[excess:]
 	}
 	return expired
@@ -222,6 +237,12 @@ func (h *Handler) put(b Backup, keep int) (expired []Backup) {
 func (h *Handler) Create(ctx context.Context) (Backup, error) {
 	h.createMu.Lock()
 	defer h.createMu.Unlock()
+	h.mu.Lock()
+	closed := h.closed
+	h.mu.Unlock()
+	if closed {
+		return Backup{}, errors.New("backup manager is closed")
+	}
 	slog.Info("[BackupManager] Running Backup") // BackupManager.js:335
 	b, removed, err := h.create(ctx)
 	if err != nil {
@@ -268,7 +289,6 @@ func (h *Handler) create(ctx context.Context) (Backup, bool, error) {
 		}
 	}
 	if err := writeArchive(b, snapshot, dirs.Items, dirs.Authors, maxBytes); err != nil {
-		_ = os.Remove(b.FullPath)
 		return Backup{}, false, err
 	}
 	info, err := os.Stat(b.FullPath)

@@ -56,9 +56,13 @@ func (l *limitWriter) Write(p []byte) (int, error) {
 // positive, writing stops mid-stream with errBackupTooLarge as soon as the
 // output would exceed maxBytes, and any partial archive file is removed.
 func writeArchive(b Backup, snapshot, itemsDir, authorsDir string, maxBytes int64) error {
-	out, err := os.Create(b.FullPath)
+	out, err := os.CreateTemp(filepath.Dir(b.FullPath), ".backup-*.tmp")
 	if err != nil {
 		return err
+	}
+	tmpPath := out.Name()
+	cleanup := func() {
+		_ = os.Remove(tmpPath)
 	}
 	var dst io.Writer = out
 	if maxBytes > 0 {
@@ -112,11 +116,15 @@ func writeArchive(b Backup, snapshot, itemsDir, authorsDir string, maxBytes int6
 	}
 	if err != nil {
 		_ = out.Close()
-		_ = os.Remove(b.FullPath)
+		cleanup()
 		return err
 	}
-	if err = errors.Join(zw.Close(), out.Close()); err != nil {
-		_ = os.Remove(b.FullPath)
+	if err = errors.Join(zw.Close(), out.Sync(), out.Close()); err != nil {
+		cleanup()
+		return err
+	}
+	if err = os.Rename(tmpPath, b.FullPath); err != nil {
+		cleanup()
 		return err
 	}
 	return nil

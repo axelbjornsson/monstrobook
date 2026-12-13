@@ -42,6 +42,7 @@ type Store struct {
 	backupsDir string
 
 	mu       sync.Mutex // serialises UpdateServer and Reload with their cache swap
+	notifyMu sync.Mutex // serialises OnChange dispatch so subscribers observe monotonic snapshots
 	server   atomic.Pointer[Server]
 	onChange []func(Server) // guarded by mu
 }
@@ -79,11 +80,19 @@ func (s *Store) Reload(ctx context.Context) error {
 // UpdateServer applies fn to the stored server settings in one transaction and
 // saves the result. When fn returns an error nothing is written and the cache
 // is unchanged. It returns the new snapshot (with the environment overrides)
-// and then calls the OnChange functions. Inside an outer db.Tx the cache is
-// swapped before that transaction commits.
+// and then calls the OnChange functions serially with the latest snapshot.
 func (s *Store) UpdateServer(ctx context.Context, fn func(*Server) error) (Server, error) {
+	return s.UpdateServerTx(ctx, func(_ context.Context, srv *Server) error {
+		return fn(srv)
+	})
+}
+
+// UpdateServerTx is like UpdateServer, but passes the transaction context into
+// fn so callers can atomically update dependent rows in the same SQLite
+// transaction before the cache and OnChange subscribers observe the new state.
+func (s *Store) UpdateServerTx(ctx context.Context, fn func(context.Context, *Server) error) (Server, error) {
 	s.mu.Lock()
-	server, err := update(ctx, s.db, ServerKey, s.defaultServer, (*Server).normalize, fn)
+	server, err := updateTx(ctx, s.db, ServerKey, s.defaultServer, (*Server).normalize, fn)
 	if err != nil {
 		s.mu.Unlock()
 		return Server{}, err
@@ -92,8 +101,13 @@ func (s *Store) UpdateServer(ctx context.Context, fn func(*Server) error) (Serve
 	s.server.Store(snapshot)
 	callbacks := slices.Clone(s.onChange)
 	s.mu.Unlock()
-	for _, callback := range callbacks {
-		callback(snapshot.clone())
+	if len(callbacks) > 0 {
+		s.notifyMu.Lock()
+		latest := s.Server()
+		for _, callback := range callbacks {
+			callback(latest.clone())
+		}
+		s.notifyMu.Unlock()
 	}
 	return snapshot.clone(), nil
 }
@@ -164,13 +178,19 @@ func read[T any](ctx context.Context, d *db.DB, key string, defaults func() T, n
 // update is the atomic read-modify-write of one document: read, fn, upsert, in
 // one transaction. An error from fn rolls back.
 func update[T any](ctx context.Context, d *db.DB, key string, defaults func() T, normalize func(*T), fn func(*T) error) (T, error) {
+	return updateTx(ctx, d, key, defaults, normalize, func(_ context.Context, doc *T) error {
+		return fn(doc)
+	})
+}
+
+func updateTx[T any](ctx context.Context, d *db.DB, key string, defaults func() T, normalize func(*T), fn func(context.Context, *T) error) (T, error) {
 	var doc T
 	err := d.Tx(ctx, func(ctx context.Context) error {
 		var err error
 		if doc, _, err = read(ctx, d, key, defaults, normalize); err != nil {
 			return err
 		}
-		if err := fn(&doc); err != nil {
+		if err := fn(ctx, &doc); err != nil {
 			return err
 		}
 		normalize(&doc)

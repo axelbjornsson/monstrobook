@@ -42,18 +42,28 @@ func main() {
 			version.Monstrobook, buildCommit, version.Server, webui.FS != nil)
 		return
 	}
+	if err := run(); err != nil {
+		fatal("%s", err.Error())
+	}
+}
 
+func run() error {
 	// The stdlib log package (INFO) and new code log through the handler.
 	slog.SetDefault(slog.New(logging.Default()))
+	defer logging.Default().Close()
+
 	diagnostics, err := startMemoryDiagnostics()
 	if err != nil {
 		slog.Error("memory diagnostics unavailable", "error", err)
 	}
 	diagnostics.Start()
+	if diagnostics != nil {
+		defer diagnostics.Close()
+	}
 
 	cfg, err := config.LoadArgs(os.Args[1:])
 	if err != nil {
-		fatal("[Server] configuration error: %v", err)
+		return fmt.Errorf("[Server] configuration error: %w", err)
 	}
 	slog.Info("=== Starting Server ===")
 	slog.Info("          ⢀⣀⣤⠤⠤⠤⠤⣤⣀⡀")
@@ -74,8 +84,16 @@ func main() {
 	dbPath := data.FilePath(cfg.ConfigPath)
 	db, err := server.OpenDatabase(cfg)
 	if err != nil {
-		fatal("[Database] Failed to connect to db %q: %v", dbPath, err)
+		return fmt.Errorf("[Database] Failed to connect to db %q: %w", dbPath, err)
 	}
+	dbOwnedByManager := false
+	defer func() {
+		if !dbOwnedByManager {
+			if closeErr := db.Close(); closeErr != nil {
+				slog.Error("close database", "error", closeErr)
+			}
+		}
+	}()
 	slog.Info(fmt.Sprintf("[Database] Db connection was successful (%s)", dbPath))
 	diagnostics.Snapshot("database-open")
 	// Upstream applies logLevel when ServerSettings loads, then initializes
@@ -91,8 +109,10 @@ func main() {
 	}
 	manager, err := server.NewManager(db, cfg)
 	if err != nil {
-		fatal("[Server] cannot start: %v", err)
+		return fmt.Errorf("[Server] cannot start: %w", err)
 	}
+	dbOwnedByManager = true
+	defer manager.Close()
 	if diagnostics != nil {
 		diagnostics.Snapshot("ready")
 		if err := diagnostics.writeProfiles("ready"); err != nil {
@@ -138,7 +158,9 @@ func main() {
 		slog.Info(fmt.Sprintf("Listening on port :%d", cfg.Port))
 	}
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fatal("[Server] HTTP server: %v", err)
+		stop()
+		<-shutdownDone
+		return fmt.Errorf("[Server] HTTP server: %w", err)
 	}
 	<-shutdownDone // ListenAndServe returns as soon as Shutdown starts
 	slog.Info("[Server] HTTP Server Closed")
@@ -148,10 +170,6 @@ func main() {
 			slog.Error("memory diagnostics profile failed", "error", err)
 		}
 	}
-	manager.Close() // runtime domains, then the realtime hub, then the database
-	if diagnostics != nil {
-		diagnostics.Close()
-	}
 	slog.Info("Server stopped. Exiting.")
-	logging.Default().Close()
+	return nil
 }

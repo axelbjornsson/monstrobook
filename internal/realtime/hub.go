@@ -309,8 +309,27 @@ func (h *Hub) Refresh(ctx context.Context, userID string) error {
 	return nil
 }
 
-// ResetAuth revokes and disconnects all authenticated sockets (e.g. after a
-// backup restore replaces the database and user table).
+// RefreshAll re-validates every currently authenticated client against the
+// active database (e.g. after a backup restore). Users that still exist and
+// are active take their restored permissions; users that are missing or
+// inactive are revoked and disconnected.
+func (h *Hub) RefreshAll(ctx context.Context) {
+	h.mu.RLock()
+	seen := make(map[string]struct{})
+	for _, c := range h.clients {
+		if user, ok := c.activeUser(); ok {
+			seen[user.ID] = struct{}{}
+		}
+	}
+	h.mu.RUnlock()
+	for id := range seen {
+		if err := h.Refresh(ctx, id); err != nil {
+			slog.Warn("[SocketAuthority] refresh after restore failed", "userId", id, "error", err)
+		}
+	}
+}
+
+// ResetAuth revokes and disconnects all authenticated sockets.
 func (h *Hub) ResetAuth() {
 	var drop []*Socket
 	h.mu.Lock()
