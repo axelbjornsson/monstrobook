@@ -52,6 +52,11 @@ type Handler struct {
 	stop              context.CancelFunc
 	wg                sync.WaitGroup
 
+	// schedMu serializes Reschedule and RemoveSchedule/RemoveLibrarySchedules so
+	// concurrent DB reads + cron updates cannot apply out of order. Always
+	// acquire schedMu before mu.
+	schedMu sync.Mutex
+
 	// mu guards the fields below. Emitters are called with mu held and must
 	// not call back into the Handler (the realtime hub does not).
 	mu          sync.Mutex
@@ -127,17 +132,25 @@ func (h *Handler) Close() {
 }
 
 // spawn runs fn in a goroutine that Close waits for; after Close it does nothing.
-func (h *Handler) spawn(fn func()) {
+func (h *Handler) spawn(fn func()) bool {
+	return h.spawnAfter(nil, fn)
+}
+
+func (h *Handler) spawnAfter(before func(), fn func()) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
-		return
+		return false
+	}
+	if before != nil {
+		before()
 	}
 	h.wg.Add(1)
 	go func() {
 		defer h.wg.Done()
 		fn()
 	}()
+	return true
 }
 
 // Routes registers the podcast routes. The create, feed and OPML routes are

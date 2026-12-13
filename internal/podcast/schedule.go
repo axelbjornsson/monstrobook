@@ -14,6 +14,8 @@ import (
 // entry while auto-download is on with a valid schedule, none otherwise
 // (CronManager.checkUpdatePodcastCron, CronManager.js:231).
 func (h *Handler) Reschedule(ctx context.Context, itemID string) {
+	h.schedMu.Lock()
+	defer h.schedMu.Unlock()
 	schedule := ""
 	it, err := item.Get(ctx, h.db, itemID, item.Options{})
 	if err == nil && it.Podcast != nil && bool(it.Podcast.AutoDownloadEpisodes) && cronspec.Valid(db.Val(it.Podcast.AutoDownloadSchedule)) {
@@ -29,6 +31,7 @@ func (h *Handler) Reschedule(ctx context.Context, itemID string) {
 		delete(h.entries, itemID)
 	}
 	if schedule == "" {
+		delete(h.failed, itemID)
 		return
 	}
 	entry, err := h.cron.AddFunc(schedule, func() { h.runScheduled(itemID) })
@@ -38,6 +41,37 @@ func (h *Handler) Reschedule(ctx context.Context, itemID string) {
 	}
 	h.entries[itemID] = entry
 	slog.Info("podcast: added to auto download cron", "podcast", db.Val(it.Podcast.Title), "schedule", schedule) // CronManager.js:249
+}
+
+// RemoveSchedule removes the auto-download cron entry and failure count for
+// itemID (for instance when a podcast item is deleted).
+func (h *Handler) RemoveSchedule(itemID string) {
+	if itemID == "" {
+		return
+	}
+	h.RemoveLibrarySchedules([]string{itemID})
+}
+
+// RemoveLibrarySchedules removes auto-download cron entries and failure counts
+// for all listed itemIDs.
+func (h *Handler) RemoveLibrarySchedules(itemIDs []string) {
+	if len(itemIDs) == 0 {
+		return
+	}
+	h.schedMu.Lock()
+	defer h.schedMu.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	for _, itemID := range itemIDs {
+		if entry, ok := h.entries[itemID]; ok {
+			h.cron.Remove(entry)
+			delete(h.entries, itemID)
+		}
+		delete(h.failed, itemID)
+	}
 }
 
 // runScheduled checks the feed of an auto-download podcast and queues the

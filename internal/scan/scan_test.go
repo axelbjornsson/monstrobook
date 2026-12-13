@@ -1285,3 +1285,222 @@ func TestRefreshKeepsPendingWatcherWorkOnUnrelatedChanges(t *testing.T) {
 		t.Fatalf("expected lib-1 watcher restored and lib-2 still disabled: lib1=%v lib2=%v", w1Reenabled, w2Reenabled)
 	}
 }
+
+func TestRefreshWatcherSurvivesCallerContextCancel(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := r.s.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	cancel() // caller request ends immediately
+
+	r.write("Author/Book/01.mp3", "aaaa")
+	r.s.UpdateWatchedPath("lib-1", filepath.Join(r.root, "Author/Book/01.mp3"), "add")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for r.count(`SELECT COUNT(*) FROM libraryItems`) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("watcher stopped after caller context was canceled")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestWatcherPartitionsTasksPerLibrary(t *testing.T) {
+	r := newRig(t)
+	root2 := t.TempDir()
+	for _, q := range []string{
+		`INSERT INTO libraries(id,name,mediaType,settings,createdAt,updatedAt) VALUES('lib-2','More Books','book','{}','2020-01-01 00:00:00.000 +00:00','2020-01-01 00:00:00.000 +00:00')`,
+		`INSERT INTO libraryFolders(id,path,libraryId,createdAt,updatedAt) VALUES('folder-2','` + root2 + `','lib-2','2020-01-01 00:00:00.000 +00:00','2020-01-01 00:00:00.000 +00:00')`,
+	} {
+		if _, err := r.d.Exec(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.write("Auth1/Book1/01.mp3", "aaaa")
+	p2 := filepath.Join(root2, "Auth2", "Book2", "01.mp3")
+	if err := os.MkdirAll(filepath.Dir(p2), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, []byte("bbbb"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r.s.UpdateWatchedPath("lib-1", filepath.Join(r.root, "Auth1/Book1/01.mp3"), "add")
+	r.s.UpdateWatchedPath("lib-2", p2, "add")
+
+	var startedLibs, finishedLibs []string
+	deadline := time.Now().Add(5 * time.Second)
+	for len(finishedLibs) < 2 {
+		for _, ev := range r.take() {
+			if ev.Name != "task_started" && ev.Name != "task_finished" {
+				continue
+			}
+			var task struct {
+				Action string `json:"action"`
+				Data   struct {
+					LibraryID   string `json:"libraryId"`
+					ScanResults *struct {
+						Added int `json:"added"`
+					} `json:"scanResults"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(ev.Payload, &task); err != nil {
+				t.Fatal(err)
+			}
+			if task.Action != "watcher-scan" {
+				continue
+			}
+			if ev.Name == "task_started" {
+				startedLibs = append(startedLibs, task.Data.LibraryID)
+			} else {
+				if task.Data.ScanResults == nil || task.Data.ScanResults.Added != 1 {
+					t.Fatalf("watcher task_finished for %s had unexpected results: %s", task.Data.LibraryID, ev.Payload)
+				}
+				finishedLibs = append(finishedLibs, task.Data.LibraryID)
+			}
+		}
+		if len(finishedLibs) < 2 {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for 2 watcher task_finished events; started=%v finished=%v", startedLibs, finishedLibs)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if len(startedLibs) != 2 || len(finishedLibs) != 2 {
+		t.Fatalf("started=%v finished=%v, want 2 per-library tasks", startedLibs, finishedLibs)
+	}
+}
+
+func TestRefreshRetriesIncompleteWatcherAndTracksTimersOnClose(t *testing.T) {
+	r := newRig(t)
+	missingRoot := filepath.Join(t.TempDir(), "future-library")
+	if _, err := r.d.Exec(context.Background(), `UPDATE libraryFolders SET path = ? WHERE id = 'folder-1'`, missingRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	r.s.opMu.Lock()
+	lw := r.s.libWatchers["lib-1"]
+	incomplete := lw != nil && lw.incomplete
+	r.s.opMu.Unlock()
+	if !incomplete {
+		t.Fatalf("expected lib-1 watcher to be marked incomplete when root does not exist")
+	}
+
+	if err := os.MkdirAll(missingRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	r.s.opMu.Lock()
+	lwAfter := r.s.libWatchers["lib-1"]
+	stillIncomplete := lwAfter == nil || lwAfter.incomplete
+	r.s.opMu.Unlock()
+	if stillIncomplete {
+		t.Fatalf("expected lib-1 watcher to recover on Refresh after root appeared")
+	}
+
+	// Schedule pending timers and close immediately; Close must drain cleanly without lingering callbacks.
+	r.s.mu.Lock()
+	w := r.s.watch
+	r.s.mu.Unlock()
+	w.scheduleFS("lib-1", filepath.ToSlash(filepath.Join(missingRoot, "A/Book/01.mp3")), "added")
+	r.s.UpdateWatchedPath("lib-1", filepath.Join(missingRoot, "A/Book/02.mp3"), "add")
+	r.s.Close()
+}
+
+func TestCanceledScanFinalizesCommittedOrphans(t *testing.T) {
+	r := newRig(t)
+	r.write("AuthorOne/Book1/01.mp3", "aaaa")
+	if res := r.scan(false); res.Added != 1 {
+		t.Fatalf("initial scan = %+v", res)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM authors WHERE name = 'AuthorOne'`); n != 1 {
+		t.Fatalf("AuthorOne count = %d, want 1", n)
+	}
+
+	// Change Book1's author via metadata.json + modified audio, and add Book2 whose ffprobe blocks so we can cancel mid-scan.
+	r.write("AuthorOne/Book1/metadata.json", `{"authors":["AuthorTwo"]}`)
+	r.write("AuthorOne/Book1/01.mp3", "aaaaaaaa")
+	r.write("AuthorTwo/Book2/02.mp3", "bbbb")
+
+	gateDir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nfor a; do f=\"$a\"; done\ncase \"$f\" in\n*02.mp3)\n  touch '%s/started'\n  while [ ! -f '%s/go' ]; do sleep 0.02; done\n  ;;\nesac\n"+
+		"n=$(wc -c < \"$f\" | tr -d '[:space:]')\nprintf '{\"format\":{\"format_name\":\"mp3\",\"duration\":\"%%s\",\"bit_rate\":\"64000\",\"tags\":{\"title\":\"T-%%s\"}},\"streams\":[{\"codec_type\":\"audio\",\"codec_name\":\"mp3\",\"channels\":2}]}' \"$n\" \"$n\"\n",
+		gateDir, gateDir)
+	fakeFFprobe(t, script)
+
+	type out struct {
+		res Result
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		res, err := r.s.Scan(context.Background(), "lib-1", false)
+		done <- out{res, err}
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(gateDir, "started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ffprobe never reached Book2")
+		}
+	}
+	r.s.Cancel("lib-1")
+	_ = os.WriteFile(filepath.Join(gateDir, "go"), nil, 0o644)
+	res := <-done
+	if !res.res.Canceled || res.err != nil {
+		t.Fatalf("scan = %+v, err=%v; want Canceled=true, err=nil", res.res, res.err)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM authors WHERE name = 'AuthorOne'`); n != 0 {
+		t.Fatalf("orphaned AuthorOne still exists after canceled scan: %d", n)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM authors WHERE name = 'AuthorTwo'`); n != 1 {
+		t.Fatalf("AuthorTwo count = %d, want 1", n)
+	}
+}
+
+func TestWriteMetadataAtomicAndTransactedSidecar(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.s.settings.UpdateServer(context.Background(), func(s *settings.Server) error {
+		s.StoreMetadataWithItem = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.write("Author/Book/01.mp3", "aaaa")
+	if res := r.scan(false); res.Added != 1 {
+		t.Fatalf("scan = %+v", res)
+	}
+	it := r.item("Author/Book")
+	if err := r.s.WriteMetadata(context.Background(), it.ID); err != nil {
+		t.Fatalf("WriteMetadata: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(r.root, "Author/Book"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp file in book dir: %s", e.Name())
+		}
+	}
+	updated := r.item("Author/Book")
+	var hasMeta bool
+	for _, lf := range updated.LibraryFiles.V {
+		if lf.Metadata.Filename == "metadata.json" {
+			hasMeta = true
+		}
+	}
+	if !hasMeta {
+		t.Fatalf("metadata.json not recorded in libraryFiles: %+v", updated.LibraryFiles.V)
+	}
+}

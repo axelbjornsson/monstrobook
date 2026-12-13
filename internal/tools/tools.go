@@ -28,11 +28,12 @@ type Handler struct {
 	cfg  config.Config
 	emit events.Emitter
 
-	mu      sync.Mutex // guards the fields below
-	running []*job     // started order
-	queued  []*job     // embed-metadata jobs waiting for their turn
-	closed  bool
-	wg      sync.WaitGroup
+	mu          sync.Mutex // guards the fields below
+	running     []*job     // started order
+	queued      []*job     // embed-metadata jobs waiting for their turn
+	closed      bool
+	wg          sync.WaitGroup
+	watchIgnore func(string) func()
 }
 
 // New returns a Handler. A nil emit discards events.
@@ -51,7 +52,32 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	admin("POST /api/tools/item/{id}/embed-metadata", h.onItem(func(w http.ResponseWriter, r *http.Request, b book) error { return h.queue(w, r, b) }))
 }
 
-// Close cancels the running tasks, starts no queued one, and waits for all
+// SetWatchIgnore installs a hook called around file rewrites or renames in a
+// library directory; the returned func re-enables watching. Passing nil clears
+// the hook.
+func (h *Handler) SetWatchIgnore(fn func(string) func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.watchIgnore = fn
+}
+
+func (h *Handler) ignoreWatch(dir string) func() {
+	if dir == "" {
+		return func() {}
+	}
+	h.mu.Lock()
+	fn := h.watchIgnore
+	h.mu.Unlock()
+	if fn == nil {
+		return func() {}
+	}
+	if unignore := fn(dir); unignore != nil {
+		return unignore
+	}
+	return func() {}
+}
+
+// Close cancels the running tasks, drops queued ones, and waits for all
 // running job goroutines (and their ffmpeg processes) to exit.
 func (h *Handler) Close() {
 	h.mu.Lock()
@@ -59,6 +85,11 @@ func (h *Handler) Close() {
 	for _, j := range h.running {
 		j.cancel()
 	}
+	for _, j := range h.queued {
+		j.cancel()
+		close(j.done)
+	}
+	h.queued = nil
 	h.mu.Unlock()
 	h.wg.Wait()
 }
@@ -123,11 +154,11 @@ func (h *Handler) loadBook(ctx context.Context, id string) (book, error) {
 	return b, nil
 }
 
-// has reports a running or queued job of the action for the item.
-func (h *Handler) has(itemID, action string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.ContainsFunc(slices.Concat(h.running, h.queued), func(j *job) bool { return j.itemID == itemID && j.Action == action })
+// hasItemLocked reports a running or queued job (of any action) for the item.
+// Caller must hold h.mu.
+func (h *Handler) hasItemLocked(itemID string) bool {
+	match := func(j *job) bool { return j.itemID == itemID }
+	return slices.ContainsFunc(h.running, match) || slices.ContainsFunc(h.queued, match)
 }
 
 func (h *Handler) listTasks(w http.ResponseWriter, r *http.Request) error {

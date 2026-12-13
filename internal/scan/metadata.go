@@ -70,6 +70,10 @@ func (s *Scanner) WriteMetadata(ctx context.Context, itemID string) error {
 	} else if s.cfg.MetadataPath == "" {
 		return errors.New("metadata path is empty")
 	}
+	if withItem {
+		unignore := s.IgnoreDir(dir)
+		defer unignore()
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create metadata directory: %w", err)
 	}
@@ -92,30 +96,32 @@ func (s *Scanner) WriteMetadata(ctx context.Context, itemID string) error {
 // recordSidecar lists the metadata.json written into the item folder among the
 // item's library files.
 func (s *Scanner) recordSidecar(ctx context.Context, itemID, path string) error {
-	var row db.LibraryItem
-	if err := s.db.Get(ctx, &row, `SELECT * FROM libraryItems WHERE id = ?`, itemID); err != nil {
-		return err
-	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	dir, err := os.Stat(db.Val(row.Path))
-	if err != nil {
-		return err
-	}
-	entry := newLibraryFile(fileEntry{path: path, rel: "metadata.json", info: info})
-	entry.FileType = media.KindMetadata
-	if i := slices.IndexFunc(row.LibraryFiles.V, func(f db.LibraryFile) bool { return f.Metadata.Path == path }); i >= 0 {
-		row.LibraryFiles.V[i] = entry
-	} else {
-		row.LibraryFiles.V = append(row.LibraryFiles.V, entry)
-	}
-	var size int64
-	for _, f := range row.LibraryFiles.V {
-		size += f.Metadata.Size
-	}
-	mtime, ctime, birthtime := statDBTimes(db.Val(row.Path), dir)
-	row.Size, row.Mtime, row.Ctime, row.Birthtime, row.UpdatedAt = &size, mtime, ctime, birthtime, db.Now()
-	return s.db.Update(ctx, "libraryItems", &row, "libraryFiles", "size", "mtime", "ctime", "birthtime", "updatedAt")
+	return s.db.Tx(ctx, func(ctx context.Context) error {
+		var row db.LibraryItem
+		if err := s.db.Get(ctx, &row, `SELECT * FROM libraryItems WHERE id = ?`, itemID); err != nil {
+			return err
+		}
+		dir, err := os.Stat(db.Val(row.Path))
+		if err != nil {
+			return err
+		}
+		entry := newLibraryFile(fileEntry{path: path, rel: "metadata.json", info: info})
+		entry.FileType = media.KindMetadata
+		if i := slices.IndexFunc(row.LibraryFiles.V, func(f db.LibraryFile) bool { return f.Metadata.Path == path }); i >= 0 {
+			row.LibraryFiles.V[i] = entry
+		} else {
+			row.LibraryFiles.V = append(row.LibraryFiles.V, entry)
+		}
+		var size int64
+		for _, f := range row.LibraryFiles.V {
+			size += f.Metadata.Size
+		}
+		mtime, ctime, birthtime := statDBTimes(db.Val(row.Path), dir)
+		row.Size, row.Mtime, row.Ctime, row.Birthtime, row.UpdatedAt = &size, mtime, ctime, birthtime, db.Now()
+		return s.db.Update(ctx, "libraryItems", &row, "libraryFiles", "size", "mtime", "ctime", "birthtime", "updatedAt")
+	})
 }

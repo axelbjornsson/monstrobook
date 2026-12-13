@@ -58,4 +58,12 @@ func TestTaskLifecycleJSON(t *testing.T) {
 	if subs, _ := doc["descriptionSubs"].([]any); len(subs) != 1 || subs[0] != float64(3) {
 		t.Errorf("descriptionSubs = %v", doc["descriptionSubs"])
 	}
+
+	directFailed := NewTask("id2", "podcast", nil).Failed("direct boom", "MessageDirectErr")
+	if !directFailed.IsFailed || !directFailed.IsFinished || directFailed.FinishedAt == nil {
+		t.Fatalf("Failed() without Finished() left illegal state: %+v", directFailed)
+	}
+	if directFailed.Error == nil || *directFailed.Error != "direct boom" || directFailed.ErrorKey == nil || *directFailed.ErrorKey != "MessageDirectErr" {
+		t.Fatalf("Failed() error fields = %+v", directFailed)
+	}
 }

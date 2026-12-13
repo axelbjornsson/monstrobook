@@ -406,6 +406,11 @@ func (s *Scanner) scanLibrary(ctx context.Context, libraryID string, force bool)
 		s.emit.ToAll("items_added", added)
 	}
 	if ctx.Err() != nil {
+		if len(tally.authorsChanged) > 0 || len(tally.authorsRemoved) > 0 || len(tally.seriesRemoved) > 0 {
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			s.finalize(cleanCtx, libraryID, tally)
+		}
 		return res, nil
 	}
 	if err := s.recordScan(ctx, lib); err != nil {

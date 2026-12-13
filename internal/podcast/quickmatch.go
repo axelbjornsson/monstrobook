@@ -31,50 +31,57 @@ func (h *Handler) QuickMatchEpisodes(ctx context.Context, itemID string, overrid
 	if err != nil {
 		return 0, err
 	}
-	updated := 0
-	for _, local := range it.Podcast.Episodes {
-		if db.Val(local.EnclosureURL) != "" {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return updated, err
-		}
-		match := bestMatch(db.Val(local.Title), parsed.Episodes)
-		if match == nil {
-			continue
-		}
-		row, columns := local.PodcastEpisode, []string{}
-		text := func(column string, dst **string, value string) {
-			if value != "" && (*dst == nil || overrideDetails) {
-				*dst = &value
-				columns = append(columns, column)
+	var updated int
+	err = h.db.Tx(ctx, func(ctx context.Context) error {
+		updated = 0
+		for _, local := range it.Podcast.Episodes {
+			if db.Val(local.EnclosureURL) != "" {
+				continue
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			match := bestMatch(db.Val(local.Title), parsed.Episodes)
+			if match == nil {
+				continue
+			}
+			row, columns := local.PodcastEpisode, []string{}
+			text := func(column string, dst **string, value string) {
+				if value != "" && (*dst == nil || overrideDetails) {
+					*dst = &value
+					columns = append(columns, column)
+				}
+			}
+			text("title", &row.Title, match.Title)
+			text("subtitle", &row.Subtitle, match.Subtitle)
+			text("description", &row.Description, match.Description)
+			text("enclosureURL", &row.EnclosureURL, match.Enclosure.URL)
+			text("enclosureType", &row.EnclosureType, match.Enclosure.Type)
+			text("episode", &row.Episode, match.Episode)
+			text("episodeType", &row.EpisodeType, cmp.Or(match.EpisodeType, "full"))
+			text("season", &row.Season, match.Season)
+			text("pubDate", &row.PubDate, match.PubDate)
+			if size, err := strconv.ParseInt(match.Enclosure.Length, 10, 64); err == nil && (row.EnclosureSize == nil || overrideDetails) {
+				row.EnclosureSize = &size
+				columns = append(columns, "enclosureSize")
+			}
+			if ms := match.PublishedAt; ms != nil && *ms != 0 && (row.PublishedAt.IsZero() || overrideDetails) {
+				row.PublishedAt = db.FromMillis(*ms)
+				columns = append(columns, "publishedAt")
+			}
+			if len(columns) == 0 {
+				continue
+			}
+			row.UpdatedAt = db.Now()
+			if err := h.db.Update(ctx, "podcastEpisodes", &row, append(columns, "updatedAt")...); err != nil {
+				return fmt.Errorf("update podcast episode %q: %w", row.ID, err)
+			}
+			updated++
 		}
-		text("title", &row.Title, match.Title)
-		text("subtitle", &row.Subtitle, match.Subtitle)
-		text("description", &row.Description, match.Description)
-		text("enclosureURL", &row.EnclosureURL, match.Enclosure.URL)
-		text("enclosureType", &row.EnclosureType, match.Enclosure.Type)
-		text("episode", &row.Episode, match.Episode)
-		text("episodeType", &row.EpisodeType, cmp.Or(match.EpisodeType, "full"))
-		text("season", &row.Season, match.Season)
-		text("pubDate", &row.PubDate, match.PubDate)
-		if size, err := strconv.ParseInt(match.Enclosure.Length, 10, 64); err == nil && (row.EnclosureSize == nil || overrideDetails) {
-			row.EnclosureSize = &size
-			columns = append(columns, "enclosureSize")
-		}
-		if ms := match.PublishedAt; ms != nil && *ms != 0 && (row.PublishedAt.IsZero() || overrideDetails) {
-			row.PublishedAt = db.FromMillis(*ms)
-			columns = append(columns, "publishedAt")
-		}
-		if len(columns) == 0 {
-			continue
-		}
-		row.UpdatedAt = db.Now()
-		if err := h.db.Update(ctx, "podcastEpisodes", &row, append(columns, "updatedAt")...); err != nil {
-			return updated, fmt.Errorf("update podcast episode %q: %w", row.ID, err)
-		}
-		updated++
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return updated, nil
 }

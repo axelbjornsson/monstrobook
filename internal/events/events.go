@@ -79,8 +79,12 @@ func (t Task) Finished() Task {
 	return t
 }
 
-// Failed marks the task failed with an error message and its key.
+// Failed marks the task failed with an error message and its key, and marks it finished.
 func (t Task) Failed(text, key string) Task {
-	t.IsFailed, t.Error, t.ErrorKey = true, &text, &key
+	now := time.Now().UnixMilli()
+	t.IsFailed, t.IsFinished, t.Error, t.ErrorKey = true, true, &text, &key
+	if t.FinishedAt == nil {
+		t.FinishedAt = &now
+	}
 	return t
 }

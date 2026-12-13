@@ -48,6 +48,24 @@ type batch struct {
 	task    events.Task
 }
 
+// libPending holds the debounced updates and task for a single library.
+type libPending struct {
+	pending []fileUpdate
+	being   map[string]bool // files still being written
+	timer   *time.Timer
+	seq     uint64
+	task    *events.Task
+}
+
+type fsTimerKey struct {
+	libraryID, path string
+}
+
+type fsTimerEntry struct {
+	timer *time.Timer
+	seq   uint64
+}
+
 // watcher debounces file events into batches and scans them one at a time.
 type watcher struct {
 	s   *Scanner
@@ -55,18 +73,44 @@ type watcher struct {
 
 	mu       sync.Mutex // guards the fields below
 	libs     map[string]watchedLibrary
-	pending  []fileUpdate
-	being    map[string]bool // files still being written
-	timer    *time.Timer
-	fsTimers map[string]*time.Timer // fsnotify events waiting out watcherRenameTimeout
-	task     *events.Task
+	byLib    map[string]*libPending
+	fsTimers map[fsTimerKey]fsTimerEntry // fsnotify events waiting out watcherRenameTimeout
+	fsSeq    uint64
 
 	queue   chan struct{} // wakes the worker; the batches wait in waiting
 	waiting []batch
 }
 
 func (s *Scanner) newWatcher(ctx context.Context) *watcher {
-	return &watcher{s: s, ctx: ctx, libs: map[string]watchedLibrary{}, being: map[string]bool{}, fsTimers: map[string]*time.Timer{}, queue: make(chan struct{}, 1)}
+	return &watcher{
+		s:        s,
+		ctx:      ctx,
+		libs:     map[string]watchedLibrary{},
+		byLib:    map[string]*libPending{},
+		fsTimers: map[fsTimerKey]fsTimerEntry{},
+		queue:    make(chan struct{}, 1),
+	}
+}
+
+// afterFunc schedules fn after d, tracked in s.wg so Scanner.Close waits for
+// any in-flight callback. Returns nil when the scanner is closed.
+func (w *watcher) afterFunc(d time.Duration, fn func()) *time.Timer {
+	if !w.s.addTask() {
+		return nil
+	}
+	return time.AfterFunc(d, func() {
+		defer w.s.wg.Done()
+		if w.ctx.Err() != nil {
+			return
+		}
+		fn()
+	})
+}
+
+func (w *watcher) stopTimer(t *time.Timer) {
+	if t != nil && t.Stop() {
+		w.s.wg.Done()
+	}
 }
 
 // scheduleFS holds a filesystem event for watcherRenameTimeout before queuing
@@ -83,22 +127,28 @@ func (w *watcher) scheduleFS(libraryID, path, kind string) {
 	if w.ctx.Err() != nil {
 		return
 	}
-	if prev := w.fsTimers[path]; prev != nil {
-		prev.Stop()
+	key := fsTimerKey{libraryID: libraryID, path: path}
+	if prev, ok := w.fsTimers[key]; ok {
+		w.stopTimer(prev.timer)
+		delete(w.fsTimers, key)
 	}
-	var timer *time.Timer
-	timer = time.AfterFunc(watcherRenameTimeout, func() {
+	w.fsSeq++
+	seq := w.fsSeq
+	timer := w.afterFunc(watcherRenameTimeout, func() {
 		w.mu.Lock()
-		stale := w.fsTimers[path] != timer || w.ctx.Err() != nil
+		entry, ok := w.fsTimers[key]
+		stale := !ok || entry.seq != seq || w.ctx.Err() != nil
 		if !stale {
-			delete(w.fsTimers, path)
+			delete(w.fsTimers, key)
 		}
 		w.mu.Unlock()
 		if !stale {
 			w.onFile(libraryID, path, kind)
 		}
 	})
-	w.fsTimers[path] = timer
+	if timer != nil {
+		w.fsTimers[key] = fsTimerEntry{timer: timer, seq: seq}
+	}
 }
 
 // onFile queues a changed path of the library; kind is "added", "deleted" or
@@ -113,23 +163,26 @@ func (w *watcher) onFile(libraryID, path, kind string) {
 	if !w.addUpdate(libraryID, path) {
 		return
 	}
-	if kind == "added" && !w.being[path] && w.s.addTask() {
-		w.being[path] = true
+	lp := w.byLib[libraryID]
+	if kind == "added" && lp != nil && !lp.being[path] && w.s.addTask() {
+		lp.being[path] = true
 		go func() {
 			defer w.s.wg.Done()
-			w.waitForFile(path)
+			w.waitForFile(libraryID, path)
 		}()
 	}
 }
 
 // waitForFile polls the mtime until it stops changing.
-func (w *watcher) waitForFile(path string) {
+func (w *watcher) waitForFile(libraryID, path string) {
 	var last int64
 	for loop := 0; ; loop++ {
 		if loop >= watcherMaxPolls {
 			w.mu.Lock()
-			w.pending = slices.DeleteFunc(w.pending, func(u fileUpdate) bool { return u.path == path })
-			delete(w.being, path)
+			if lp := w.byLib[libraryID]; lp != nil {
+				lp.pending = slices.DeleteFunc(lp.pending, func(u fileUpdate) bool { return u.path == path })
+				delete(lp.being, path)
+			}
 			w.mu.Unlock()
 			slog.Warn("watcher: waiting for file timed out", "path", path)
 			return
@@ -140,14 +193,18 @@ func (w *watcher) waitForFile(path string) {
 		}
 		if mtime == last {
 			w.mu.Lock()
-			delete(w.being, path)
+			if lp := w.byLib[libraryID]; lp != nil {
+				delete(lp.being, path)
+			}
 			w.mu.Unlock()
 			return
 		}
+		poll := time.NewTimer(watcherFilePoll)
 		select {
 		case <-w.ctx.Done():
+			poll.Stop()
 			return
-		case <-time.After(watcherFilePoll):
+		case <-poll.C:
 		}
 		last = mtime
 	}
@@ -155,14 +212,17 @@ func (w *watcher) waitForFile(path string) {
 
 // addUpdate queues the path; the caller holds mu.
 func (w *watcher) addUpdate(libraryID, path string) bool {
-	for _, u := range w.pending {
-		if u.path == path {
-			return false
-		}
-	}
 	lib, ok := w.libs[libraryID]
 	if !ok {
 		return false
+	}
+	lp := w.byLib[libraryID]
+	if lp != nil {
+		for _, u := range lp.pending {
+			if u.path == path {
+				return false
+			}
+		}
 	}
 	for _, f := range lib.folders {
 		if path != f.path && !strings.HasPrefix(path, strings.TrimSuffix(f.path, "/")+"/") {
@@ -172,16 +232,25 @@ func (w *watcher) addUpdate(libraryID, path string) bool {
 		if ignoredPath(strings.TrimPrefix(rel, "/")) {
 			return false
 		}
-		if w.task == nil {
+		if lp == nil {
+			lp = &libPending{being: map[string]bool{}}
+			w.byLib[libraryID] = lp
+		}
+		w.stopTimer(lp.timer)
+		lp.seq++
+		seq := lp.seq
+		timer := w.afterFunc(watcherPendingDelay, func() { w.fire(libraryID, seq) })
+		if timer == nil {
+			lp.timer = nil
+			return false
+		}
+		lp.timer = timer
+		if lp.task == nil {
 			task := newWatcherTask(lib.id, lib.name)
-			w.task = &task
+			lp.task = &task
 			w.s.emit.TaskStarted(task)
 		}
-		w.pending = append(w.pending, fileUpdate{path: path, relPath: rel, folderID: f.id, libraryID: libraryID})
-		if w.timer != nil {
-			w.timer.Stop()
-		}
-		w.timer = time.AfterFunc(watcherPendingDelay, w.fire)
+		lp.pending = append(lp.pending, fileUpdate{path: path, relPath: rel, folderID: f.id, libraryID: libraryID})
 		return true
 	}
 	return false
@@ -194,22 +263,30 @@ func newWatcherTask(libraryID, name string) events.Task {
 	return t
 }
 
-// fire hands the pending updates to the worker once no file is in flight.
-func (w *watcher) fire() {
+// fire hands the pending updates of libraryID to the worker once no file is in flight.
+func (w *watcher) fire(libraryID string, seq uint64) {
 	w.mu.Lock()
 	if w.ctx.Err() != nil {
 		w.mu.Unlock()
 		return
 	}
-	for _, u := range w.pending {
-		if w.being[u.path] {
-			w.timer = time.AfterFunc(watcherPendingDelay, w.fire)
+	lp := w.byLib[libraryID]
+	if lp == nil || lp.seq != seq {
+		w.mu.Unlock()
+		return
+	}
+	lp.timer = nil
+	for _, u := range lp.pending {
+		if lp.being[u.path] {
+			lp.seq++
+			nextSeq := lp.seq
+			lp.timer = w.afterFunc(watcherPendingDelay, func() { w.fire(libraryID, nextSeq) })
 			w.mu.Unlock()
 			return
 		}
 	}
-	updates, task := w.pending, w.task
-	w.pending, w.task, w.being = nil, nil, map[string]bool{}
+	updates, task := lp.pending, lp.task
+	delete(w.byLib, libraryID)
 	if task != nil && len(updates) > 0 {
 		w.waiting = append(w.waiting, batch{updates, *task})
 		w.mu.Unlock()
@@ -229,22 +306,24 @@ func (w *watcher) fire() {
 func (w *watcher) work() {
 	defer func() {
 		w.mu.Lock()
-		if w.timer != nil {
-			w.timer.Stop()
+		var pendingTasks []events.Task
+		for _, lp := range w.byLib {
+			w.stopTimer(lp.timer)
+			lp.timer = nil
+			if lp.task != nil {
+				pendingTasks = append(pendingTasks, *lp.task)
+			}
 		}
-		for _, t := range w.fsTimers {
-			t.Stop()
+		clear(w.byLib)
+		for _, entry := range w.fsTimers {
+			w.stopTimer(entry.timer)
 		}
 		clear(w.fsTimers)
-		pendingTask := w.task
-		w.task = nil
-		w.pending = nil
-		w.being = map[string]bool{}
 		rem := w.waiting
 		w.waiting = nil
 		w.mu.Unlock()
-		if pendingTask != nil {
-			w.s.emit.TaskFinished(pendingTask.Described("Task canceled by user", "MessageTaskCanceledByUser").Finished())
+		for _, pt := range pendingTasks {
+			w.s.emit.TaskFinished(pt.Described("Task canceled by user", "MessageTaskCanceledByUser").Finished())
 		}
 		for _, b := range rem {
 			w.s.emit.TaskFinished(b.task.Described("Task canceled by user", "MessageTaskCanceledByUser").Finished())
@@ -380,10 +459,11 @@ func (s *Scanner) isDirIgnored(path string) bool {
 }
 
 type libWatcher struct {
-	wl     watchedLibrary
-	roots  []string
-	cancel context.CancelFunc
-	done   chan struct{}
+	wl         watchedLibrary
+	roots      []string
+	incomplete bool
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 func (lw *libWatcher) stop() {
@@ -475,25 +555,20 @@ func (s *Scanner) startLocked(ctx context.Context, ignoreClosed bool) error {
 		return err
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
-	stopBase := context.AfterFunc(base, cancel)
+	runCtx, cancel := context.WithCancel(base)
 	w := s.newWatcher(runCtx)
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		cancel()
-		stopBase()
 		if ignoreClosed {
 			return nil
 		}
 		return errors.New("scan: scanner closed")
 	}
 	s.wg.Add(1)
-	s.stop = func() {
-		cancel()
-		stopBase()
-	}
+	s.stop = cancel
 	s.watch = w
 	s.mu.Unlock()
 
@@ -565,7 +640,7 @@ func (s *Scanner) applyWatchersLocked(w *watcher, desired map[string]desiredLib,
 	}
 	for id, lw := range s.libWatchers {
 		want, ok := desired[id]
-		if !ok || !slices.Equal(lw.wl.folders, want.wl.folders) {
+		if !ok || lw.incomplete || !slices.Equal(lw.wl.folders, want.wl.folders) {
 			lw.stop()
 			delete(s.libWatchers, id)
 		}
@@ -598,13 +673,15 @@ func (s *Scanner) applyWatchersLocked(w *watcher, desired map[string]desiredLib,
 			slog.Error("creating watcher failed", "library", want.wl.name, "error", err)
 			continue
 		}
+		incomplete := false
 		for _, root := range want.roots {
 			if err := watchDirs(fsw, root, root); err != nil {
 				slog.Error("watching folder failed", "folder", root, "error", err)
+				incomplete = true
 			}
 		}
 		lwCtx, lwCancel := context.WithCancel(w.ctx)
-		lw := &libWatcher{wl: want.wl, roots: want.roots, cancel: lwCancel, done: make(chan struct{})}
+		lw := &libWatcher{wl: want.wl, roots: want.roots, incomplete: incomplete, cancel: lwCancel, done: make(chan struct{})}
 		s.libWatchers[id] = lw
 		go func(libID string, roots []string) {
 			defer close(lw.done)
@@ -686,13 +763,19 @@ func (s *Scanner) Refresh(ctx context.Context) error {
 // watchDirs watches every directory under from that a scan would not ignore.
 func watchDirs(fsw *fsnotify.Watcher, root, from string) error {
 	return filepath.WalkDir(from, func(p string, d os.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
-			return nil // vanished entries are not worth failing for
+		if err != nil {
+			if p == root || !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil // vanished child entries are not worth failing for
+		}
+		if !d.IsDir() {
+			return nil
 		}
 		if rel, _ := filepath.Rel(root, p); p != root && ignoredPath(rel) {
 			return filepath.SkipDir
 		}
-		if err := fsw.Add(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := fsw.Add(p); err != nil && (p == root || !errors.Is(err, os.ErrNotExist)) {
 			return err
 		}
 		return nil

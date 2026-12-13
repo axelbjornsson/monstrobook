@@ -204,12 +204,24 @@ func (h *Handler) create(ctx context.Context, req *createRequest) (*item.Item, e
 		Mtime: now, Ctime: now, Birthtime: now, Size: db.Ptr[int64](0), LibraryFiles: db.JSON[[]db.LibraryFile]{V: []db.LibraryFile{}},
 		ExtraData: db.JSON[*db.LibraryItemExtra]{V: &db.LibraryItemExtra{}}, Title: title, TitleIgnorePrefix: titleSort,
 		CreatedAt: now, UpdatedAt: now, LibraryID: &req.LibraryID, LibraryFolderID: &req.FolderID}
+	conflict := false
 	err = h.db.Tx(ctx, func(ctx context.Context) error {
+		var count int
+		if err := h.db.Get(ctx, &count, `SELECT COUNT(*) FROM libraryItems WHERE path=?`, filepath.ToSlash(path)); err != nil {
+			return err
+		}
+		if count > 0 {
+			conflict = true
+			return errPodcastExists
+		}
 		if err := h.db.Insert(ctx, "podcasts", &podcast); err != nil {
 			return err
 		}
 		return h.db.Insert(ctx, "libraryItems", &libraryItem)
 	})
+	if conflict {
+		return nil, errPodcastExists
+	}
 	if err != nil {
 		return nil, httpx.Internal("Failed to create podcast", err)
 	}
@@ -287,8 +299,7 @@ func (h *Handler) createFromOPML(w http.ResponseWriter, r *http.Request) error {
 		Titled("OPML import", "MessageTaskOpmlImport", nil).
 		Described(fmt.Sprintf("Creating podcasts from %d RSS feeds", len(req.Feeds)), "MessageTaskOpmlImportDescription", len(req.Feeds))
 	task.ShowSuccess = true
-	h.emit.TaskStarted(task)
-	h.spawn(func() { h.importOPML(req, db.Val(folder.Path), task) })
+	h.spawnAfter(func() { h.emit.TaskStarted(task) }, func() { h.importOPML(req, db.Val(folder.Path), task) })
 	return httpx.Status(w, http.StatusOK)
 }
 

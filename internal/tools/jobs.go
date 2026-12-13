@@ -38,35 +38,52 @@ type job struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	cache       string // the item's folder in the item cache
+	temp        string // unique per-job temp subdir under the item cache
 }
 
 var errCanceled = errors.New("Task canceled by user")
 
 func (h *Handler) newJob(action, userID string, b book, title, key, description, descriptionKey string) *job {
 	ctx, cancel := context.WithCancel(context.Background())
+	taskID := ids.Must()
+	cacheDir := filepath.Join(h.cfg.Dirs().ItemCache, b.item.ID)
 	j := &job{
 		data:   taskData{LibraryItemID: b.item.ID, LibraryItemDir: db.Val(b.item.Path), UserID: userID, Duration: b.duration},
-		itemID: b.item.ID, ctx: ctx, cancel: cancel, done: make(chan struct{}), cache: filepath.Join(h.cfg.Dirs().ItemCache, b.item.ID),
+		itemID: b.item.ID, ctx: ctx, cancel: cancel, done: make(chan struct{}),
+		cache: cacheDir,
+		temp:  filepath.Join(cacheDir, ".tmp-"+taskID),
 	}
-	j.Task = events.NewTask(ids.Must(), action, nil).Titled(title, key, []string{}).Described(description, descriptionKey, db.Val(b.media.Title))
+	j.Task = events.NewTask(taskID, action, nil).Titled(title, key, []string{}).Described(description, descriptionKey, db.Val(b.media.Title))
 	j.Data = j.data
 	return j
 }
 
-// start registers a running job, announces it and runs work in the background.
-func (h *Handler) start(j *job, work func() error) {
+// tryStart atomically checks item-level exclusion and starts j unless the
+// handler is closed or another job for the same item is already running/queued.
+func (h *Handler) tryStart(j *job, work func() error) (started, duplicate bool) {
 	h.mu.Lock()
+	if h.hasItemLocked(j.itemID) {
+		h.mu.Unlock()
+		j.cancel()
+		close(j.done)
+		return false, true
+	}
 	if h.closed {
 		h.mu.Unlock()
 		j.cancel()
 		close(j.done)
-		return
+		return false, false
 	}
 	h.running = append(h.running, j)
 	h.wg.Add(1)
-	started := j.Task
+	task := j.Task
 	h.mu.Unlock()
-	h.emit.TaskStarted(started)
+	h.emit.TaskStarted(task)
+	h.spawnJob(j, work)
+	return true, false
+}
+
+func (h *Handler) spawnJob(j *job, work func() error) {
 	go func() {
 		defer h.wg.Done()
 		defer close(j.done)

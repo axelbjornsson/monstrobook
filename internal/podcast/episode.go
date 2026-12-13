@@ -58,7 +58,7 @@ func audioOf(path string, st os.FileInfo, probed *media.AudioProbe, now db.Time)
 
 // register adds the downloaded file at path to the podcast as an episode, then
 // trims old episodes (auto downloads only) and announces the change.
-func (h *Handler) register(d *download, path string) error {
+func (h *Handler) register(d *download, it *item.Item, path string) error {
 	ctx := h.ctx
 	probed, err := media.ProbeAudio(ctx, path)
 	if err != nil {
@@ -90,7 +90,7 @@ func (h *Handler) register(d *download, path string) error {
 	row := db.PodcastEpisode{ID: ids.Must(), Season: ptrIfSet(ep.Season), Episode: ptrIfSet(ep.Episode), EpisodeType: db.Ptr(cmp.Or(ep.EpisodeType, "full")),
 		Title: db.Ptr(d.title()), Subtitle: ptrIfSet(ep.Subtitle), Description: ptrIfSet(ep.Description), PubDate: ptrIfSet(ep.PubDate),
 		EnclosureURL: ptrIfSet(enc.URL), EnclosureType: ptrIfSet(enc.Type), AudioFile: db.JSON[db.AudioFile]{V: audio},
-		Chapters: db.JSON[[]db.Chapter]{V: chapters}, ExtraData: db.JSON[*db.EpisodeExtra]{V: &extra}, CreatedAt: now, UpdatedAt: now, PodcastID: &d.item.Podcast.ID}
+		Chapters: db.JSON[[]db.Chapter]{V: chapters}, ExtraData: db.JSON[*db.EpisodeExtra]{V: &extra}, CreatedAt: now, UpdatedAt: now, PodcastID: &it.Podcast.ID}
 	if size, err := strconv.ParseInt(enc.Length, 10, 64); err == nil {
 		row.EnclosureSize = &size
 	}
@@ -102,7 +102,7 @@ func (h *Handler) register(d *download, path string) error {
 			return err
 		}
 		var li db.LibraryItem
-		if err := h.db.Get(ctx, &li, `SELECT * FROM libraryItems WHERE id=?`, d.item.ID); err != nil {
+		if err := h.db.Get(ctx, &li, `SELECT * FROM libraryItems WHERE id=?`, it.ID); err != nil {
 			return err
 		}
 		size := audio.Metadata.Size
@@ -114,21 +114,23 @@ func (h *Handler) register(d *download, path string) error {
 		if err := h.db.Update(ctx, "libraryItems", &li, "libraryFiles", "size", "updatedAt"); err != nil {
 			return err
 		}
-		return h.recount(ctx, d.item.Podcast.ID, now)
+		return h.recount(ctx, it.Podcast.ID, now)
 	})
 	if err != nil {
 		return err
 	}
-	updated, err := h.load(ctx, d.item.ID)
+	updated, err := h.load(ctx, it.ID)
 	if err != nil {
-		return err
+		slog.Warn("podcast: reload item after episode download", "item", it.ID, "error", err)
+		return nil
 	}
 	if d.auto && db.Val(updated.Podcast.MaxEpisodesToKeep) > 0 {
 		if err := h.trimOldest(ctx, updated, row.ID); err != nil {
-			return err
-		}
-		if updated, err = h.load(ctx, d.item.ID); err != nil {
-			return err
+			slog.Warn("podcast: trim oldest episodes", "item", it.ID, "error", err)
+		} else if reloaded, err := h.load(ctx, it.ID); err != nil {
+			slog.Warn("podcast: reload item after trim", "item", it.ID, "error", err)
+		} else {
+			updated = reloaded
 		}
 	}
 	view := h.expanded(updated)
@@ -138,7 +140,7 @@ func (h *Handler) register(d *download, path string) error {
 		return nil
 	}
 	h.emit.ToAll("episode_added", episodeAddedEvent{
-		EpisodeExpanded: updated.Podcast.Episodes[i].Expanded(d.item.ID),
+		EpisodeExpanded: updated.Podcast.Episodes[i].Expanded(it.ID),
 		LibraryItem:     view,
 	})
 	if d.auto { // PodcastManager.js:257: notifications only for auto downloaded episodes
@@ -162,10 +164,9 @@ type episodeAddedEvent struct {
 
 func (e episodeAddedEvent) Access() item.Access { return e.LibraryItem.Access() }
 
-// trimOldest deletes the oldest episode (and its file) once the podcast has more
-// dated episodes than maxEpisodesToKeep, never the one just added
-// (PodcastManager.removeOldestEpisode). A file that cannot be removed keeps its
-// episode.
+// trimOldest deletes the oldest episode (and its file after the DB transaction
+// commits) once the podcast has more dated episodes than maxEpisodesToKeep,
+// never the one just added (PodcastManager.removeOldestEpisode).
 func (h *Handler) trimOldest(ctx context.Context, it *item.Item, justAdded string) error {
 	var dated []item.Episode
 	for _, ep := range it.Podcast.Episodes {
@@ -182,51 +183,55 @@ func (h *Handler) trimOldest(ctx context.Context, it *item.Item, justAdded strin
 		if ep.ID == justAdded || file.Metadata.Path == "" {
 			continue
 		}
+		if err := h.deleteEpisode(ctx, it, ep.ID, file.Ino); err != nil {
+			return err
+		}
 		unignore := h.ignoreWatch(db.Val(it.Path))
-		defer unignore()
 		if err := os.Remove(file.Metadata.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("podcast: remove oldest episode file", "path", file.Metadata.Path, "error", err)
-			return nil
 		}
-		return h.deleteEpisode(ctx, it, ep.ID, file.Ino)
+		unignore()
+		return nil
 	}
 	return nil
 }
 
-// deleteEpisode removes an episode's playlist entries and announces them before
-// deleting the episode, its progress, and its libraryFiles entry, matching
-// upstream's order so playlist_updated sees the pre-save numFiles count
-// (PodcastController.js:526-548, PodcastManager.js:230-247).
+// deleteEpisode removes an episode's playlist entries, episode row, progress,
+// libraryFiles entry, libraryItems.size, and podcasts.numEpisodes in one
+// transaction, then announces playlist changes after commit.
 func (h *Handler) deleteEpisode(ctx context.Context, it *item.Item, episodeID, ino string) error {
 	var changes []item.PlaylistChange
-	if err := h.db.Tx(ctx, func(ctx context.Context) error {
+	err := h.db.Tx(ctx, func(ctx context.Context) error {
 		var err error
-		changes, err = item.RemoveFromPlaylists(ctx, h.db, []string{episodeID})
-		return err
-	}); err != nil {
-		return err
-	}
-	if len(changes) > 0 && h.announcePlaylists != nil {
-		h.announcePlaylists(ctx, changes)
-	}
-	return h.db.Tx(ctx, func(ctx context.Context) error {
-		if _, err := item.DeleteEpisodeRows(ctx, h.db, []string{episodeID}); err != nil {
+		changes, err = item.DeleteEpisodeRows(ctx, h.db, []string{episodeID})
+		if err != nil {
 			return err
 		}
 		var stored db.JSON[[]db.LibraryFile]
 		if err := h.db.Get(ctx, &stored, `SELECT libraryFiles FROM libraryItems WHERE id=?`, it.ID); err != nil {
 			return err
 		}
-		files := slices.DeleteFunc(stored.V, func(f db.LibraryFile) bool { return f.Ino == ino })
+		files := nonNilFiles(slices.DeleteFunc(stored.V, func(f db.LibraryFile) bool { return f.Ino == ino }))
+		var size int64
+		for _, f := range files {
+			size += f.Metadata.Size
+		}
 		now := db.Now()
-		row := db.LibraryItem{ID: it.ID, UpdatedAt: now}
-		row.LibraryFiles.V = nonNilFiles(files)
-		if err := h.db.Update(ctx, "libraryItems", &row, "libraryFiles", "updatedAt"); err != nil {
+		row := db.LibraryItem{ID: it.ID, Size: &size, UpdatedAt: now}
+		row.LibraryFiles.V = files
+		if err := h.db.Update(ctx, "libraryItems", &row, "libraryFiles", "size", "updatedAt"); err != nil {
 			return err
 		}
-		_, err := h.db.Exec(ctx, `UPDATE podcasts SET numEpisodes=(SELECT COUNT(*) FROM podcastEpisodes WHERE podcastId=?),updatedAt=? WHERE id=?`, it.Podcast.ID, now, it.Podcast.ID)
+		_, err = h.db.Exec(ctx, `UPDATE podcasts SET numEpisodes=(SELECT COUNT(*) FROM podcastEpisodes WHERE podcastId=?),updatedAt=? WHERE id=?`, it.Podcast.ID, now, it.Podcast.ID)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	if len(changes) > 0 && h.announcePlaylists != nil {
+		h.announcePlaylists(ctx, changes)
+	}
+	return nil
 }
 
 func nonNilFiles(files []db.LibraryFile) []db.LibraryFile {
@@ -444,17 +449,19 @@ func (h *Handler) removeEpisode(w http.ResponseWriter, r *http.Request, it *item
 		return httpx.NotFound()
 	}
 	file := ep.AudioFile.V
+	if err := h.deleteEpisode(r.Context(), it, id, file.Ino); err != nil {
+		return httpx.Internal("database write failed", err)
+	}
 	if r.URL.Query().Get("hard") == "1" && file.Metadata.Path != "" {
 		if pathInDir(file.Metadata.Path, db.Val(it.Path)) {
-			if err := os.Remove(file.Metadata.Path); err != nil {
+			unignore := h.ignoreWatch(db.Val(it.Path))
+			if err := os.Remove(file.Metadata.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				slog.Warn("podcast: hard delete episode file", "path", file.Metadata.Path, "error", err)
 			}
+			unignore()
 		} else {
 			slog.Warn("podcast: refusing to hard delete episode file outside item directory", "path", file.Metadata.Path, "itemDir", db.Val(it.Path))
 		}
-	}
-	if err := h.deleteEpisode(r.Context(), it, id, file.Ino); err != nil {
-		return httpx.Internal("database write failed", err)
 	}
 	updated := h.announce(r.Context(), it.ID)
 	if updated == nil {

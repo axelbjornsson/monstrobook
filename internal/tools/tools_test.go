@@ -419,3 +419,235 @@ func TestCancelEncodeCleansInputsAndAllowsImmediateRetry(t *testing.T) {
 		t.Fatalf("output missing after retry: %v", err)
 	}
 }
+
+func TestCrossActionExclusionAndBatchDedupe(t *testing.T) {
+	r := newRig(t)
+	r.addBook("item-1", "One", "a.mp3")
+	r.addBook("item-2", "Two", "b.mp3")
+	r.addBook("item-3", "Three", "c.mp3")
+	r.addBook("item-4", "Four", "d.mp3")
+	calls, release := fakeFFmpeg(t)
+
+	// encode-m4b running on item-1 blocks both single and batch embed-metadata for item-1.
+	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
+		t.Fatalf("encode: %d %s", w.Code, w.Body)
+	}
+	waitFor(t, "encode ffmpeg", exists(filepath.Join(calls, "call-0")))
+	if w := r.call("root", "POST", "/api/tools/item/item-1/embed-metadata", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("embed while encoding: %d, want 400", w.Code)
+	}
+	if w := r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-2","item-1"]}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("batch embed while item-1 encoding: %d, want 400", w.Code)
+	}
+	if _, queued := r.tasks("?include=queue"); len(queued) != 0 {
+		t.Fatalf("rejected batch left queued jobs: %v", queued)
+	}
+	release()
+	waitFor(t, "encode finished", func() bool { return len(r.finished()) == 1 })
+
+	// Fresh gate for embed-metadata.
+	calls, release = fakeFFmpeg(t)
+	if w := r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-1","item-1","item-2"]}`); w.Code != http.StatusOK {
+		t.Fatalf("deduped batch embed: %d %s", w.Code, w.Body)
+	}
+	waitFor(t, "embed ffmpeg", exists(filepath.Join(calls, "call-0")))
+	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("encode while embedding item-1: %d, want 400", w.Code)
+	}
+	if w := r.call("root", "POST", "/api/tools/item/item-2/encode-m4b", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("encode while item-2 queued: %d, want 400", w.Code)
+	}
+	release()
+	waitFor(t, "deduped batch finished", func() bool { return len(r.finished()) == 3 })
+
+	// Batch with duplicates on idle items runs each unique item once.
+	if w := r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-3","item-3","item-4","item-3"]}`); w.Code != http.StatusOK {
+		t.Fatalf("batch dedupe: %d %s", w.Code, w.Body)
+	}
+	waitFor(t, "two unique items finished", func() bool { return len(r.finished()) == 5 })
+}
+
+func TestConcurrentEncodeRequestsAreAtomic(t *testing.T) {
+	r := newRig(t)
+	r.addBook("item-1", "Concurrent", "a.mp3")
+	_, release := fakeFFmpeg(t)
+
+	const n = 6
+	codes := make(chan int, n)
+	var start sync.WaitGroup
+	start.Add(1)
+	for range n {
+		go func() {
+			start.Wait()
+			codes <- r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", "").Code
+		}()
+	}
+	start.Done()
+
+	okCount, badCount := 0, 0
+	for range n {
+		switch c := <-codes; c {
+		case http.StatusOK:
+			okCount++
+		case http.StatusBadRequest:
+			badCount++
+		default:
+			t.Fatalf("unexpected status %d", c)
+		}
+	}
+	if okCount != 1 || badCount != n-1 {
+		t.Fatalf("ok=%d bad=%d, want 1/%d", okCount, badCount, n-1)
+	}
+	release()
+	waitFor(t, "encode finished", func() bool { return len(r.finished()) == 1 })
+}
+
+func TestEmbedCleanupPreservesBackupsAndRestoresOnFailure(t *testing.T) {
+	r := newRig(t)
+	r.addBook("item-1", "PreserveBackup", "a.mp3")
+	r.addBook("item-2", "NoBackup", "b.mp3")
+	_, release := fakeFFmpeg(t)
+	release()
+
+	existingBackup := filepath.Join(r.root, "metadata", "cache", "items", "item-1", "a.mp3")
+	if err := os.MkdirAll(filepath.Dir(existingBackup), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingBackup, []byte("original-backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := r.call("root", "POST", "/api/tools/item/item-1/embed-metadata?backup=0", ""); w.Code != http.StatusOK {
+		t.Fatalf("embed item-1: %d", w.Code)
+	}
+	if w := r.call("root", "POST", "/api/tools/item/item-2/embed-metadata?backup=0", ""); w.Code != http.StatusOK {
+		t.Fatalf("embed item-2: %d", w.Code)
+	}
+	waitFor(t, "two embeds", func() bool { return len(r.finished()) == 2 })
+
+	got, err := os.ReadFile(existingBackup)
+	if err != nil || string(got) != "original-backup" {
+		t.Fatalf("existing backup = %q, err=%v; want original-backup", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(r.root, "metadata", "cache", "items", "item-2")); !os.IsNotExist(err) {
+		t.Fatalf("item-2 cache dir still exists after backup=0: %v", err)
+	}
+
+	// Mid-commit failure with backup=1 restores already-overwritten tracks.
+	subDir := filepath.Join(r.root, "lib", "RestoreOnFail", "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(subDir, 0o755) })
+	p1 := filepath.Join(r.root, "lib", "RestoreOnFail", "01.mp3")
+	p2 := filepath.Join(subDir, "02.mp3")
+	if err := os.MkdirAll(filepath.Dir(p1), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p1, []byte("orig-track-1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, []byte("orig-track-2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	filesJSON, _ := json.Marshal([]map[string]any{
+		{"ino": "1", "index": 1, "duration": 10.0, "metadata": map[string]any{"filename": "01.mp3", "path": p1}},
+		{"ino": "2", "index": 2, "duration": 10.0, "metadata": map[string]any{"filename": "02.mp3", "path": p2}},
+	})
+	const now = "2020-01-01 00:00:00.000 +00:00"
+	for q, args := range map[string][]any{
+		`INSERT INTO books(id,title,duration,audioFiles,chapters,genres,narrators,createdAt,updatedAt) VALUES(?,?,?,?,?,'[]','[]',?,?)`:                                      {"book-item-3", "RestoreOnFail", 20.0, string(filesJSON), "[]", now, now},
+		`INSERT INTO libraryItems(id,libraryId,path,relPath,mediaId,mediaType,isFile,authorNamesFirstLast,createdAt,updatedAt) VALUES(?,?,?,?,?,'book',0,'Writer\Name',?,?)`: {"item-3", library, filepath.Join(r.root, "lib", "RestoreOnFail"), "RestoreOnFail", "book-item-3", now, now},
+	} {
+		if _, err := r.d.Exec(r.t.Context(), q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(subDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if w := r.call("root", "POST", "/api/tools/item/item-3/embed-metadata?backup=1", ""); w.Code != http.StatusOK {
+		t.Fatalf("embed item-3: %d", w.Code)
+	}
+	waitFor(t, "item-3 embed failure", func() bool { return len(r.finished()) == 3 })
+	if !r.finished()[2].IsFailed {
+		t.Fatalf("expected item-3 embed to fail when subDir is read-only")
+	}
+	restored1, err := os.ReadFile(p1)
+	if err != nil || string(restored1) != "orig-track-1" {
+		t.Fatalf("track 1 not restored from backup: %q, err=%v", restored1, err)
+	}
+}
+
+func TestSetWatchIgnoreAndCloseClosesQueuedDone(t *testing.T) {
+	r := newRig(t)
+	dir1 := r.addBook("item-1", "WatchedEncode", "a.mp3")
+	dir2 := r.addBook("item-2", "WatchedEmbed", "b.mp3")
+	dir3 := r.addBook("item-3", "QueuedEmbed", "c.mp3")
+
+	var mu sync.Mutex
+	var active, calls int
+	var dirs []string
+	r.h.SetWatchIgnore(func(dir string) func() {
+		mu.Lock()
+		active++
+		calls++
+		dirs = append(dirs, dir)
+		mu.Unlock()
+		return func() {
+			mu.Lock()
+			active--
+			mu.Unlock()
+		}
+	})
+
+	_, release := fakeFFmpeg(t)
+	release()
+	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
+		t.Fatalf("encode: %d", w.Code)
+	}
+	waitFor(t, "encode", func() bool { return len(r.finished()) == 1 })
+	if w := r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""); w.Code != http.StatusOK {
+		t.Fatalf("embed: %d", w.Code)
+	}
+	waitFor(t, "embed", func() bool { return len(r.finished()) == 2 })
+
+	mu.Lock()
+	if calls != 2 || active != 0 {
+		t.Fatalf("watchIgnore calls=%d active=%d, want 2/0", calls, active)
+	}
+	if dirs[0] != dir1 || dirs[1] != dir2 {
+		t.Fatalf("watchIgnore dirs=%v, want [%s %s]", dirs, dir1, dir2)
+	}
+	mu.Unlock()
+
+	// Verify Close closes queued job done channels and clears h.queued.
+	ffDir, _ := fakeFFmpeg(t)
+	if w := r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""); w.Code != http.StatusOK {
+		t.Fatalf("embed 2: %d", w.Code)
+	}
+	waitFor(t, "ffmpeg", exists(filepath.Join(ffDir, "call-0")))
+	if w := r.call("root", "POST", "/api/tools/item/item-3/embed-metadata", ""); w.Code != http.StatusOK {
+		t.Fatalf("embed 3: %d", w.Code)
+	}
+	r.h.mu.Lock()
+	if len(r.h.queued) != 1 {
+		r.h.mu.Unlock()
+		t.Fatalf("queued = %d, want 1", len(r.h.queued))
+	}
+	queuedDone := r.h.queued[0].done
+	r.h.mu.Unlock()
+	_ = dir3
+
+	r.h.Close()
+	select {
+	case <-queuedDone:
+	case <-time.After(time.Second):
+		t.Fatal("queued job done channel not closed by Close()")
+	}
+	r.h.mu.Lock()
+	if r.h.queued != nil {
+		r.h.mu.Unlock()
+		t.Fatal("h.queued should be nil after Close()")
+	}
+	r.h.mu.Unlock()
+}

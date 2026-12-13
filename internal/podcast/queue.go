@@ -34,7 +34,10 @@ var episodeExts = []string{".mp3", ".m4a", ".m4b", ".aac", ".wav", ".ogg", ".oga
 // is queued.
 type download struct {
 	id, url, filename                string
-	item                             *item.Item
+	itemID                           string
+	libraryID                        *string
+	podcastTitle                     *string
+	podcastExplicit                  bool
 	episode                          feedEpisode
 	auto                             bool
 	createdAt, startedAt, finishedAt int64
@@ -47,11 +50,11 @@ func (d *download) title() string {
 
 // view is the download as clients see it (PodcastEpisodeDownload.toJSONForClient).
 func (d *download) view() item.EpisodeDownload {
-	title, podcast := d.title(), d.item.Podcast
-	out := item.EpisodeDownload{ID: d.id, EpisodeDisplayTitle: &title, URL: d.url, LibraryItemID: d.item.ID, IsFinished: d.finished, Failed: d.failed,
-		AppendRandomID: d.appendID, CreatedAt: d.createdAt, PodcastTitle: podcast.Title, PodcastExplicit: bool(podcast.Explicit), Season: d.episode.Season,
+	title := d.title()
+	out := item.EpisodeDownload{ID: d.id, EpisodeDisplayTitle: &title, URL: d.url, LibraryItemID: d.itemID, IsFinished: d.finished, Failed: d.failed,
+		AppendRandomID: d.appendID, CreatedAt: d.createdAt, PodcastTitle: d.podcastTitle, PodcastExplicit: d.podcastExplicit, Season: d.episode.Season,
 		Episode: d.episode.Episode, EpisodeType: cmp.Or(d.episode.EpisodeType, "full"), PublishedAt: d.episode.PublishedAt, GUID: d.episode.GUID,
-		LibraryID: d.item.LibraryID}
+		LibraryID: d.libraryID}
 	if d.startedAt != 0 {
 		out.StartedAt = &d.startedAt
 	}
@@ -67,7 +70,7 @@ func (d *download) task() events.Task {
 	t := events.NewTask(d.id, "download-podcast-episode", struct {
 		LibraryID     string `json:"libraryId"`
 		LibraryItemID string `json:"libraryItemId"`
-	}{LibraryID: db.Val(d.item.LibraryID), LibraryItemID: d.item.ID}).
+	}{LibraryID: db.Val(d.libraryID), LibraryItemID: d.itemID}).
 		Titled("Downloading episode", "MessageDownloadingEpisode", nil).
 		Described(`Downloading episode "`+title+`".`, "MessageTaskDownloadingEpisodeDescription", title)
 	t.StartedAt = d.startedAt
@@ -87,7 +90,17 @@ func (h *Handler) enqueue(it *item.Item, episodes []feedEpisode, auto bool) erro
 		if link == "" {
 			return errors.New("Invalid episode enclosure URL")
 		}
-		d := &download{id: ids.Must(), item: it, episode: episode, url: link, auto: auto, createdAt: time.Now().UnixMilli()}
+		d := &download{
+			id:              ids.Must(),
+			itemID:          it.ID,
+			libraryID:       it.LibraryID,
+			podcastTitle:    it.Podcast.Title,
+			podcastExplicit: bool(it.Podcast.Explicit),
+			episode:         episode,
+			url:             link,
+			auto:            auto,
+			createdAt:       time.Now().UnixMilli(),
+		}
 		d.filename = episodeFilename(d.title(), link)
 		added = append(added, d)
 	}
@@ -97,7 +110,7 @@ func (h *Handler) enqueue(it *item.Item, episodes []feedEpisode, auto bool) erro
 		return nil
 	}
 	for _, d := range added {
-		duplicate := func(o *download) bool { return o != nil && o.item.ID == d.item.ID && o.url == d.url }
+		duplicate := func(o *download) bool { return o != nil && o.itemID == d.itemID && o.url == d.url }
 		switch {
 		case duplicate(h.current), slices.ContainsFunc(h.queue, duplicate):
 		case h.current == nil:
@@ -130,11 +143,27 @@ func (h *Handler) work(d *download) {
 }
 
 func (h *Handler) downloadOne(d *download) error {
-	unignore := h.ignoreWatch(db.Val(d.item.Path))
+	it, err := h.load(h.ctx, d.itemID)
+	if err != nil {
+		slog.Error("podcast: episode download failed", "episode", d.title(), "error", err)
+		return err
+	}
+	if it.Podcast == nil {
+		err := errors.New("item is not a podcast")
+		slog.Error("podcast: episode download failed", "episode", d.title(), "error", err)
+		return err
+	}
+	h.mu.Lock()
+	d.libraryID = it.LibraryID
+	d.podcastTitle = it.Podcast.Title
+	d.podcastExplicit = bool(it.Podcast.Explicit)
+	h.mu.Unlock()
+
+	unignore := h.ignoreWatch(db.Val(it.Path))
 	defer unignore()
-	path, err := h.fetch(d)
+	path, err := h.fetch(d, it)
 	if err == nil {
-		err = h.register(d, path)
+		err = h.register(d, it, path)
 	}
 	if err != nil {
 		slog.Error("podcast: episode download failed", "episode", d.title(), "error", err)
@@ -174,8 +203,8 @@ func (h *Handler) finish(d *download, runErr error) *download {
 // tags it with ffmpeg (falling back to the raw file if ffmpeg/ffprobe fails,
 // PodcastManager.js:125-160), and returns its final path. A name already taken
 // gets " (<download id>)".
-func (h *Handler) fetch(d *download) (string, error) {
-	dir := d.item.Path
+func (h *Handler) fetch(d *download, it *item.Item) (string, error) {
+	dir := it.Path
 	if dir == nil {
 		return "", errors.New("item has no path")
 	}
@@ -221,7 +250,7 @@ func (h *Handler) fetch(d *download) (string, error) {
 		return "", err
 	}
 	if media.FFmpegAvailable() {
-		if err := tagEpisodeFile(ctx, *dir, tmp.Name(), target, d); err == nil {
+		if err := tagEpisodeFile(ctx, *dir, tmp.Name(), target, it, d); err == nil {
 			return target, nil
 		}
 	}
@@ -259,7 +288,7 @@ func (h *Handler) getEpisodeResponse(ctx context.Context, rawURL string) (*http.
 // tagEpisodeFile muxes rawPath with ID3/container metadata tags into target
 // (ffmpegHelpers.js:153-196). An error leaves target untouched so the caller
 // can fall back to the untagged download.
-func tagEpisodeFile(ctx context.Context, dir, rawPath, target string, d *download) error {
+func tagEpisodeFile(ctx context.Context, dir, rawPath, target string, it *item.Item, d *download) error {
 	tagged, err := os.CreateTemp(dir, ".episode-*.tagged"+filepath.Ext(target))
 	if err != nil {
 		return err
@@ -275,7 +304,7 @@ func tagEpisodeFile(ctx context.Context, dir, rawPath, target string, d *downloa
 	defer rawFile.Close()
 
 	args := []string{"-y", "-i", "pipe:0", "-c:a", "copy", "-map", "0:a", "-metadata", "podcast=1"}
-	for _, tag := range episodeMetadataTags(d) {
+	for _, tag := range episodeMetadataTags(it, d.episode) {
 		val := tag.val
 		if val == "" {
 			continue
@@ -305,9 +334,8 @@ type metadataTag struct {
 	key, val string
 }
 
-func episodeMetadataTags(d *download) []metadataTag {
-	p := d.item.Podcast
-	ep := d.episode
+func episodeMetadataTags(it *item.Item, ep feedEpisode) []metadataTag {
+	p := it.Podcast
 	var pubYear string
 	if ep.PublishedAt != nil && *ep.PublishedAt != 0 {
 		pubYear = strconv.Itoa(time.UnixMilli(*ep.PublishedAt).In(time.Local).Year())
@@ -354,13 +382,16 @@ func episodeFilename(title, rawURL string) string {
 func (h *Handler) downloadsOf(match func(*item.Item) bool) (queued []item.EpisodeDownload, current *item.EpisodeDownload) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	itemFor := func(d *download) *item.Item {
+		return &item.Item{LibraryItem: db.LibraryItem{ID: d.itemID, LibraryID: d.libraryID}}
+	}
 	queued = []item.EpisodeDownload{}
 	for _, d := range h.queue {
-		if match(d.item) {
+		if match(itemFor(d)) {
 			queued = append(queued, d.view())
 		}
 	}
-	if h.current != nil && match(h.current.item) {
+	if h.current != nil && match(itemFor(h.current)) {
 		view := h.current.view()
 		current = &view
 	}
@@ -379,7 +410,7 @@ func (h *Handler) clear(itemID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	before := len(h.queue)
-	h.queue = slices.DeleteFunc(h.queue, func(d *download) bool { return d.item.ID == itemID })
+	h.queue = slices.DeleteFunc(h.queue, func(d *download) bool { return d.itemID == itemID })
 	if len(h.queue) != before {
 		h.emit.ToAdmins("episode_download_queue_cleared", itemID)
 	}

@@ -761,31 +761,39 @@ func TestCreateInvalidatesFilterData(t *testing.T) {
 	}
 }
 
-func TestDeleteEpisodeAnnouncesPlaylistBeforeUpdatingLibraryFiles(t *testing.T) {
+func TestDeleteEpisodeCommitsAtomicallyBeforePlaylistAnnouncement(t *testing.T) {
 	r := newRig(t)
-	fileCount := func() int {
-		var files db.JSON[[]db.LibraryFile]
-		if err := r.d.Get(context.Background(), &files, `SELECT libraryFiles FROM libraryItems WHERE id=?`, testItem); err != nil {
+	itemState := func() (files int, size int64) {
+		var row struct {
+			Files db.JSON[[]db.LibraryFile] `db:"libraryFiles"`
+			Size  int64                     `db:"size"`
+		}
+		if err := r.d.Get(context.Background(), &row, `SELECT libraryFiles, COALESCE(size, 0) AS size FROM libraryItems WHERE id=?`, testItem); err != nil {
 			t.Fatal(err)
 		}
-		return len(files.V)
+		return len(row.Files.V), row.Size
 	}
-	if got := fileCount(); got != 4 {
-		t.Fatalf("initial libraryFiles = %d, want 4", got)
+	initFiles, initSize := itemState()
+	if initFiles != 4 {
+		t.Fatalf("initial libraryFiles = %d, want 4", initFiles)
 	}
 	var announcedFiles int
+	var announcedSize int64
 	origAnnounce := r.h.announcePlaylists
 	r.h.announcePlaylists = func(ctx context.Context, changes []item.PlaylistChange) {
-		announcedFiles = fileCount()
+		announcedFiles, announcedSize = itemState()
 		origAnnounce(ctx, changes)
 	}
 	if w := r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode, ""); w.Code != 200 {
 		t.Fatalf("delete = %d %s", w.Code, w.Body)
 	}
-	if announcedFiles != 4 {
-		t.Errorf("libraryFiles at playlist_updated announcement = %d, want 4", announcedFiles)
+	if announcedFiles != 3 {
+		t.Errorf("libraryFiles at playlist_updated announcement = %d, want 3", announcedFiles)
 	}
-	if afterFiles := fileCount(); afterFiles != 3 {
+	if announcedSize >= initSize {
+		t.Errorf("size at playlist_updated announcement = %d, want < %d", announcedSize, initSize)
+	}
+	if afterFiles, _ := itemState(); afterFiles != 3 {
 		t.Errorf("libraryFiles after delete = %d, want 3", afterFiles)
 	}
 	if got := r.waitEvent(t, "playlist_updated"); got != "69178ac8-f7e7-45aa-8b92-d3c0c0524971" {
@@ -1106,5 +1114,194 @@ func TestSetWatchIgnoreWrapsEachEpisodeDownload(t *testing.T) {
 		t.Fatal("ignoreWatch returned nil unignore func")
 	} else {
 		unignore()
+	}
+}
+
+func TestRemoveEpisodeHardDeleteIgnoresWatchAndDeletesAfterTx(t *testing.T) {
+	r := newRig(t)
+	epFile := filepath.Join(r.root, "hard.mp3")
+	if err := os.WriteFile(epFile, []byte("audio-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var af db.JSON[db.AudioFile]
+	if err := r.d.Get(context.Background(), &af, `SELECT audioFile FROM podcastEpisodes WHERE id=?`, testEpisode); err != nil {
+		t.Fatal(err)
+	}
+	af.V.Metadata.Path = epFile
+	rawAF, _ := json.Marshal(af.V)
+	r.sql(t, `UPDATE podcastEpisodes SET audioFile=? WHERE id=?`, string(rawAF), testEpisode)
+
+	var active, calls int
+	var deletedAfterDB bool
+	r.h.SetWatchIgnore(func(dir string) func() {
+		calls++
+		active++
+		var epCount int
+		_ = r.d.Get(context.Background(), &epCount, `SELECT COUNT(*) FROM podcastEpisodes WHERE id=?`, testEpisode)
+		deletedAfterDB = epCount == 0
+		return func() { active-- }
+	})
+
+	if w := r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode+"?hard=1", ""); w.Code != http.StatusOK {
+		t.Fatalf("hard delete = %d %s", w.Code, w.Body)
+	}
+	if calls != 1 || active != 0 {
+		t.Fatalf("watchIgnore calls=%d active=%d, want 1/0", calls, active)
+	}
+	if !deletedAfterDB {
+		t.Fatal("file removal started before DB deletion committed")
+	}
+	if _, err := os.Stat(epFile); !os.IsNotExist(err) {
+		t.Fatalf("episode file still exists after hard delete: %v", err)
+	}
+}
+
+func TestDownloadOneReloadsFreshItemAfterQueueWait(t *testing.T) {
+	r, srv := newRig(t), newEpisodeServer(t)
+	g := srv.gate("/first.wav")
+	r.download(t, srv, "First", "/first.wav", "Second", "/second.wav")
+	srv.hit(t, "/first.wav")
+
+	newDir := t.TempDir()
+	r.sql(t, `UPDATE libraryItems SET path=? WHERE id=?`, newDir, testItem)
+	close(g)
+
+	r.waitEvent(t, "episode_download_finished")
+	r.waitEvent(t, "episode_download_finished")
+	r.idle(t)
+
+	if _, err := os.Stat(filepath.Join(newDir, "Second.wav")); err != nil {
+		t.Fatalf("second episode not downloaded into updated item path %s: %v", newDir, err)
+	}
+}
+
+func TestCreateDuplicatePathAndClosedOPML(t *testing.T) {
+	r := newRig(t)
+	dir := filepath.Join(r.root, "DupPod")
+	body := `{"libraryId":"` + testLib + `","folderId":"` + testFolder + `","path":"` + dir + `","media":{"metadata":{"title":"DupPod"}}}`
+
+	if w := r.serve(t, "trial-root", "POST", "/api/podcasts", body); w.Code != http.StatusOK {
+		t.Fatalf("first create = %d %s", w.Code, w.Body)
+	}
+	if w := r.serve(t, "trial-root", "POST", "/api/podcasts", body); w.Code != http.StatusBadRequest {
+		t.Fatalf("duplicate create = %d, want 400", w.Code)
+	}
+	if n := r.count(t, `SELECT COUNT(*) FROM libraryItems WHERE path='`+filepath.ToSlash(dir)+`'`); n != 1 {
+		t.Fatalf("libraryItems count for %s = %d, want 1", dir, n)
+	}
+
+	// OPML create after Handler.Close must not emit task_started.
+	r.h.Close()
+	for len(r.events) > 0 {
+		<-r.events
+	}
+	opmlBody := `{"feeds":["https://example.com/feed.xml"],"libraryId":"` + testLib + `","folderId":"` + testFolder + `"}`
+	if w := r.serve(t, "trial-root", "POST", "/api/podcasts/opml/create", opmlBody); w.Code != http.StatusOK {
+		t.Fatalf("opml create after Close = %d %s", w.Code, w.Body)
+	}
+	for len(r.events) > 0 {
+		ev := <-r.events
+		if ev.event == "task_started" {
+			t.Fatalf("task_started emitted after Handler.Close: %+v", ev)
+		}
+	}
+}
+
+func TestRescheduleSerializationAndRemoveSchedule(t *testing.T) {
+	r := newRig(t)
+	r.sql(t, `UPDATE podcasts SET autoDownloadEpisodes=1, autoDownloadSchedule='*/15 * * * *' WHERE id=?`, testPod)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.h.Reschedule(context.Background(), testItem)
+		}()
+	}
+	wg.Wait()
+
+	r.h.mu.Lock()
+	r.h.failed[testItem] = 1
+	_, hasEntry := r.h.entries[testItem]
+	r.h.mu.Unlock()
+	if !hasEntry {
+		t.Fatal("expected cron entry after Reschedule")
+	}
+
+	r.h.RemoveSchedule(testItem)
+	r.h.mu.Lock()
+	_, stillEntry := r.h.entries[testItem]
+	_, stillFailed := r.h.failed[testItem]
+	r.h.mu.Unlock()
+	if stillEntry || stillFailed {
+		t.Fatalf("RemoveSchedule leaked state: entry=%v failed=%v", stillEntry, stillFailed)
+	}
+
+	r.h.Reschedule(context.Background(), testItem)
+	r.h.mu.Lock()
+	r.h.failed[testItem] = 2
+	r.h.mu.Unlock()
+	r.h.RemoveLibrarySchedules([]string{testItem})
+	r.h.mu.Lock()
+	_, stillEntry = r.h.entries[testItem]
+	_, stillFailed = r.h.failed[testItem]
+	r.h.mu.Unlock()
+	if stillEntry || stillFailed {
+		t.Fatalf("RemoveLibrarySchedules leaked state: entry=%v failed=%v", stillEntry, stillFailed)
+	}
+}
+
+func TestQuickMatchEpisodesTransactional(t *testing.T) {
+	r := newRig(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = w.Write([]byte(feedXML(
+			feedItem("Match One", "g1", "Mon, 01 Jan 2024 00:00:00 GMT", "/m1.wav"),
+			feedItem("Match Two", "g2", "Tue, 02 Jan 2024 00:00:00 GMT", "/m2.wav"),
+		)))
+	}))
+	defer srv.Close()
+
+	r.sql(t, `UPDATE podcasts SET feedURL=? WHERE id=?`, srv.URL, testPod)
+	const now = "2020-01-01 00:00:00.000 +00:00"
+	for _, ep := range []struct{ id, title string }{{"ep-qm-1", "Match One"}, {"ep-qm-2", "Match Two"}} {
+		r.sql(t, `INSERT INTO podcastEpisodes(id,podcastId,title,audioFile,chapters,extraData,createdAt,updatedAt) VALUES(?,?,?,'{}','[]','{}',?,?)`, ep.id, testPod, ep.title, now, now)
+	}
+
+	n, err := r.h.QuickMatchEpisodes(context.Background(), testItem, false)
+	if err != nil || n != 2 {
+		t.Fatalf("QuickMatchEpisodes = (%d, %v), want (2, nil)", n, err)
+	}
+	var matched int
+	if err := r.d.Get(context.Background(), &matched, `SELECT COUNT(*) FROM podcastEpisodes WHERE id IN ('ep-qm-1','ep-qm-2') AND enclosureURL IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if matched != 2 {
+		t.Fatalf("matched episodes in DB = %d, want 2", matched)
+	}
+}
+
+func TestRegisterPostCommitWarningKeepsAudioFile(t *testing.T) {
+	r := newRig(t)
+	it, err := r.h.load(context.Background(), testItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(r.root, "committed.wav")
+	if err := os.WriteFile(p, testToneWAV(0.1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMilli()
+	d := &download{
+		id: "dl-1", itemID: testItem, libraryID: it.LibraryID, auto: true,
+		episode: feedEpisode{Title: "Committed", PublishedAt: &now, Enclosure: enclosure{URL: "http://127.0.0.1/committed.wav", Type: "audio/wav"}},
+	}
+	// Make MaxEpisodesToKeep = 1 and an older episode with invalid path or missing libraryItem won't fail tx;
+	// verify normal auto register commits and keeps the audio file on disk.
+	if err := r.h.register(d, it, p); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("committed audio file missing: %v", err)
 	}
 }

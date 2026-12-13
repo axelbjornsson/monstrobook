@@ -37,8 +37,13 @@ func (h *Handler) batchEmbed(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || len(body.LibraryItemIDs) == 0 {
 		return httpx.BadRequest("Invalid request payload")
 	}
+	seen := make(map[string]bool, len(body.LibraryItemIDs))
 	books := make([]book, 0, len(body.LibraryItemIDs))
 	for _, id := range body.LibraryItemIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		b, err := h.loadBook(r.Context(), id)
 		if err != nil {
 			return notFoundOr(err)
@@ -48,32 +53,70 @@ func (h *Handler) batchEmbed(w http.ResponseWriter, r *http.Request) error {
 	return h.queue(w, r, books...)
 }
 
-// queue checks every book, then queues them all and starts the first.
+// queue checks every book, then atomically queues them all and starts the first
+// if no embed is already running.
 func (h *Handler) queue(w http.ResponseWriter, r *http.Request, books ...book) error {
+	seen := make(map[string]bool, len(books))
+	deduped := make([]book, 0, len(books))
 	for _, b := range books {
-		if err := h.embeddable(b); err != nil {
-			return err
+		if seen[b.item.ID] {
+			continue
+		}
+		seen[b.item.ID] = true
+		if !b.isBook() || len(b.files) == 0 {
+			return httpx.Error(http.StatusBadRequest, "")
+		}
+		deduped = append(deduped, b)
+	}
+	userID := auth.User(r.Context()).ID
+	query := r.URL.Query()
+	jobs := make([]*job, 0, len(deduped))
+	for _, b := range deduped {
+		jobs = append(jobs, h.newEmbedJob(userID, b, query))
+	}
+	cancelJobs := func() {
+		for _, j := range jobs {
+			j.cancel()
+			close(j.done)
 		}
 	}
-	for _, b := range books {
-		h.enqueue(auth.User(r.Context()).ID, b, r.URL.Query())
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		cancelJobs()
+		return httpx.Status(w, http.StatusOK)
 	}
-	h.next()
+	for _, j := range jobs {
+		if h.hasItemLocked(j.itemID) {
+			h.mu.Unlock()
+			cancelJobs()
+			return httpx.BadRequest("Library item is already in queue or processing")
+		}
+	}
+	var startFirst *job
+	if len(jobs) > 0 && len(h.queued) == 0 && !slices.ContainsFunc(h.running, func(j *job) bool { return j.Action == "embed-metadata" }) {
+		startFirst = jobs[0]
+		h.running = append(h.running, startFirst)
+		h.wg.Add(1)
+		h.queued = append(h.queued, jobs[1:]...)
+	} else {
+		h.queued = append(h.queued, jobs...)
+	}
+	h.mu.Unlock()
+
+	for _, j := range jobs {
+		h.emit.ToAdmins("metadata_embed_queue_update", queueUpdate{j.itemID, true})
+	}
+	if startFirst != nil {
+		h.emit.ToAdmins("metadata_embed_queue_update", queueUpdate{startFirst.itemID, false})
+		h.emit.TaskStarted(startFirst.Task)
+		h.spawnJob(startFirst, func() error { return h.runEmbed(startFirst) })
+	}
 	return httpx.Status(w, http.StatusOK)
 }
 
-// embeddable is the precondition of an embed-metadata task for the item.
-func (h *Handler) embeddable(b book) error {
-	if !b.isBook() || len(b.files) == 0 {
-		return httpx.Error(http.StatusBadRequest, "")
-	}
-	if h.has(b.item.ID, "embed-metadata") {
-		return httpx.BadRequest("Library item is already in queue or processing")
-	}
-	return nil
-}
-
-func (h *Handler) enqueue(userID string, b book, query url.Values) {
+func (h *Handler) newEmbedJob(userID string, b book, query url.Values) *job {
 	j := h.newJob("embed-metadata", userID, b, "Embedding Metadata", "MessageTaskEmbeddingMetadata",
 		fmt.Sprintf("Embedding metadata in audiobook %q.", db.Val(b.media.Title)), "MessageTaskEmbeddingMetadataDescription")
 	j.data.Options = &embedOptions{ForceEmbedChapters: query.Get("forceEmbedChapters") == "1", BackupFiles: query.Get("backup") == "1"}
@@ -81,16 +124,7 @@ func (h *Handler) enqueue(userID string, b book, query url.Values) {
 		j.data.Chapters = append([]db.Chapter{}, b.media.Chapters.V...) // the client shows an empty list, not null
 	}
 	j.Data = j.data
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		j.cancel()
-		close(j.done)
-		return
-	}
-	h.queued = append(h.queued, j)
-	h.mu.Unlock()
-	h.emit.ToAdmins("metadata_embed_queue_update", queueUpdate{b.item.ID, true})
+	return j
 }
 
 // next starts the first queued embed unless one is running: they run one at a time.
@@ -102,39 +136,56 @@ func (h *Handler) next() {
 	}
 	j := h.queued[0]
 	h.queued = h.queued[1:]
+	h.running = append(h.running, j)
+	h.wg.Add(1)
+	started := j.Task
 	h.mu.Unlock()
 	h.emit.ToAdmins("metadata_embed_queue_update", queueUpdate{j.itemID, false})
-	h.start(j, func() error { return h.runEmbed(j) })
+	h.emit.TaskStarted(started)
+	h.spawnJob(j, func() error { return h.runEmbed(j) })
 }
 
-// runEmbed rewrites every track in place (through <track>.abs-tmp), optionally
-// keeping the originals in the item cache.
+// runEmbed rewrites every track into j.temp first, then moves the rewritten
+// tracks into place, optionally keeping the originals in the item cache.
 func (h *Handler) runEmbed(j *job) error {
 	b, err := h.loadBook(j.ctx, j.itemID)
 	if err != nil {
 		return err
 	}
 	backup := j.data.Options.BackupFiles
-	if err = os.MkdirAll(j.cache, 0o755); err != nil {
+	if err = os.MkdirAll(j.temp, 0o755); err != nil {
 		return err
 	}
-	metadata := filepath.Join(j.cache, "metadata.txt")
+	defer func() {
+		_ = os.RemoveAll(j.temp)
+		if !backup {
+			// Remove j.cache only if empty so backups from earlier jobs are preserved.
+			_ = os.Remove(j.cache)
+		}
+	}()
+	metadata := filepath.Join(j.temp, "metadata.txt")
 	if err = os.WriteFile(metadata, []byte(ffmetadata(b, len(b.files) == 1 || j.data.Options.ForceEmbedChapters)), 0o600); err != nil {
 		return err
 	}
-	defer os.Remove(metadata)
 	cover := b.cover()
+	type stagedTrack struct {
+		track  track
+		staged string
+		backup string
+	}
+	staged := make([]stagedTrack, 0, len(b.files))
 	for i, f := range b.files {
 		if _, err = os.Stat(f.path); err != nil {
 			return fmt.Errorf("audio file %s: %w", f.path, err)
 		}
+		var bk string
 		if backup {
-			if err = copyFile(f.path, filepath.Join(j.cache, filepath.Base(f.path))); err != nil {
+			bk = backupPath(j.cache, b, f.path)
+			if err = copyFile(f.path, bk); err != nil {
 				return err
 			}
 		}
-		out := f.path + ".abs-tmp"
-		_ = os.Remove(out) // a leftover of an earlier attempt
+		out := filepath.Join(j.temp, fmt.Sprintf("track-%d%s", i, filepath.Ext(f.path)))
 		// Every input comes before the output options: an option that follows
 		// "-i cover" and precedes it is read as the cover input's option.
 		args := []string{"-y", "-i", f.path, "-i", metadata}
@@ -147,20 +198,31 @@ func (h *Handler) runEmbed(j *job) error {
 		}
 		args = append(args, "-c", "copy", "-f", muxer(f.path), out)
 		if err = media.Run(j.ctx, args...); err != nil {
-			_ = os.Remove(out)
 			if errors.Is(j.ctx.Err(), context.Canceled) {
 				return errCanceled
 			}
 			return fmt.Errorf("ffmpeg metadata embed track %d: %w", i, err)
 		}
-		if err = os.Rename(out, f.path); err != nil {
-			_ = os.Remove(out)
+		staged = append(staged, stagedTrack{track: f, staged: out, backup: bk})
+	}
+	if j.ctx.Err() != nil {
+		return errCanceled
+	}
+	for i, s := range staged {
+		unignore := h.ignoreWatch(filepath.Dir(s.track.path))
+		err = moveFile(s.staged, s.track.path)
+		unignore()
+		if err != nil {
+			if backup {
+				for k := range i {
+					unignoreRestore := h.ignoreWatch(filepath.Dir(staged[k].track.path))
+					_ = copyFileWithMode(staged[k].backup, staged[k].track.path, 0o644)
+					unignoreRestore()
+				}
+			}
 			return err
 		}
-		h.emit.ToAdmins("track_finished", trackFinished{b.item.ID, f.ino})
-	}
-	if !backup {
-		_ = os.RemoveAll(j.cache)
+		h.emit.ToAdmins("track_finished", trackFinished{b.item.ID, s.track.ino})
 	}
 	return nil
 }

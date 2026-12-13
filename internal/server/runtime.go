@@ -139,6 +139,7 @@ func (rt *Runtime) build(getenv func(string) string, restore backup.Restore) (er
 	}
 	rt.own(backups.Close)
 	toolbox := tools.New(rt.data, cfg, emit)
+	toolbox.SetWatchIgnore(rt.scanner.IgnoreDir)
 	rt.own(toolbox.Close)
 
 	shares := share.New(rt.data, emit, cfg.RouterBasePath)

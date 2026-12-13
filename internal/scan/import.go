@@ -331,8 +331,10 @@ func (s *Scanner) extractEmbeddedCover(ctx context.Context, p *plan) string {
 		return ""
 	}
 	var coverDir string
+	inLibrary := false
 	if s.settings.Server().StoreCoverWithItem && !p.c.isFile {
 		coverDir = p.c.path
+		inLibrary = true
 	} else if s.cfg.MetadataPath != "" {
 		coverDir = filepath.Join(s.cfg.Dirs().Items, p.itemID)
 	} else {
@@ -346,6 +348,10 @@ func (s *Scanner) extractEmbeddedCover(ctx context.Context, p *plan) string {
 	if _, err := os.Stat(coverPath); err == nil {
 		slog.Warn("embedded cover already exists", "path", coverPath)
 		return ""
+	}
+	if inLibrary {
+		unignore := s.IgnoreDir(coverDir)
+		defer unignore()
 	}
 	if err := os.MkdirAll(coverDir, 0o755); err != nil {
 		slog.Warn("create embedded cover dir failed", "dir", coverDir, "error", err)
