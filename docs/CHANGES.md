@@ -15,7 +15,8 @@ rewrite (`git log 7051b3e5..HEAD`).
 - Panics and unknown paths answer plain text.
 - The request pipeline is one middleware chain: recover, security headers,
   CORS, base path, clean path.
-- CORS is ported from upstream, so mobile cover and ebook loads work.
+- CORS is ported from upstream, so mobile cover and ebook loads work, and sets
+  `Vary: Origin` when reflecting an allowed `Origin`.
 - The web client fallback serves `index.html` for any extension-less GET.
 
 ## Auth

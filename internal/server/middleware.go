@@ -49,7 +49,7 @@ func recoverPanics(next http.Handler) http.Handler {
 			}
 			logging.RecoverRequest(r, recovered)
 			if !rec.started {
-				_ = httpx.Text(w, http.StatusInternalServerError, "Internal Server Error")
+				_ = httpx.Text(rec, http.StatusInternalServerError, "Internal Server Error")
 			}
 		}()
 		next.ServeHTTP(rec, r)
@@ -125,7 +125,7 @@ func securityHeaders(st *settings.Store) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Referrer-Policy", "no-referrer")
-			if !st.Server().AllowIframe {
+			if !st.AllowIframe() {
 				w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
 			}
 			next.ServeHTTP(w, r)
@@ -160,9 +160,10 @@ func corsPolicy(allowAll bool, st *settings.Store) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := r.Header.Get("Origin")
-			if corsAllowed(allowAll, st.Server().AllowedOrigins, r.URL.Path, origin) {
+			if corsAllowed(allowAll, st.AllowedOrigins(), r.URL.Path, origin) {
 				h := w.Header()
 				h.Set("Access-Control-Allow-Origin", origin)
+				h.Add("Vary", "Origin")
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "*")
 				h.Set("Access-Control-Allow-Credentials", "true")

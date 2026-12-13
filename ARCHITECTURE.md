@@ -1,6 +1,6 @@
 # Architecture
 
-A Go server that replaces the TypeScript Audiobookshelf server (v2.37.2) in an
+A Go server that replaces the TypeScript Audiobookshelf server (v2.38.0) in an
 existing installation. It is simple, compact, idiomatic Go that a person or an
 agent can read top to bottom.
 
@@ -9,14 +9,14 @@ agent can read top to bottom.
 Everything between these two is ours to design.
 
 1. **The SQLite database** and the `/config` + `/metadata` trees it points at.
-   An existing v2.37.2 install opens unchanged, and the TypeScript server can
+   An existing v2.37.2 / v2.38.0 install opens unchanged, and the TypeScript server can
    reopen whatever Go wrote (rollback). Same tables, columns, value formats
    and meaning. No schema change, no migration.
 2. **The client protocol**: the HTTP routes, JSON fields and types, auth flows
    and Socket.IO events that the bundled web client (`.oracle-upstream/client`), the mobile
    apps and documented third-party clients actually use.
 
-`.oracle-upstream/server` (upstream, pinned at `edb1f7ef`) is a reference for what the
+`.oracle-upstream/server` (upstream, pinned at `1430c9fc`) is a reference for what the
 contracts mean. It is not a template. We do not reproduce JavaScript,
 Express or Sequelize behaviour for its own sake.
 
@@ -403,8 +403,10 @@ How a domain package is written. The existing packages are the examples.
 
 ## Persistence details that must not change
 
-- Rollback-journal mode (no WAL), `foreign_keys(1)`, `busy_timeout(5000)`, one
-  connection.
+- WAL mode while running with one writer and up to four read-only connections
+  (plus non-breaking `idx_monstro_*` additive indexes), checkpointed back to
+  rollback-journal (`DELETE`) on clean shutdown so v2.37.2 / v2.38.0 can reopen
+  the file; `foreign_keys(1)`, `busy_timeout(5000)`.
 - A database whose migration version is not the pinned one is refused.
 - Fresh install: the pinned schema, migration rows and default settings are
   created exactly as upstream would.
@@ -412,18 +414,18 @@ How a domain package is written. The existing packages are the examples.
 - Link rows (`bookAuthors`, `bookSeries`) get `createdAt` one millisecond
   apart so read order equals insert order.
 - `metadata.json`, the backup archive layout and the daily log files stay
-  readable by v2.37.2.
+  readable by v2.37.2 / v2.38.0.
 
 ## Testing
 
 Two gates. Neither compares raw JSON bytes blindly with upstream.
 
 1. **Twin-Server Differential Oracle** (`testmachine/oracle/`, run via `make verify` / `make check` / `make oracle` after `make upstream`):
-   boots pinned TypeScript v2.37.2 (`.oracle-upstream/`) and Go (`cmd/monstrobook`)
+   boots pinned TypeScript v2.38.0 (`.oracle-upstream/`) and Go (`cmd/monstrobook`)
    side by side against copies of `testmachine/testdata/install`, and diffs HTTP
    responses/headers/cookies, all 26 SQLite tables + `typeof()`, 3-audience
    Socket.IO (`root`/`listener`/`finisher`), FS/`metadata.json`, outbound
-   HTTP/SMTP stubs, and **bidirectional TS↔Go rollback** (TypeScript v2.37.2
+   HTTP/SMTP stubs, and **bidirectional TS↔Go rollback** (TypeScript v2.38.0
    reopening a Go-written database and vice versa). `make oracle-unit` runs the
    pure-Go differ/mutation tests without booting twin servers.
 2. **Package tests**: each domain tests its routes through its own mux on a

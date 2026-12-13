@@ -62,6 +62,14 @@ func NewStore(ctx context.Context, d *db.DB, getenv func(string) string, backups
 // slices are not shared with the cache or with other callers.
 func (s *Store) Server() Server { return s.server.Load().clone() }
 
+// AllowIframe reads the cached allowIframe flag without cloning the full
+// settings snapshot.
+func (s *Store) AllowIframe() bool { return s.server.Load().AllowIframe }
+
+// AllowedOrigins returns the cached allowedOrigins slice without cloning.
+// Callers must treat the returned slice as read-only.
+func (s *Store) AllowedOrigins() []string { return s.server.Load().AllowedOrigins }
+
 // Reload re-reads the server settings row, for a write made by code that does
 // not use the Store and for a restored database. It does not call OnChange
 // functions.

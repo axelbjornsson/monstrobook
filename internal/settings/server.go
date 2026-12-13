@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+
+	"monstrobook/internal/version"
 )
 
 // Defaults of a fresh server (ServerSettings constructor and the upstream
-// v2.37.2 database init). Version and build number are those of the pinned
+// v2.38.0 database init). Version and build number are those of the pinned
 // upstream release, which the database is compatible with.
 const (
-	defaultVersion     = "2.38.0"
 	defaultBuildNumber = 1
 	defaultLogLevel    = 2 // upstream LogLevel.INFO
 )
@@ -111,7 +112,7 @@ func DefaultServer(backupsDir string) Server {
 			HomeBookshelfView: 1, BookshelfView: 1, PodcastEpisodeSchedule: "0 * * * *",
 			SortingPrefixes: []string{"the", "a"}, DateFormat: "MM/dd/yyyy", TimeFormat: "HH:mm",
 			Language: "en-us", AllowedOrigins: []string{}, LogLevel: defaultLogLevel,
-			Version: defaultVersion, BuildNumber: defaultBuildNumber,
+			Version: version.Server, BuildNumber: defaultBuildNumber,
 			AuthPublic: AuthPublic{ActiveAuthMethods: []string{"local"}, OpenIDSigningAlg: "RS256", OpenIDButtonText: "Login with OpenId"},
 		},
 		AuthPrivate: AuthPrivate{OpenIDMobileRedirectURIs: []string{"audiobookshelf://oauth"}},

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
-# Monstrobook: drop-in Go server implementing the Audiobookshelf v2.37.2
-# protocol & SQLite schema, paired with the official v2.37.2 web client.
+# Monstrobook: drop-in Go server implementing the Audiobookshelf v2.38.0
+# protocol & SQLite schema, paired with the official v2.38.0 web client.
 # Same runtime contract as the stock image: PORT=80, /config, /metadata,
 # SOURCE=docker. Existing installs can switch images and keep their volumes.
 
@@ -14,7 +14,8 @@ FROM ${WEBUI_IMAGE} AS upstream-webui
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build-server
 
 ARG TARGETARCH
-# Git commit shown in the startup log ("Monstrobook v... (build <sha>)").
+# Release version and git commit shown in the startup log ("Monstrobook v... (build <sha>)").
+ARG VERSION=0.1.0
 ARG VCS_REF=dev
 
 WORKDIR /src
@@ -25,14 +26,14 @@ COPY internal ./internal
 RUN --mount=type=cache,target=/go/pkg/mod \
   --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH \
-  go build -trimpath -ldflags "-s -w -X main.buildCommit=${VCS_REF}" -o /out/monstrobook ./cmd/monstrobook
+  go build -trimpath -ldflags "-s -w -X monstrobook/internal/version.Monstrobook=${VERSION} -X main.buildCommit=${VCS_REF}" -o /out/monstrobook ./cmd/monstrobook
 
 ### STAGE 2: Minimal runtime image ###
 FROM alpine:3.22
 
 LABEL org.opencontainers.image.title="Monstrobook" \
-  org.opencontainers.image.description="Drop-in Go server for Audiobookshelf v2.37.2 web & mobile clients" \
-  org.opencontainers.image.source="https://github.com/ppoloskov/audiobookshelf-go" \
+  org.opencontainers.image.description="Drop-in Go server for Audiobookshelf v2.38.0 web & mobile clients" \
+  org.opencontainers.image.source="https://github.com/ppoloskov/monstrobook" \
   org.opencontainers.image.licenses="GPL-3.0"
 
 # Install only runtime dependencies
