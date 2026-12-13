@@ -239,10 +239,32 @@
       "id": "adj-podcast-delete-recalculates-item-size-sqlite",
       "scope": "adjudication",
       "surface": "sqlite",
-      "path_pattern": "libraryItems[*].size",
+      "path_pattern": "libraryItems*.size",
       "ts_expect": "219867",
       "go_expect": "171164",
       "reason": "Upstream PodcastController.removeEpisode leaves libraryItems.size stale on episode deletion; Go recalculates libraryItems.size in the same transaction.",
+      "client_impact": "positive — libraryItems.size reflects remaining files immediately without requiring a rescan"
+    },
+    {
+      "id": "adj-delete-file-recalculates-book-duration-sqlite",
+      "scope": "adjudication",
+      "surface": "sqlite",
+      "step_pattern": "delete-scanned-audio-file-db",
+      "path_pattern": "books*.duration",
+      "ts_expect": "2",
+      "go_expect": "0",
+      "reason": "Upstream LibraryItemController.deleteLibraryFile leaves books.duration stale when deleting an audio file; Go recalculates duration from remaining audioFiles.",
+      "client_impact": "positive — books.duration reflects remaining audio tracks immediately without requiring a rescan"
+    },
+    {
+      "id": "adj-delete-file-recalculates-item-size-sqlite",
+      "scope": "adjudication",
+      "surface": "sqlite",
+      "step_pattern": "delete-scanned-audio-file-db",
+      "path_pattern": "libraryItems*.size",
+      "ts_expect": "16574",
+      "go_expect": "0",
+      "reason": "Upstream LibraryItemController.deleteLibraryFile leaves libraryItems.size stale when deleting a file; Go recalculates size from remaining libraryFiles.",
       "client_impact": "positive — libraryItems.size reflects remaining files immediately without requiring a rescan"
     },
     {

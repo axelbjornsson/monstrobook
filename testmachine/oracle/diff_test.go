@@ -789,6 +789,26 @@ func TestRSSFeedSocketAdminOnlyLedgerRule(t *testing.T) {
 			finding: Finding{Step: "open-item-rss-feed", Surface: "socket", Path: "listener:rss_feed_open", TSValue: "1 events", GoValue: "2 events"},
 			wantAck: false,
 		},
+		{
+			name:    "podcast delete recalculates libraryItems.size",
+			finding: Finding{Step: "open-share-for-cover", Surface: "sqlite", Path: "libraryItems[<id:22>].size", TSValue: "219867", GoValue: "171164"},
+			wantAck: true,
+		},
+		{
+			name:    "delete scanned audio file recalculates book duration",
+			finding: Finding{Step: "delete-scanned-audio-file-db", Surface: "sqlite", Path: "books[<id:26>].duration", TSValue: "2", GoValue: "0"},
+			wantAck: true,
+		},
+		{
+			name:    "delete scanned audio file recalculates item size",
+			finding: Finding{Step: "delete-scanned-audio-file-db", Surface: "sqlite", Path: "libraryItems[<id:25>].size", TSValue: "16574", GoValue: "0"},
+			wantAck: true,
+		},
+		{
+			name:    "edit narrator keeps metadata.json narrators in sync",
+			finding: Finding{Step: "batch-delete-disposable", Surface: "fs", Path: "metadata/items/<id:22>/metadata.json.narrators", TSValue: "len=1", GoValue: "len=0"},
+			wantAck: true,
+		},
 	}
 
 	for _, tc := range cases {
