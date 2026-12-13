@@ -265,6 +265,7 @@ func (h *Hub) Refresh(ctx context.Context, userID string) error {
 	}
 	principal := auth.NewPrincipal(row)
 	var drop []*Socket
+	var unlisten []string // sockets that must stop streaming logs
 	h.mu.Lock()
 	for _, c := range h.clients {
 		if c.user == nil || c.user.ID != userID {
@@ -274,12 +275,20 @@ func (h *Hub) Refresh(ctx context.Context, userID string) error {
 			c.revoked = true
 			if c.socket != nil {
 				drop = append(drop, c.socket)
+				unlisten = append(unlisten, c.socket.ID())
 			}
 			continue
+		}
+		if c.user.IsAdmin() && !principal.IsAdmin() && c.socket != nil {
+			unlisten = append(unlisten, c.socket.ID())
 		}
 		c.user = principal
 	}
 	h.mu.Unlock()
+	// The log sink re-enters h.mu through EmitSocket, so this must run unlocked.
+	for _, id := range unlisten {
+		h.backend().RemoveLogListener(id)
+	}
 	for _, s := range drop {
 		s.Disconnect()
 	}
@@ -291,8 +300,9 @@ func (h *Hub) Refresh(ctx context.Context, userID string) error {
 func (h *Hub) EmitSocket(socketID, event string, payload any) bool {
 	h.mu.RLock()
 	client := h.clients[socketID]
+	revoked := client != nil && client.revoked
 	h.mu.RUnlock()
-	if client == nil || client.socket == nil {
+	if client == nil || client.socket == nil || revoked {
 		return false
 	}
 	return client.socket.Emit(event, payload)
@@ -312,7 +322,7 @@ func (h *Hub) userFor(id string) (*auth.Principal, bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	c := h.clients[id]
-	if c == nil || c.user == nil {
+	if c == nil || c.user == nil || c.revoked {
 		return nil, false
 	}
 	return c.user, true
