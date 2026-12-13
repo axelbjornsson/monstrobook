@@ -158,10 +158,19 @@ func (l *rateLimiter) wait(ctx context.Context) error {
 		l.mu.Unlock()
 		return context.DeadlineExceeded
 	}
-	l.next = target.Add(interval)
+	reservedEnd := target.Add(interval)
+	l.next = reservedEnd
 	wait := target.Sub(now)
 	l.mu.Unlock()
-	return sleepContext(ctx, wait)
+	if err := sleepContext(ctx, wait); err != nil {
+		l.mu.Lock()
+		if l.next.Equal(reservedEnd) {
+			l.next = target
+		}
+		l.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 // audnexus reads books, authors and chapters from the Audnexus API.

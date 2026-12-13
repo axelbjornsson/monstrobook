@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -246,10 +247,13 @@ func (m message) writeToReader(w io.Writer, from, to *mail.Address, attach io.Re
 	if err != nil {
 		return err
 	}
+	// Buffer the attachment file so 57-byte base64 lines do not issue one
+	// read(2) syscall per line on multi-megabyte ebooks.
+	src := bufio.NewReaderSize(attach, 64<<10)
 	// 57 bytes encode to one 76-character base64 line.
 	raw, line := make([]byte, 57), make([]byte, 78)
 	for {
-		n, err := io.ReadFull(attach, raw)
+		n, err := io.ReadFull(src, raw)
 		if n > 0 {
 			encoded := base64.StdEncoding.EncodedLen(n)
 			base64.StdEncoding.Encode(line, raw[:n])

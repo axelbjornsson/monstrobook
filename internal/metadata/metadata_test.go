@@ -926,6 +926,22 @@ func TestAudnexusRateLimiter(t *testing.T) {
 	if err := hn.h.svc.audnexus.limiter.wait(ctx); err == nil {
 		t.Error("expected error from wait on cancelled context")
 	}
+
+	// A wait cancelled while sleeping gives its slot back, so it does not push
+	// later callers out by another interval.
+	lim := &rateLimiter{minInterval: 200 * time.Millisecond}
+	if err := lim.wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	slot := lim.next
+	mid, cancelMid := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancelMid)
+	if err := lim.wait(mid); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait(cancelled mid-sleep) = %v, want context.Canceled", err)
+	}
+	if !lim.next.Equal(slot) {
+		t.Fatalf("cancelled wait kept its slot: next = %v, want %v", lim.next, slot)
+	}
 }
 
 func TestCoverSearchBuiltInProviderErrors(t *testing.T) {
