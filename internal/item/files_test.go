@@ -593,4 +593,31 @@ func TestContentPermissionsAndSingleFileDownloadBoundary(t *testing.T) {
 	if rec := r.request(allowed, "GET", "/api/items/i1/download", "", ""); rec.Code != 404 {
 		t.Fatalf("single file download outside library: %d %q", rec.Code, rec.Body)
 	}
+
+	// Directory download outside library folder must fail with 404.
+	outsideDir := t.TempDir()
+	mustWrite(t, filepath.Join(outsideDir, "secret.txt"), "secret")
+	r.exec(`UPDATE libraryItems SET isFile=0, path=?, relPath='outside' WHERE id='i1'`, outsideDir)
+	if rec := r.request(allowed, "GET", "/api/items/i1/download", "", ""); rec.Code != 404 {
+		t.Fatalf("directory download outside library: %d %q", rec.Code, rec.Body)
+	}
+
+	// Directory download inside library folder must skip symlinks.
+	inLibDir := filepath.Join(dir, "book-dir")
+	mustWrite(t, filepath.Join(inLibDir, "track.mp3"), "audio")
+	if err := os.Symlink(outside, filepath.Join(inLibDir, "leak.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(`UPDATE libraryItems SET isFile=0, path=?, relPath='book-dir' WHERE id='i1'`, inLibDir)
+	rec := r.request(allowed, "GET", "/api/items/i1/download", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("directory download inside library: %d", rec.Code)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatalf("zip decode: %v", err)
+	}
+	if len(zr.File) != 1 || zr.File[0].Name != "track.mp3" {
+		t.Fatalf("zip entries = %v, want only [track.mp3]", zr.File)
+	}
 }

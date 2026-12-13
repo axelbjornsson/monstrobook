@@ -1,11 +1,14 @@
 package library
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -711,5 +714,60 @@ func TestBookStatsChunkedAndEmpty(t *testing.T) {
 	}
 	if len(got.LargestItems) != 10 || got.LargestItems[0].ID != "bulk-item-0519" || got.LargestItems[9].ID != "bulk-item-0510" {
 		t.Fatalf("LargestItems = %+v", got.LargestItems)
+	}
+}
+
+func TestScopeOverflow(t *testing.T) {
+	s := Scope{Page: 3037000500, Limit: 3037000500}
+	if got := s.Offset(); got <= 0 {
+		t.Fatalf("Scope.Offset() overflowed to %d", got)
+	}
+}
+
+func TestLibraryDownloadEnforcesRootsAndSkipsSymlinks(t *testing.T) {
+	r := newRig(t)
+	libDir := t.TempDir()
+	bookDir := filepath.Join(libDir, "book-a")
+	if err := os.MkdirAll(bookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bookDir, "ch1.mp3"), []byte("audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(bookDir, "leak.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	var itemIDs []string
+	if err := r.d.Select(context.Background(), &itemIDs, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 2`, bookLib); err != nil || len(itemIDs) < 2 {
+		t.Fatalf("select items: %v (%d)", err, len(itemIDs))
+	}
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{`UPDATE libraryFolders SET path = ? WHERE libraryId = ?`, []any{libDir, bookLib}},
+		{`UPDATE libraryItems SET path = ? WHERE id = ?`, []any{bookDir, itemIDs[0]}},
+		{`UPDATE libraryItems SET path = ? WHERE id = ?`, []any{outside, itemIDs[1]}},
+	} {
+		if _, err := r.d.Exec(context.Background(), stmt.q, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := r.do("GET", "/api/libraries/"+bookLib+"/download?ids="+itemIDs[0]+","+itemIDs[1], "", "root")
+	if w.Code != http.StatusOK {
+		t.Fatalf("download = %d %s, want 200", w.Code, w.Body)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatalf("zip decode: %v", err)
+	}
+	if len(zr.File) != 1 || zr.File[0].Name != "book-a/ch1.mp3" {
+		t.Fatalf("zip entries = %v, want only [book-a/ch1.mp3]", zr.File)
 	}
 }

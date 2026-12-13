@@ -505,3 +505,23 @@ func TestAnnouncePlaylistsAfterItemDeletion(t *testing.T) {
 		}
 	}
 }
+
+func TestPageOfOverflowAndPlaylistAccessControl(t *testing.T) {
+	items := []int{1, 2, 3}
+	if got := pageOf(items, 3037000500, 3037000500); len(got) != 0 {
+		t.Fatalf("overflowing pageOf = %v, want empty", got)
+	}
+
+	r := newRig(t)
+	r.exec(`UPDATE books SET explicit = 1 WHERE id = 'book-1'`)
+	restricted := principal("owner", false, false, false)
+	if rec := r.doAs(restricted, "POST", "/api/playlists", `{"libraryId":"library-1","name":"Sneaky","items":[{"libraryItemId":"item-1"}]}`); rec.Code != 403 {
+		t.Fatalf("create playlist with explicit item = %d %s, want 403", rec.Code, rec.Body)
+	}
+	// If an explicit item already exists in a user's playlist, GET filters it out.
+	r.playlist("pl-kid", "book-1")
+	rec := r.doAs(restricted, "GET", "/api/playlists/pl-kid", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"items":[]`) {
+		t.Fatalf("GET playlist with explicit item = %d %s, want 200 with empty items", rec.Code, rec.Body)
+	}
+}
