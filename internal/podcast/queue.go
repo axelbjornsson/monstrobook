@@ -265,16 +265,16 @@ func tagEpisodeFile(ctx context.Context, dir, rawPath, target string, d *downloa
 		return err
 	}
 	taggedPath := tagged.Name()
+	// CreateTemp makes the file 0600; downloaded media keeps 0644 like upstream.
+	if err := tagged.Chmod(0o644); err != nil {
+		_ = tagged.Close()
+		_ = os.Remove(taggedPath)
+		return err
+	}
 	_ = tagged.Close()
 	defer os.Remove(taggedPath) // gone after rename or cleanup on error
 
-	rawFile, err := os.Open(rawPath)
-	if err != nil {
-		return err
-	}
-	defer rawFile.Close()
-
-	args := []string{"-y", "-i", "pipe:0", "-c:a", "copy", "-map", "0:a", "-metadata", "podcast=1"}
+	tagArgs := []string{"-c:a", "copy", "-map", "0:a", "-metadata", "podcast=1"}
 	for _, tag := range episodeMetadataTags(d) {
 		val := tag.val
 		if val == "" {
@@ -283,10 +283,36 @@ func tagEpisodeFile(ctx context.Context, dir, rawPath, target string, d *downloa
 		if len(val) > 10000 { // ffmpegHelpers.js:188: clamp very long descriptions
 			val = val[:10000]
 		}
-		args = append(args, "-metadata", tag.key+"="+val)
+		tagArgs = append(tagArgs, "-metadata", tag.key+"="+val)
 	}
-	args = append(args, taggedPath)
-	if err := media.RunWithStdin(ctx, rawFile, args...); err != nil {
+	tagArgs = append(tagArgs, taggedPath)
+
+	// Upstream streams into ffmpeg stdin (pipe:0), which produces slightly
+	// different MP3 duration padding than a seekable file input; keep pipe:0
+	// first for non-MP4 formats to preserve 1-to-1 parity, and read rawPath
+	// directly for MP4/M4A (where a trailing moov atom requires seeking) or
+	// whenever pipe:0 fails.
+	runDirect := func() error {
+		return media.Run(ctx, append([]string{"-y", "-i", rawPath}, tagArgs...)...)
+	}
+	runPipe := func() error {
+		rawFile, err := os.Open(rawPath)
+		if err != nil {
+			return err
+		}
+		defer rawFile.Close()
+		return media.RunWithStdin(ctx, rawFile, append([]string{"-y", "-i", "pipe:0"}, tagArgs...)...)
+	}
+	ext := strings.ToLower(filepath.Ext(target))
+	switch ext {
+	case ".m4a", ".mp4", ".m4b", ".mov":
+		err = runDirect()
+	default:
+		if err = runPipe(); err != nil && ctx.Err() == nil {
+			err = runDirect()
+		}
+	}
+	if err != nil {
 		slog.Warn("podcast: ffmpeg episode tag failed, falling back to raw download", "episode", d.title(), "error", err)
 		return err
 	}

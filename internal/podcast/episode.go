@@ -182,6 +182,10 @@ func (h *Handler) trimOldest(ctx context.Context, it *item.Item, justAdded strin
 		if ep.ID == justAdded || file.Metadata.Path == "" {
 			continue
 		}
+		if !pathInDir(file.Metadata.Path, db.Val(it.Path)) {
+			slog.Warn("podcast: refusing to remove oldest episode file outside item directory", "path", file.Metadata.Path, "itemDir", db.Val(it.Path))
+			continue
+		}
 		unignore := h.ignoreWatch(db.Val(it.Path))
 		defer unignore()
 		if err := os.Remove(file.Metadata.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -217,7 +221,10 @@ func (h *Handler) deleteEpisode(ctx context.Context, it *item.Item, episodeID, i
 		if err := h.db.Get(ctx, &stored, `SELECT libraryFiles FROM libraryItems WHERE id=?`, it.ID); err != nil {
 			return err
 		}
-		files := slices.DeleteFunc(stored.V, func(f db.LibraryFile) bool { return f.Ino == ino })
+		files := stored.V
+		if ino != "" { // an empty ino must not match every file whose stat failed at scan time
+			files = slices.DeleteFunc(files, func(f db.LibraryFile) bool { return f.Ino == ino })
+		}
 		now := db.Now()
 		row := db.LibraryItem{ID: it.ID, UpdatedAt: now}
 		row.LibraryFiles.V = nonNilFiles(files)
@@ -446,6 +453,8 @@ func (h *Handler) removeEpisode(w http.ResponseWriter, r *http.Request, it *item
 	file := ep.AudioFile.V
 	if r.URL.Query().Get("hard") == "1" && file.Metadata.Path != "" {
 		if pathInDir(file.Metadata.Path, db.Val(it.Path)) {
+			unignore := h.ignoreWatch(db.Val(it.Path))
+			defer unignore()
 			if err := os.Remove(file.Metadata.Path); err != nil {
 				slog.Warn("podcast: hard delete episode file", "path", file.Metadata.Path, "error", err)
 			}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"monstrobook/internal/config"
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/events"
 	"monstrobook/internal/filterdata"
 	"monstrobook/internal/item"
 	"monstrobook/internal/settings"
@@ -1106,5 +1108,130 @@ func TestSetWatchIgnoreWrapsEachEpisodeDownload(t *testing.T) {
 		t.Fatal("ignoreWatch returned nil unignore func")
 	} else {
 		unignore()
+	}
+}
+
+func TestTagEpisodeFileReadsSeekableInput(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "in.wav")
+	if err := os.WriteFile(wav, testToneWAV(1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// ffmpeg writes the moov atom at the end of an MP4, which it cannot read from a pipe.
+	raw := filepath.Join(dir, "raw.m4a")
+	if out, err := exec.CommandContext(context.Background(), "ffmpeg", "-y", "-i", wav, "-c:a", "aac", raw).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v\n%s", err, out)
+	}
+	target := filepath.Join(dir, "tagged.m4a")
+	d := &download{item: &item.Item{Podcast: &item.Podcast{}}, episode: feedEpisode{Title: "Trailing moov"}}
+	if err := tagEpisodeFile(context.Background(), dir, raw, target, d); err != nil {
+		t.Fatalf("tagEpisodeFile: %v", err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o644 {
+		t.Errorf("tagged mode = %o, want 644", mode)
+	}
+}
+
+func TestDeleteEpisodeIgnoresEmptyIno(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	var files db.JSON[[]db.LibraryFile]
+	if err := r.d.Get(ctx, &files, `SELECT libraryFiles FROM libraryItems WHERE id=?`, testItem); err != nil {
+		t.Fatal(err)
+	}
+	files.V[0].Ino, files.V[1].Ino = "", ""
+	encoded, err := json.Marshal(files.V)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sql(t, `UPDATE libraryItems SET libraryFiles=? WHERE id=?`, string(encoded), testItem)
+	it, err := r.h.load(ctx, testItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ino := files.V[2].Ino
+	if err := r.h.deleteEpisode(ctx, it, testEpisode, ino); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Get(ctx, &files, `SELECT libraryFiles FROM libraryItems WHERE id=?`, testItem); err != nil {
+		t.Fatal(err)
+	}
+	if len(files.V) != 3 {
+		t.Errorf("libraryFiles after delete = %d, want 3", len(files.V))
+	}
+	// An empty ino must not drop the entries that have no inode.
+	if err := r.h.deleteEpisode(ctx, it, testEpisode, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Get(ctx, &files, `SELECT libraryFiles FROM libraryItems WHERE id=?`, testItem); err != nil {
+		t.Fatal(err)
+	}
+	if len(files.V) != 3 {
+		t.Errorf("libraryFiles after empty-ino delete = %d, want 3", len(files.V))
+	}
+}
+
+func TestTrimOldestRefusesPathsOutsideItemDir(t *testing.T) {
+	r := newRig(t)
+	outside := filepath.Join(t.TempDir(), "outside.mp3")
+	if err := os.WriteFile(outside, []byte("keep-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.sql(t, `UPDATE podcasts SET maxEpisodesToKeep=2 WHERE id=?`, testPod)
+	r.sql(t, `UPDATE podcastEpisodes SET audioFile=json_set(audioFile,'$.metadata.path',?)`, outside)
+	it, err := r.h.load(context.Background(), testItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.h.trimOldest(context.Background(), it, "just-added"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("file outside item dir was removed: %v", err)
+	}
+}
+
+func TestHardDeleteIgnoresWatcher(t *testing.T) {
+	r := newRig(t)
+	inside := filepath.Join(r.root, "inside.mp3")
+	if err := os.WriteFile(inside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.sql(t, `UPDATE podcastEpisodes SET audioFile=json_set(audioFile,'$.metadata.path',?) WHERE id=?`, inside, testEpisode)
+	var ignored, released int
+	r.h.SetWatchIgnore(func(string) func() {
+		ignored++
+		return func() { released++ }
+	})
+	if w := r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode+"?hard=1", ""); w.Code != 200 {
+		t.Fatalf("delete = %d %s", w.Code, w.Body)
+	}
+	if ignored != 1 || released != 1 {
+		t.Errorf("watchIgnore calls = %d, release = %d, want 1/1", ignored, released)
+	}
+}
+
+func TestImportOPMLStopsAfterShutdown(t *testing.T) {
+	r := newRig(t)
+	r.h.Close()
+	r.h.importOPML(opmlCreateRequest{Feeds: []string{"http://127.0.0.1:1/a", "http://127.0.0.1:1/b"}, LibraryID: testLib, FolderID: testFolder}, r.root, events.NewTask("t", "opml-import", struct{}{}))
+	for {
+		select {
+		case n := <-r.notes:
+			t.Fatalf("unexpected failure note after shutdown: %s", n.event)
+		case e := <-r.events:
+			if e.event == "task_started" {
+				t.Fatalf("unexpected task started after shutdown")
+			}
+		default:
+			return
+		}
 	}
 }
