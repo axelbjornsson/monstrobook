@@ -1,15 +1,21 @@
 package media
 
 import (
+	"errors"
 	"image"
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// ErrImageTooLarge reports a source image whose pixel count exceeds the
+// resize limit.
+var ErrImageTooLarge = errors.New("image dimensions too large")
 
 const (
 	resizeWeightBits  = 16
@@ -23,35 +29,58 @@ const (
 // encoders with a separable bilinear/area-averaging filter. It matches ffmpeg
 // `-vf scale=W:H` dimension semantics and returns false on unsupported formats,
 // invalid dimensions, or I/O/codec errors so the caller can fall back to ffmpeg.
-func resizeImageNative(input, output string, width, height int) bool {
+// A source over resizeMaxPixels is an error, not a fallback: ffmpeg would
+// decode the same decompression bomb.
+func resizeImageNative(input, output string, width, height int) (bool, error) {
 	if width <= 0 && height <= 0 {
-		return false
-	}
-
-	ext := strings.ToLower(filepath.Ext(output))
-	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
-		return false
+		return false, nil
 	}
 
 	f, err := os.Open(input)
 	if err != nil {
-		return false
+		return false, nil
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return false, nil
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > resizeMaxPixels {
+		return false, ErrImageTooLarge
+	}
+	// Check scaled output dimensions before the ext check and before decoding:
+	// an extreme-aspect source (e.g. 1x50000) requested at width=4096, height=-1
+	// would otherwise hand an enormous resize to ffmpeg for webp outputs.
+	dstW, dstH := scaledDimensions(cfg.Width, cfg.Height, width, height)
+	if dstW > 0 && dstH > 0 && int64(dstW)*int64(dstH) > resizeMaxPixels {
+		return false, ErrImageTooLarge
+	}
+	// Only jpg/png outputs are encoded natively; other outputs (webp) go to
+	// ffmpeg, but the source and destination size checks above still apply.
+	ext := strings.ToLower(filepath.Ext(output))
+	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
+		return false, nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false, nil
 	}
 	src, _, err := image.Decode(f)
-	_ = f.Close() // read-only decode finished
 	if err != nil {
-		return false
+		return false, nil
 	}
 
 	srcBounds := src.Bounds()
 	srcW, srcH := srcBounds.Dx(), srcBounds.Dy()
 	if srcW <= 0 || srcH <= 0 {
-		return false
+		return false, nil
 	}
 
-	dstW, dstH := scaledDimensions(srcW, srcH, width, height)
-	if dstW <= 0 || dstH <= 0 || int64(dstW)*int64(dstH) > resizeMaxPixels {
-		return false
+	dstW, dstH = scaledDimensions(srcW, srcH, width, height)
+	if dstW <= 0 || dstH <= 0 {
+		return false, nil
+	}
+	if int64(dstW)*int64(dstH) > resizeMaxPixels {
+		return false, ErrImageTooLarge
 	}
 
 	var dst image.Image
@@ -77,7 +106,7 @@ func resizeImageNative(input, output string, width, height int) bool {
 		dst = &image.RGBA{Pix: pix, Stride: dstW * 4, Rect: image.Rect(0, 0, dstW, dstH)}
 	}
 
-	return writeEncodedAtomic(output, ext, dst)
+	return writeEncodedAtomic(output, ext, dst), nil
 }
 
 func scaledDimensions(srcW, srcH, width, height int) (int, int) {

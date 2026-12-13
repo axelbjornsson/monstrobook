@@ -39,6 +39,8 @@ rewrite (`git log 7051b3e5..HEAD`).
 - A file delete changes the database before the disk.
 - Cover uploads are capped at 64 MiB; uploads and backup uploads at 20 GiB;
   cover and author image downloads at 10 MiB.
+- Resizing a cover or author image whose dimensions exceed 100 megapixels
+  returns 500 instead of decoding it.
 - Raw covers are served only from library folders and the item metadata folder.
 - Custom metadata providers go through the SSRF guard.
 - One deletion implementation (in `item`) serves item, library, library-issues
