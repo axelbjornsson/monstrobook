@@ -167,6 +167,10 @@ func (m *Manager) reopen(dbPath string) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	if err := database.Tune(context.Background()); err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("tune database: %w", err)
+	}
 	rt, err := m.launch(database)
 	if err != nil {
 		_ = database.Close() // the launch error is the one to report

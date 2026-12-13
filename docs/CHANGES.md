@@ -106,6 +106,8 @@ rewrite (`git log 7051b3e5..HEAD`).
 
 - A settings PATCH value of the wrong type is a 400.
 - An invalid backup cron expression no longer stops the server.
+- Uploading a backup whose filename collides with another backup assigns a
+  numbered filename instead of overwriting it.
 
 ## Realtime
 

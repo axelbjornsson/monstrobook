@@ -2,10 +2,12 @@ package backup
 
 import (
 	"archive/zip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -54,10 +56,20 @@ func (l *limitWriter) Write(p []byte) (int, error) {
 // writeArchive creates the zip of b: the database snapshot, the item and author
 // metadata folders and the details file upstream reads back. When maxBytes is
 // positive, writing stops mid-stream with errBackupTooLarge as soon as the
-// output would exceed maxBytes, and any partial archive file is removed.
-func writeArchive(b Backup, snapshot, itemsDir, authorsDir string, maxBytes int64) error {
-	out, err := os.Create(b.FullPath)
+// output would exceed maxBytes. The archive is built in a temporary file beside
+// b.FullPath (its name does not end in extension, so it is never indexed) and
+// renamed into place when complete: a failure or cancellation removes the
+// temporary file and leaves an existing archive of the same name intact.
+func writeArchive(ctx context.Context, b Backup, snapshot, itemsDir, authorsDir string, maxBytes int64) error {
+	out, err := os.CreateTemp(filepath.Dir(b.FullPath), ".backup-*.tmp")
 	if err != nil {
+		return err
+	}
+	tmp := out.Name()
+	// CreateTemp makes the file 0600; archives keep os.Create's usual mode.
+	if err := out.Chmod(0o644); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	var dst io.Writer = out
@@ -66,6 +78,9 @@ func writeArchive(b Backup, snapshot, itemsDir, authorsDir string, maxBytes int6
 	}
 	zw := zip.NewWriter(dst)
 	add := func(path, name string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		f, err := os.Open(path)
 		if err != nil {
 			return err
@@ -89,6 +104,16 @@ func writeArchive(b Backup, snapshot, itemsDir, authorsDir string, maxBytes int6
 			case d.IsDir():
 				_, err = zw.Create(name + "/" + rel + "/")
 				return err
+			case d.Type()&fs.ModeSymlink != 0:
+				// A link to a regular file is archived as that file; a dangling
+				// link or a link to a directory would abort the whole backup.
+				if info, statErr := os.Stat(filepath.Join(root, rel)); statErr != nil || !info.Mode().IsRegular() {
+					slog.Warn("[BackupManager] Skipping symlink without a regular file target", "path", filepath.Join(root, rel), "error", statErr)
+					return nil
+				}
+			case !d.Type().IsRegular():
+				slog.Warn("[BackupManager] Skipping special file", "path", filepath.Join(root, rel))
+				return nil
 			}
 			return add(filepath.Join(root, rel), name+"/"+rel)
 		})
@@ -112,11 +137,15 @@ func writeArchive(b Backup, snapshot, itemsDir, authorsDir string, maxBytes int6
 	}
 	if err != nil {
 		_ = out.Close()
-		_ = os.Remove(b.FullPath)
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err = errors.Join(zw.Close(), out.Close()); err != nil {
-		_ = os.Remove(b.FullPath)
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err = os.Rename(tmp, b.FullPath); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	return nil

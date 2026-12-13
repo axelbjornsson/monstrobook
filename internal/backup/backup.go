@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -48,8 +49,14 @@ type Handler struct {
 
 	maxExtractBytes int64 // test override for apply extraction cap; 0 uses maxArchiveBytes
 
+	ctx    context.Context // scheduled backups run under it; Close cancels it
+	cancel context.CancelFunc
+
 	mu          sync.Mutex // guards the fields below
 	dir         string     // the folder the archives live in
+	applied     bool       // configure has indexed appliedDir and set up appliedSchedule
+	appliedDir  string     // the effective folder the index was last read from
+	appliedSpec string     // the trimmed schedule last set up
 	backups     []Backup   // sorted by CreatedAt
 	cron        *cron.Cron
 	closed      bool
@@ -63,7 +70,9 @@ type Handler struct {
 // emit does nothing; restore is required for the apply route.
 func New(store *settings.Store, cfg config.Config, getenv func(string) string, emit events.Emitter, notify Notify, restore Restore) (*Handler, error) {
 	h := &Handler{settings: store, cfg: cfg, emit: emit, getenv: getenv, notify: notify, restore: restore}
+	h.ctx, h.cancel = context.WithCancel(context.Background())
 	if err := h.configure(store.Server()); err != nil {
+		h.cancel()
 		return nil, err
 	}
 	store.OnChange(func(server settings.Server) {
@@ -77,6 +86,7 @@ func New(store *settings.Store, cfg config.Config, getenv func(string) string, e
 // Close stops the schedule, waiting for any in-flight configure or running
 // scheduled backup.
 func (h *Handler) Close() {
+	h.cancel() // before the lock: a running scheduled backup must not hold Close up
 	h.configureMu.Lock()
 	defer h.configureMu.Unlock()
 	h.mu.Lock()
@@ -94,8 +104,9 @@ func (h *Handler) Close() {
 }
 
 // configure follows the server settings: backup folder (re-read when it
-// changes) and schedule (restarted). An invalid schedule is logged and leaves
-// automatic backups off.
+// changes) and schedule (restarted when it changes). Settings that change
+// neither leave the index and the cron untouched. An invalid schedule is
+// logged and leaves automatic backups off.
 func (h *Handler) configure(server settings.Server) error {
 	h.configureMu.Lock()
 	defer h.configureMu.Unlock()
@@ -109,27 +120,37 @@ func (h *Handler) configure(server settings.Server) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create backup directory: %w", err)
 	}
+	spec := strings.TrimSpace(string(server.BackupSchedule))
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		return nil
 	}
+	dirChanged := !h.applied || dir != h.appliedDir
+	if !dirChanged && spec == h.appliedSpec {
+		h.mu.Unlock()
+		return nil
+	}
 	previous := h.cron
-	h.cron, h.dir = nil, dir
+	h.cron, h.dir, h.applied = nil, dir, false
 	h.mu.Unlock()
 	if previous != nil {
 		<-previous.Stop().Done()
 	}
-	if err := h.reload(dir); err != nil {
-		return err
+	if dirChanged {
+		if err := h.reload(dir); err != nil {
+			return err
+		}
 	}
-	spec := strings.TrimSpace(string(server.BackupSchedule))
+	h.mu.Lock()
+	h.applied, h.appliedDir, h.appliedSpec = true, dir, spec
+	h.mu.Unlock()
 	if spec == "" {
 		slog.Info("[BackupManager] Auto Backups are disabled") // BackupManager.js:77
 		return nil
 	}
 	c := cronspec.New()
-	if _, err := c.AddFunc(spec, func() { _, _ = h.Create(context.Background()) }); err != nil {
+	if _, err := c.AddFunc(spec, func() { _, _ = h.Create(h.ctx) }); err != nil {
 		slog.Error("[BackupManager] invalid backup schedule, automatic backups stay off", "schedule", spec, "error", err)
 		return nil
 	}
@@ -225,6 +246,10 @@ func (h *Handler) Create(ctx context.Context) (Backup, error) {
 	slog.Info("[BackupManager] Running Backup") // BackupManager.js:335
 	b, removed, err := h.create(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) && h.ctx.Err() != nil {
+			slog.Info("[BackupManager] Backup canceled: shutting down", "error", err)
+			return Backup{}, err
+		}
 		slog.Error("[BackupManager] Backup Failed", "error", err) // BackupManager.js:356
 		h.notifyEvent(ctx, "onBackupFailed", map[string]any{"errorMsg": err.Error()})
 		return Backup{}, err
@@ -267,8 +292,7 @@ func (h *Handler) create(ctx context.Context) (Backup, bool, error) {
 			maxBytes = max(1, int64(limit))
 		}
 	}
-	if err := writeArchive(b, snapshot, dirs.Items, dirs.Authors, maxBytes); err != nil {
-		_ = os.Remove(b.FullPath)
+	if err := writeArchive(ctx, b, snapshot, dirs.Items, dirs.Authors, maxBytes); err != nil {
 		return Backup{}, false, err
 	}
 	info, err := os.Stat(b.FullPath)
