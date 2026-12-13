@@ -94,7 +94,7 @@ func (h *Handler) Close() {
 		<-c.Stop().Done()
 	}
 	h.createMu.Lock()
-	h.createMu.Unlock() // wait for any in-flight Create() to finish
+	h.createMu.Unlock() //nolint:staticcheck // SA2001: barrier waiting for any in-flight Create() to finish
 }
 
 // configure follows the server settings: backup folder (re-read when it

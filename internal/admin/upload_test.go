@@ -49,7 +49,7 @@ func TestUploadRejectsEmptySanitizedTitleAndWritesAtomically(t *testing.T) {
 	if err := req.ParseMultipartForm(1 << 20); err != nil {
 		t.Fatal(err)
 	}
-	defer req.MultipartForm.RemoveAll()
+	defer func() { _ = req.MultipartForm.RemoveAll() }()
 	hdr := req.MultipartForm.File["file"][0]
 
 	missingDir := filepath.Join(root, "does-not-exist", "bad.mp3")

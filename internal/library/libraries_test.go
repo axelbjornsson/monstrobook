@@ -824,7 +824,6 @@ func TestDeleteLibraryCleansPolymorphicFeedsAndAuthorImages(t *testing.T) {
 	imageCache := t.TempDir()
 	r.h.deps.ImageCacheDir = imageCache
 	authorImg := filepath.Join(t.TempDir(), "author.jpg")
-	cachedImg := filepath.Join(imageCache, "")
 
 	var authorID, seriesID, colID string
 	if err := r.d.Get(context.Background(), &authorID, `SELECT id FROM authors WHERE libraryId = ? LIMIT 1`, bookLib); err != nil {
@@ -835,7 +834,7 @@ func TestDeleteLibraryCleansPolymorphicFeedsAndAuthorImages(t *testing.T) {
 	}
 	colID = "col-del-lib"
 	now := "2024-01-01 00:00:00.000 +00:00"
-	cachedImg = filepath.Join(imageCache, authorID+"_400.jpeg")
+	cachedImg := filepath.Join(imageCache, authorID+"_400.jpeg")
 	if err := os.WriteFile(authorImg, []byte("img"), 0o600); err != nil {
 		t.Fatal(err)
 	}
