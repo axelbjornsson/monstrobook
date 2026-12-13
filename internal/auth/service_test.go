@@ -569,3 +569,22 @@ func TestRateLimiterCapsClients(t *testing.T) {
 		t.Fatalf("clients map size = %d, want %d", len(l.clients), maxLimiterClients)
 	}
 }
+
+func TestInvalidateUserSessionsKeepsOnlyUsableSessions(t *testing.T) {
+	s, d, mux := newService(t, nil)
+	ctx := t.Context()
+	for name, setup := range map[string]string{
+		"expired session":      `UPDATE sessions SET expiresAt = '2000-01-01 00:00:00.000 +00:00'`,
+		"grace window elapsed": `UPDATE sessions SET lastRefreshToken = refreshToken, refreshToken = 'rotated', lastRefreshTokenExpiresAt = '2000-01-01 00:00:00.000 +00:00'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, current := loginTokens(t, mux)
+			loginTokens(t, mux)
+			mustExec(t, d, setup+` WHERE refreshToken = ?`, current)
+			access, refresh, err := s.InvalidateUserSessions(ctx, listenerID, current)
+			if err != nil || access != "" || refresh != "" || count(t, d, `SELECT COUNT(*) FROM sessions`) != 0 {
+				t.Fatalf("got %q %q %v, want every session dropped", access, refresh, err)
+			}
+		})
+	}
+}
