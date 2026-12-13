@@ -32,6 +32,7 @@ func (l *Logger) OpenFiles(logsDir string, keep int) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.files.close()
 	l.files = fileSink{dir: logsDir, keep: keep}
 	if keep <= 0 {
 		l.files.keep = 7
@@ -48,6 +49,16 @@ func (l *Logger) OpenFiles(logsDir string, keep int) error {
 	}
 	l.ring = l.ring[max(0, len(l.ring)-ringSize):]
 	return nil
+}
+
+// SetDailyLogsToKeep updates the daily log retention count for subsequent rollovers.
+func (l *Logger) SetDailyLogsToKeep(keep int) {
+	if keep <= 0 {
+		keep = 7
+	}
+	l.mu.Lock()
+	l.files.keep = keep
+	l.mu.Unlock()
 }
 
 // Close closes the files; a later entry reopens today's.

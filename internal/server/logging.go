@@ -15,5 +15,6 @@ func ApplyLoggingSettings(server settings.Server) (dailyLogsToKeep int) {
 	if level := logging.Level(server.LogLevel); level != 0 && level != l.Level() {
 		l.SetLevel(level)
 	}
+	l.SetDailyLogsToKeep(server.LoggerDailyLogsToKeep)
 	return server.LoggerDailyLogsToKeep
 }

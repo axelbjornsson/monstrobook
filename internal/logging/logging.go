@@ -137,6 +137,13 @@ func (l *Logger) RemoveListener(socketID string) {
 	l.mu.Unlock()
 }
 
+// ClearListeners removes all registered log listeners (e.g. on backup restore).
+func (l *Logger) ClearListeners() {
+	l.mu.Lock()
+	clear(l.listeners)
+	l.mu.Unlock()
+}
+
 // Entries returns a copy of the last 5000 entries of the current day, oldest
 // first; never nil.
 func (l *Logger) Entries() []Entry {

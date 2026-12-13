@@ -32,11 +32,26 @@ type Backend interface {
 	Actions
 }
 
+type clientState uint8
+
+const (
+	clientUnauthenticated clientState = iota
+	clientAuthenticated
+	clientRevoked
+)
+
 type client struct {
 	socket      *Socket
-	user        *auth.Principal // nil until the socket authenticated
-	revoked     bool            // the user was deleted or deactivated; the socket receives nothing
+	state       clientState
+	user        *auth.Principal // non-nil only when state == clientAuthenticated (or revoked snapshot)
 	connectedAt time.Time
+}
+
+func (c *client) activeUser() (*auth.Principal, bool) {
+	if c == nil || c.state != clientAuthenticated || c.user == nil {
+		return nil, false
+	}
+	return c.user, true
 }
 
 // Hub owns one or two Socket.IO servers: the legacy /socket.io path and, when
@@ -44,8 +59,11 @@ type client struct {
 type Hub struct {
 	backend func() Backend
 
-	mu      sync.RWMutex
-	clients map[string]*client
+	mu       sync.RWMutex
+	clients  map[string]*client
+	authGen  uint64
+	resetGen uint64
+	userGen  map[string]uint64
 
 	paths        []string
 	pingInterval time.Duration
@@ -64,6 +82,7 @@ func New(cfg config.Config, backend func() Backend) *Hub {
 	h := &Hub{
 		backend: backend,
 		clients: make(map[string]*client), conns: make(map[*conn]struct{}),
+		userGen:      make(map[string]uint64),
 		pingInterval: defaultPingInterval, pingTimeout: defaultPingTimeout,
 		paths: []string{"/socket.io"},
 	}
@@ -222,18 +241,19 @@ func (h *Hub) Emit(userID, event string, payload any) {
 	h.mu.RLock()
 	var send []delivery
 	for _, c := range h.clients {
-		if c.user == nil || c.revoked || c.socket == nil {
+		user, ok := c.activeUser()
+		if !ok || c.socket == nil {
 			continue
 		}
 		allowed := false
 		userPayload := payload
 		switch userID {
 		case events.AllUsers:
-			userPayload, allowed = payloadForUser(c.user, payload)
+			userPayload, allowed = payloadForUser(user, payload)
 		case events.Admins:
-			allowed = c.user.IsAdmin()
+			allowed = user.IsAdmin()
 		default:
-			allowed = c.user.ID == userID
+			allowed = user.ID == userID
 		}
 		if allowed {
 			send = append(send, delivery{c, userPayload})
@@ -266,12 +286,15 @@ func (h *Hub) Refresh(ctx context.Context, userID string) error {
 	principal := auth.NewPrincipal(row)
 	var drop []*Socket
 	h.mu.Lock()
+	h.authGen++
+	h.userGen[userID] = h.authGen
 	for _, c := range h.clients {
-		if c.user == nil || c.user.ID != userID {
+		user, ok := c.activeUser()
+		if !ok || user.ID != userID {
 			continue
 		}
 		if gone || !bool(row.IsActive) {
-			c.revoked = true
+			c.state = clientRevoked
 			if c.socket != nil {
 				drop = append(drop, c.socket)
 			}
@@ -284,6 +307,29 @@ func (h *Hub) Refresh(ctx context.Context, userID string) error {
 		s.Disconnect()
 	}
 	return nil
+}
+
+// ResetAuth revokes and disconnects all authenticated sockets (e.g. after a
+// backup restore replaces the database and user table).
+func (h *Hub) ResetAuth() {
+	var drop []*Socket
+	h.mu.Lock()
+	h.authGen++
+	h.resetGen = h.authGen
+	clear(h.userGen)
+	for _, c := range h.clients {
+		if c.state == clientAuthenticated {
+			c.state = clientRevoked
+			c.user = nil
+			if c.socket != nil {
+				drop = append(drop, c.socket)
+			}
+		}
+	}
+	h.mu.Unlock()
+	for _, s := range drop {
+		s.Disconnect()
+	}
 }
 
 // EmitSocket sends one event to one socket, authenticated or not. It reports
@@ -311,11 +357,7 @@ func (h *Hub) requireAdmin(id, eventName string) bool {
 func (h *Hub) userFor(id string) (*auth.Principal, bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	c := h.clients[id]
-	if c == nil || c.user == nil {
-		return nil, false
-	}
-	return c.user, true
+	return h.clients[id].activeUser()
 }
 
 // UsersOnline returns the deduplicated connected-user list in the shape sent
@@ -329,11 +371,11 @@ func (h *Hub) UsersOnline() []OnlineUser {
 	}
 	online := make(map[string]userCount)
 	for _, c := range h.clients {
-		if c.user != nil {
-			entry := online[c.user.ID]
-			entry.user = c.user
+		if user, ok := c.activeUser(); ok {
+			entry := online[user.ID]
+			entry.user = user
 			entry.connections++
-			online[c.user.ID] = entry
+			online[user.ID] = entry
 		}
 	}
 	h.mu.RUnlock()

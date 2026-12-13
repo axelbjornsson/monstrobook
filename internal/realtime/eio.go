@@ -113,29 +113,37 @@ func (c *conn) send(packet string) bool {
 	case c.out <- packet:
 		return true
 	default:
-		slog.Warn("[SocketAuthority] Socket send buffer full, closing connection")
-		c.abort("transport error")
+		if c.abort("transport error") {
+			slog.Warn("[SocketAuthority] Socket send buffer full, closing connection")
+		}
 		return false
 	}
 }
 
 // close ends the connection once; the first reason wins. Queued packets are
-// flushed by the writer before the WebSocket closes.
-func (c *conn) close(reason string) {
+// flushed by the writer before the WebSocket closes. It reports whether this
+// call performed the close transition.
+func (c *conn) close(reason string) bool {
+	closed := false
 	c.once.Do(func() {
 		c.mu.Lock()
 		c.reason = reason
 		c.mu.Unlock()
 		close(c.done)
+		closed = true
 	})
+	return closed
 }
 
-func (c *conn) abort(reason string) {
-	c.close(reason)
+func (c *conn) abort(reason string) bool {
+	closed := c.close(reason)
 	c.mu.Lock()
 	c.aborted = true
-	_ = c.ws.SetWriteDeadline(time.Now())
+	if c.ws != nil {
+		_ = c.ws.SetWriteDeadline(time.Now())
+	}
 	c.mu.Unlock()
+	return closed
 }
 
 func (c *conn) closeReason() string {

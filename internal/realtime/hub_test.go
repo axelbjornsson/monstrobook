@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -571,5 +572,63 @@ func TestHubCloseDrainsActiveServeConn(t *testing.T) {
 
 	if !authDone.Load() || !disconnectDone.Load() {
 		t.Fatalf("callbacks did not finish before Hub.Close returned: auth=%v disconnect=%v", authDone.Load(), disconnectDone.Load())
+	}
+}
+
+func TestFullBufferLogListenerDoesNotRecurse(t *testing.T) {
+	c := &conn{
+		out:  make(chan string, 1),
+		done: make(chan struct{}),
+	}
+	c.out <- "full"
+
+	orig := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	var sinkCalls atomic.Int32
+	slog.SetDefault(slog.New(reentrantTestHandler{onWarn: func() {
+		sinkCalls.Add(1)
+		c.send("log-entry")
+	}}))
+
+	if c.send("overflow") {
+		t.Fatal("send on full buffer should return false")
+	}
+	if sinkCalls.Load() != 1 {
+		t.Fatalf("sinkCalls = %d, want 1", sinkCalls.Load())
+	}
+}
+
+type reentrantTestHandler struct {
+	onWarn func()
+}
+
+func (h reentrantTestHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h reentrantTestHandler) Handle(context.Context, slog.Record) error {
+	h.onWarn()
+	return nil
+}
+func (h reentrantTestHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h reentrantTestHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestRevokedClientAndResetAuthEnforced(t *testing.T) {
+	srv := testServer(t)
+	alice, aliceID := connect(t, srv.url)
+	login(t, alice, "tok-alice")
+
+	if _, ok := srv.hub.userFor(aliceID); !ok {
+		t.Fatal("expected authenticated user before ResetAuth")
+	}
+	if len(srv.hub.UsersOnline()) != 1 {
+		t.Fatalf("UsersOnline = %d, want 1", len(srv.hub.UsersOnline()))
+	}
+
+	srv.hub.ResetAuth()
+
+	if _, ok := srv.hub.userFor(aliceID); ok {
+		t.Fatal("userFor returned user after ResetAuth")
+	}
+	if len(srv.hub.UsersOnline()) != 0 {
+		t.Fatalf("UsersOnline = %d after ResetAuth, want 0", len(srv.hub.UsersOnline()))
 	}
 }

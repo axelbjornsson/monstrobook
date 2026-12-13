@@ -61,6 +61,9 @@ func (h *Hub) handleAuth(s *Socket, raw any) {
 		s.Emit("auth_failed", authFailed{"Invalid token"})
 		return
 	}
+	h.mu.RLock()
+	startGen := h.authGen
+	h.mu.RUnlock()
 	// The initial HTTP request may already have ended by the time the
 	// Socket.IO auth event arrives. Give auth a connection-independent context.
 	request = request.Clone(context.Background())
@@ -96,9 +99,14 @@ func (h *Hub) handleAuth(s *Socket, raw any) {
 	}
 	// The upstream save must complete before init is emitted. Preserve that
 	// ordering and leave the socket unauthenticated when the write fails.
+	database := backend.DB()
+	if database == nil {
+		s.Emit("auth_failed", authFailed{"Server unavailable"})
+		return
+	}
 	now := db.Now()
 	writeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_, err = backend.DB().Exec(writeCtx, `UPDATE users SET lastSeen = ?, updatedAt = ? WHERE id = ?`, now, now, user.ID)
+	_, err = database.Exec(writeCtx, `UPDATE users SET lastSeen = ?, updatedAt = ? WHERE id = ?`, now, now, user.ID)
 	cancel()
 	if err != nil {
 		slog.Error(fmt.Sprintf("[SocketAuthority] Failed to update lastSeen for user %q: %v", db.Val(user.Username), err))
@@ -106,12 +114,22 @@ func (h *Hub) handleAuth(s *Socket, raw any) {
 	}
 	user.LastSeen = now // the principal is ours until it is stored below
 	var previous *auth.Principal
+	stale := false
 	h.mu.Lock()
-	if c := h.clients[s.ID()]; c != nil {
-		previous = c.user
-		c.user, c.revoked = user, false
+	if h.resetGen > startGen || h.userGen[user.ID] > startGen {
+		stale = true
+	} else if c := h.clients[s.ID()]; c != nil && c.state != clientRevoked {
+		if c.state == clientAuthenticated {
+			previous = c.user
+		}
+		c.user = user
+		c.state = clientAuthenticated
 	}
 	h.mu.Unlock()
+	if stale {
+		s.Emit("auth_failed", authFailed{"Invalid user"})
+		return
+	}
 	// SocketAuthority.js:336-345
 	if previous != nil {
 		if previous.ID == user.ID {
