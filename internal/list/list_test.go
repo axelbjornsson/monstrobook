@@ -229,7 +229,7 @@ func TestCollectionDeleteRemovesEntriesKeepsBooks(t *testing.T) {
 		t.Fatal("deleting a collection deleted books")
 	}
 	ev := r.take()
-	if len(ev) != 1 || ev[0].event != "collection_removed" || ev[0].audience != events.AllUsers {
+	if len(ev) != 1 || ev[0].event != "collection_removed" || ev[0].audience != "owner" {
 		t.Fatalf("events %+v", ev)
 	}
 	// The hub filters by libraryId, which only a generic object exposes.
@@ -543,7 +543,7 @@ func TestPlaylistAddUsesMaxOrderAfterBatchRemove(t *testing.T) {
 	}
 }
 
-func TestCollectionUpdateRereadsInTxAndEmitsToAll(t *testing.T) {
+func TestCollectionUpdateRereadsInTx(t *testing.T) {
 	r := newRig(t)
 	r.collection("col", "book-1")
 	c := r.h.collectionSpec()
@@ -567,8 +567,8 @@ func TestCollectionUpdateRereadsInTxAndEmitsToAll(t *testing.T) {
 		t.Fatalf("got name=%q description=%q, want Renamed / Concurrent", got.Name, db.Val(got.Description))
 	}
 	ev := r.take()
-	if len(ev) != 1 || ev[0].event != "collection_updated" || ev[0].audience != events.AllUsers {
-		t.Fatalf("events = %+v, want collection_updated to AllUsers", ev)
+	if len(ev) != 1 || ev[0].event != "collection_updated" || ev[0].audience != "owner" {
+		t.Fatalf("events = %+v, want collection_updated to owner", ev)
 	}
 
 	// Deleting the collection before tx runs returns 404 from re-read inside tx.

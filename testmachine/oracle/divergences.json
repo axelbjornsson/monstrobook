@@ -223,6 +223,36 @@
       "path_pattern": "body",
       "reason": "Go resizes JPEG/PNG author images natively using Go stdlib image/jpeg and image/png instead of spawning ffmpeg; compressed bytes differ from ffmpeg's encoder while dimensions and MIME type match",
       "client_impact": "positive — avoids per-thumbnail ffmpeg spawns while returning valid resized JPEG/PNG images"
+    },
+    {
+      "id": "adj-edit-narrator-writes-metadata-json",
+      "scope": "adjudication",
+      "surface": "fs",
+      "step_pattern": "batch-delete-disposable",
+      "path_pattern": "metadata/items/*/metadata.json.narrators",
+      "ts_expect": "len=1",
+      "go_expect": "len=0",
+      "reason": "Upstream LibraryController does not rewrite metadata.json when editing/removing a narrator, leaving stale narrators in metadata.json. Go rewrites metadata.json after narrator edits.",
+      "client_impact": "positive — metadata.json stays in sync with SQLite after narrator renames/deletes"
+    },
+    {
+      "id": "adj-podcast-delete-recalculates-item-size-sqlite",
+      "scope": "adjudication",
+      "surface": "sqlite",
+      "path_pattern": "libraryItems[*].size",
+      "ts_expect": "219867",
+      "go_expect": "171164",
+      "reason": "Upstream PodcastController.removeEpisode leaves libraryItems.size stale on episode deletion; Go recalculates libraryItems.size in the same transaction.",
+      "client_impact": "positive — libraryItems.size reflects remaining files immediately without requiring a rescan"
+    },
+    {
+      "id": "adj-podcast-delete-atomic-socket-payload",
+      "scope": "adjudication",
+      "surface": "socket",
+      "step_pattern": "podcast-delete-ep3-soft",
+      "path_pattern": "*",
+      "reason": "Upstream emits playlist_updated before updating libraryFiles (stale numFiles=4) and leaves size stale (219867); Go commits playlist/episode/libraryFiles/size atomically and emits accurate numFiles=3 and size=171164.",
+      "client_impact": "positive — clients immediately receive accurate numFiles and size after episode deletion"
     }
   ]
 }

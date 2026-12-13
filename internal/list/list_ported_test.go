@@ -188,7 +188,7 @@ func TestPortedWritesPersistAndEmit(t *testing.T) {
 			events = append(events, ev.event)
 			audiences = append(audiences, ev.audience)
 		}
-		if !slices.Equal(events, []string{"collection_updated", "collection_updated"}) || !slices.Equal(audiences, []string{"*", "*"}) {
+		if !slices.Equal(events, []string{"collection_updated", "collection_updated"}) || !slices.Equal(audiences, []string{"owner", "owner"}) {
 			t.Fatalf("events %v audiences %v", events, audiences)
 		}
 	})

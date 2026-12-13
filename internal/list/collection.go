@@ -116,7 +116,7 @@ func (h *Handler) collectionSpec() container[db.Collection, collectionView] {
 		libraryID: func(r db.Collection) string { return db.Val(r.LibraryID) },
 		metaPtrs:  func(r *db.Collection) (**string, **string, *db.Time) { return &r.Name, &r.Description, &r.UpdatedAt },
 		viewOf:    h.collectionViewOf,
-		emit:      func(_ string, v collectionView, ev string) { h.emit.ToAll(ev, v) },
+		emit:      func(userID string, v collectionView, ev string) { h.emit.ToUser(userID, ev, v) },
 	}
 }
 
