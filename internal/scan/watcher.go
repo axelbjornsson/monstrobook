@@ -417,6 +417,21 @@ func (s *Scanner) UpdateWatchedPath(libraryID, watchedPath, kind string) {
 	}
 }
 
+// UpdateWatchedPathRename queues removal of oldPath alongside the rename of
+// watchedPath. Paths outside the library's watched folders are dropped.
+func (s *Scanner) UpdateWatchedPathRename(libraryID, watchedPath, oldPath string) {
+	s.mu.Lock()
+	w := s.watch
+	s.mu.Unlock()
+	if w == nil {
+		return
+	}
+	if oldPath != "" {
+		w.onFile(libraryID, filepath.ToSlash(filepath.Clean(oldPath)), "deleted")
+	}
+	w.onFile(libraryID, filepath.ToSlash(filepath.Clean(watchedPath)), "renamed")
+}
+
 // IgnoreDir suppresses fsnotify watcher events for dir and its descendants
 // until the returned closure is called. Nested calls are reference-counted,
 // and the returned closure is idempotent.

@@ -445,14 +445,15 @@ func TestCrossActionExclusionAndBatchDedupe(t *testing.T) {
 	release()
 	waitFor(t, "encode finished", func() bool { return len(r.finished()) == 1 })
 
-	// Fresh gate for embed-metadata.
+	// Fresh gate for embed-metadata on fresh/existing items with intact tracks on disk.
+	r.addBook("item-5", "Five", "e.mp3")
 	calls, release = fakeFFmpeg(t)
-	if w := r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-1","item-1","item-2"]}`); w.Code != http.StatusOK {
+	if w := r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-5","item-5","item-2"]}`); w.Code != http.StatusOK {
 		t.Fatalf("deduped batch embed: %d %s", w.Code, w.Body)
 	}
 	waitFor(t, "embed ffmpeg", exists(filepath.Join(calls, "call-0")))
-	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusBadRequest {
-		t.Fatalf("encode while embedding item-1: %d, want 400", w.Code)
+	if w := r.call("root", "POST", "/api/tools/item/item-5/encode-m4b", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("encode while embedding item-5: %d, want 400", w.Code)
 	}
 	if w := r.call("root", "POST", "/api/tools/item/item-2/encode-m4b", ""); w.Code != http.StatusBadRequest {
 		t.Fatalf("encode while item-2 queued: %d, want 400", w.Code)
@@ -650,4 +651,79 @@ func TestSetWatchIgnoreAndCloseClosesQueuedDone(t *testing.T) {
 		t.Fatal("h.queued should be nil after Close()")
 	}
 	r.h.mu.Unlock()
+}
+
+func TestEncodeRemovesOriginalTracksAndKeepsMatchingTarget(t *testing.T) {
+	t.Run("multi-track encode removes originals after backup", func(t *testing.T) {
+		r := newRig(t)
+		dir := r.addBook("item-1", "CleanUp", "01.mp3", "02.mp3")
+		_, release := fakeFFmpeg(t)
+		release()
+		if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
+			t.Fatalf("encode: %d %s", w.Code, w.Body.String())
+		}
+		waitFor(t, "encode finished", func() bool { return len(r.finished()) == 1 })
+		if task := r.finished()[0]; task.IsFailed {
+			t.Fatalf("encode failed: %+v", task)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "CleanUp.m4b")); err != nil {
+			t.Fatalf("target m4b missing: %v", err)
+		}
+		for _, orig := range []string{"01.mp3", "02.mp3"} {
+			if _, err := os.Stat(filepath.Join(dir, orig)); !os.IsNotExist(err) {
+				t.Errorf("original track %s still exists: %v", orig, err)
+			}
+			if _, err := os.Stat(filepath.Join(r.root, "metadata", "cache", "items", "item-1", orig)); err != nil {
+				t.Errorf("backup for %s missing: %v", orig, err)
+			}
+		}
+	})
+
+	t.Run("re-encoding existing target m4b does not delete target", func(t *testing.T) {
+		r := newRig(t)
+		dir := r.addBook("item-1", "SameTarget", "SameTarget.m4b")
+		_, release := fakeFFmpeg(t)
+		release()
+		if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
+			t.Fatalf("encode: %d %s", w.Code, w.Body.String())
+		}
+		waitFor(t, "encode finished", func() bool { return len(r.finished()) == 1 })
+		if task := r.finished()[0]; task.IsFailed {
+			t.Fatalf("encode failed: %+v", task)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "SameTarget.m4b")); err != nil {
+			t.Fatalf("SameTarget.m4b missing after re-encode: %v", err)
+		}
+	})
+}
+
+func TestEmbedFFMetadataIncludesSeriesGrouping(t *testing.T) {
+	r := newRig(t)
+	r.addBook("item-1", "WithSeries", "a.mp3")
+	const now = "2020-01-01 00:00:00.000 +00:00"
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO series(id,name,nameIgnorePrefix,libraryId,createdAt,updatedAt) VALUES('ser-1','Cosmere','Cosmere',?,?,?),('ser-2','Stormlight','Stormlight',?,?,?)`, []any{library, now, now, library, now, now}},
+		{`INSERT INTO bookSeries(id,sequence,bookId,seriesId,createdAt) VALUES('bs-1','1','book-item-1','ser-1','2020-01-01 00:00:01.000 +00:00'),('bs-2',NULL,'book-item-1','ser-2','2020-01-01 00:00:02.000 +00:00')`, nil},
+	} {
+		if _, err := r.d.Exec(r.t.Context(), stmt.q, stmt.args...); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	calls, release := fakeFFmpeg(t)
+	release()
+	if w := r.call("root", "POST", "/api/tools/item/item-1/embed-metadata", ""); w.Code != http.StatusOK {
+		t.Fatalf("embed: %d %s", w.Code, w.Body.String())
+	}
+	waitFor(t, "embed finished", func() bool { return len(r.finished()) == 1 })
+	meta, err := os.ReadFile(filepath.Join(calls, "meta-0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `grouping=Cosmere \#1\; Stormlight`
+	if !strings.Contains(string(meta), want) {
+		t.Fatalf("ffmetadata lacks %q:\n%s", want, string(meta))
+	}
 }

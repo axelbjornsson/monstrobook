@@ -107,10 +107,11 @@ func (h *Handler) onItem(action func(http.ResponseWriter, *http.Request, book) e
 
 // book is a library item as the tools need it. A podcast item has no files.
 type book struct {
-	item     db.LibraryItem
-	media    db.Book
-	files    []track
-	duration float64
+	item         db.LibraryItem
+	media        db.Book
+	files        []track
+	seriesLabels []string
+	duration     float64
 }
 
 type track struct{ ino, path string }
@@ -135,6 +136,23 @@ func (h *Handler) loadBook(ctx context.Context, id string) (book, error) {
 	}
 	if err := h.db.Get(ctx, &b.media, "SELECT * FROM books WHERE id = ?", db.Val(b.item.MediaID)); err != nil {
 		return b, err
+	}
+	var seriesRows []struct {
+		Name     *string `db:"name"`
+		Sequence *string `db:"sequence"`
+	}
+	if err := h.db.Select(ctx, &seriesRows, `SELECT s.name AS name, bs.sequence AS sequence FROM series s JOIN bookSeries bs ON bs.seriesId = s.id WHERE bs.bookId = ? ORDER BY bs.createdAt ASC, bs.rowid`, b.media.ID); err != nil {
+		return b, err
+	}
+	for _, s := range seriesRows {
+		name := db.Val(s.Name)
+		if name == "" {
+			continue
+		}
+		if seq := db.Val(s.Sequence); seq != "" {
+			name += " #" + seq
+		}
+		b.seriesLabels = append(b.seriesLabels, name)
 	}
 	b.duration = db.Val(b.media.Duration)
 	for _, f := range b.media.AudioFiles.V {

@@ -140,9 +140,23 @@ func (h *Handler) merge(j *job, b book, params encodeParams) error {
 		}
 	}
 	unignore := h.ignoreWatch(dir)
-	err := moveFile(temp, target)
-	unignore()
-	return err
+	defer unignore()
+	if err := moveFile(temp, target); err != nil {
+		return err
+	}
+	cleanTarget := filepath.Clean(target)
+	for _, f := range b.files {
+		if filepath.Clean(f.path) == cleanTarget {
+			continue
+		}
+		if _, err := os.Stat(backupPath(j.cache, b, f.path)); err != nil {
+			return fmt.Errorf("missing backup for %s: %w", f.path, err)
+		}
+		if err := os.Remove(f.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func backupPath(cacheDir string, b book, trackPath string) string {

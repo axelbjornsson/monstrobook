@@ -35,7 +35,7 @@ type podcastJSON struct {
 func bookJSON(b *item.Book) MetadataJSON {
 	doc := MetadataJSON{Tags: orEmpty(b.Tags.V), Chapters: b.Chapters.V, Title: b.Title, Subtitle: b.Subtitle, Authors: []string{}, Narrators: orEmpty(b.Narrators.V),
 		Series: []SeriesEntry{}, Genres: orEmpty(b.Genres.V), PublishedYear: b.PublishedYear, PublishedDate: b.PublishedDate, Publisher: b.Publisher,
-		Description: b.Description, ISBN: b.ISBN, ASIN: b.ASIN, Language: b.Language, Explicit: bool(b.Explicit), Abridged: bool(b.Abridged)}
+		Description: b.Description, ISBN: b.ISBN, ASIN: b.ASIN, Language: b.Language, Explicit: db.Ptr(bool(b.Explicit)), Abridged: db.Ptr(bool(b.Abridged))}
 	for _, a := range b.Authors {
 		if a.Name != "" {
 			doc.Authors = append(doc.Authors, a.Name)

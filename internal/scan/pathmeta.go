@@ -13,35 +13,66 @@ var (
 	sequenceInName      = regexp.MustCompile(`(?i)^(?:(?:vol\.? |volume |book ))?(\d{0,3}(?:\.\d{1,2})?)(\.?)(?: (.*))?$`)
 )
 
-// folderMeta reads the title, author, series and sequence from the item's
-// place under the library folder: Author/Series/Title (getBookDataFromDir,
-// scandir.js:153). A single-file item is titled by its file name.
-func folderMeta(itemPath, root string, isFile, parseSubtitle bool) (title, author, series, sequence string) {
+// folderMeta reads the book metadata from the item's place under the library
+// folder: Author/Series/Title (getBookDataFromDir, scandir.js:153). A
+// single-file item strips its extension first.
+func folderMeta(itemPath, root string, isFile, parseSubtitle bool) bookMeta {
 	rel, _ := filepath.Rel(root, itemPath)
 	parts := strings.Split(filepath.ToSlash(rel), "/")
+	var author, series, sequence string
 	// A series folder only exists with more than one directory above the title.
 	if len(parts) > 2 {
 		series, author = parts[len(parts)-2], parts[len(parts)-3]
 	} else if len(parts) > 1 {
 		author = parts[len(parts)-2]
 	}
-	title = removeASIN(filepath.Base(itemPath))
+	base := filepath.Base(itemPath)
+	if isFile {
+		base = strings.TrimSuffix(base, filepath.Ext(base))
+	}
+	title, asin := extractASIN(base)
+	var narrators []string
 	if i := strings.LastIndex(title, " {"); i >= 0 && strings.HasSuffix(title, "}") {
+		narrators = splitList(strings.TrimSpace(title[i+2 : len(title)-1]))
 		title = title[:i]
 	}
 	if series != "" {
 		title, sequence = extractSequence(title)
 	}
+	var publishedYear string
 	if m := publishedYearPrefix.FindStringSubmatch(title); m != nil {
-		title = m[2]
+		publishedYear, title = m[1], m[2]
 	}
+	var subtitle string
 	if parseSubtitle {
-		title, _, _ = strings.Cut(title, " - ")
+		title, subtitle, _ = strings.Cut(title, " - ")
 	}
-	if isFile {
-		title = strings.TrimSuffix(filepath.Base(itemPath), filepath.Ext(itemPath))
+	m := bookMeta{
+		Title:         title,
+		Subtitle:      subtitle,
+		PublishedYear: publishedYear,
+		ASIN:          asin,
+		Authors:       splitList(author),
+		Narrators:     narrators,
 	}
-	return title, author, series, sequence
+	if series != "" {
+		m.Series = []SeriesEntry{{Name: series, Sequence: sequence}}
+	}
+	return m
+}
+
+// extractASIN extracts a " [B000000000]" tag from a folder name, preserving a
+// separating space if the tag sat between two tokens.
+func extractASIN(name string) (rest, asin string) {
+	m := asinInName.FindStringSubmatchIndex(name)
+	if m == nil {
+		return name, ""
+	}
+	sep := ""
+	if m[0] > 0 && m[1] < len(name) && name[m[0]] == ' ' && name[m[1]-1] == ' ' {
+		sep = " "
+	}
+	return strings.TrimSpace(name[:m[0]] + sep + name[m[1]:]), name[m[2]:m[3]]
 }
 
 // removeASIN drops a " [B000000000]" tag from a folder name.

@@ -353,6 +353,33 @@ func TestParseMetadataJSON(t *testing.T) {
 			t.Fatalf("doc = %+v", doc)
 		}
 	})
+	t.Run("explicit and abridged carry pointer semantics", func(t *testing.T) {
+		doc := ParseMetadataJSON([]byte(`{"explicit":true,"abridged":false}`))
+		if doc.Explicit == nil || !*doc.Explicit || doc.Abridged == nil || *doc.Abridged {
+			t.Fatalf("explicit/abridged = %v/%v, want true/false", doc.Explicit, doc.Abridged)
+		}
+		absent := ParseMetadataJSON([]byte(`{"title":"Only"}`))
+		if absent.Explicit != nil || absent.Abridged != nil {
+			t.Fatalf("absent explicit/abridged = %v/%v, want nil/nil", absent.Explicit, absent.Abridged)
+		}
+		nested := ParseMetadataJSON([]byte(`{"metadata":{"explicit":true,"abridged":true}}`))
+		if nested.Explicit == nil || !*nested.Explicit || nested.Abridged == nil || !*nested.Abridged {
+			t.Fatalf("nested explicit/abridged = %v/%v, want true/true", nested.Explicit, nested.Abridged)
+		}
+		var m bookMeta
+		m.overlayJSON(doc)
+		if m.Explicit == nil || !*m.Explicit || m.Abridged == nil || *m.Abridged {
+			t.Fatalf("bookMeta explicit/abridged = %v/%v, want true/false", m.Explicit, m.Abridged)
+		}
+		m.overlayJSON(absent) // absent does not clobber
+		if m.Explicit == nil || !*m.Explicit {
+			t.Fatalf("absent overlay clobbered Explicit: %v", m.Explicit)
+		}
+		m.overlayJSON(ParseMetadataJSON([]byte(`{"explicit":false}`))) // explicit false overwrites
+		if m.Explicit == nil || *m.Explicit {
+			t.Fatalf("explicit=false did not overwrite: %v", m.Explicit)
+		}
+	})
 	t.Run("series round trip", func(t *testing.T) {
 		raw, err := SeriesEntry{"Saga", "2"}.MarshalJSON()
 		if err != nil || string(raw) != `"Saga #2"` {
@@ -405,37 +432,41 @@ func TestApplyTags(t *testing.T) {
 
 func TestFolderMeta(t *testing.T) {
 	tests := []struct {
-		name, path                      string
-		subtitle                        bool
-		title, author, series, sequence string
+		name, path string
+		subtitle   bool
+		want       bookMeta
 	}{
-		{"old: volume prefix", "Author/Series/Vol. 3 Title - Part", false, "Title - Part", "Author", "Series", "3"},
-		{"old: year prefix", "Author/Series/(2020) - Title - Extra", false, "Title - Extra", "Author", "Series", ""},
-		{"old: subtitle split", "Author/Series/Title - Subtitle", true, "Title", "Author", "Series", ""},
-		{"title only", "Title", false, "Title", "", "", ""},
-		{"author and title", "Author/Title", false, "Title", "Author", "", ""},
-		{"sequence is not read without a series folder", "Author/1 - Title", false, "1 - Title", "Author", "", ""},
-		{"book prefix", "A/S/Book 2 - Title", false, "Title", "A", "S", "2"},
-		{"decimal sequence", "A/S/Book 1.5 - Title", false, "Title", "A", "S", "1.5"},
-		{"leading zeros", "A/S/01 - Title", false, "Title", "A", "S", "1"},
-		{"trailing dot sequence", "A/S/3. Title", false, "Title", "A", "S", "3"},
-		{"ASIN removed", "A/Title [B0015T963C]", false, "Title", "A", "", ""},
-		{"narrator braces removed", "A/Title {Reader Name}", false, "Title", "A", "", ""},
-		{"year prefix without dash is kept", "A/2020 Title", false, "2020 Title", "A", "", ""},
-		{"deeper folders use the last three", "X/Y/Author/Series/Title", false, "Title", "Author", "Series", ""},
+		{"old: volume prefix", "Author/Series/Vol. 3 Title - Part", false, bookMeta{Title: "Title - Part", Authors: []string{"Author"}, Series: []SeriesEntry{{"Series", "3"}}}},
+		{"old: year prefix", "Author/Series/(2020) - Title - Extra", false, bookMeta{Title: "Title - Extra", PublishedYear: "2020", Authors: []string{"Author"}, Series: []SeriesEntry{{"Series", ""}}}},
+		{"old: subtitle split", "Author/Series/Title - Subtitle", true, bookMeta{Title: "Title", Subtitle: "Subtitle", Authors: []string{"Author"}, Series: []SeriesEntry{{"Series", ""}}}},
+		{"title only", "Title", false, bookMeta{Title: "Title"}},
+		{"author and title", "Author/Title", false, bookMeta{Title: "Title", Authors: []string{"Author"}}},
+		{"sequence is not read without a series folder", "Author/1 - Title", false, bookMeta{Title: "1 - Title", Authors: []string{"Author"}}},
+		{"book prefix", "A/S/Book 2 - Title", false, bookMeta{Title: "Title", Authors: []string{"A"}, Series: []SeriesEntry{{"S", "2"}}}},
+		{"decimal sequence", "A/S/Book 1.5 - Title", false, bookMeta{Title: "Title", Authors: []string{"A"}, Series: []SeriesEntry{{"S", "1.5"}}}},
+		{"leading zeros", "A/S/01 - Title", false, bookMeta{Title: "Title", Authors: []string{"A"}, Series: []SeriesEntry{{"S", "1"}}}},
+		{"trailing dot sequence", "A/S/3. Title", false, bookMeta{Title: "Title", Authors: []string{"A"}, Series: []SeriesEntry{{"S", "3"}}}},
+		{"ASIN extracted", "A/Title [B0015T963C]", false, bookMeta{Title: "Title", ASIN: "B0015T963C", Authors: []string{"A"}}},
+		{"narrator braces extracted", "A/Title {Reader Name}", false, bookMeta{Title: "Title", Authors: []string{"A"}, Narrators: []string{"Reader Name"}}},
+		{"multiple narrators in braces", "A/Title {R1; R2}", false, bookMeta{Title: "Title", Authors: []string{"A"}, Narrators: []string{"R1", "R2"}}},
+		{"year prefix without dash is kept", "A/2020 Title", false, bookMeta{Title: "2020 Title", Authors: []string{"A"}}},
+		{"deeper folders use the last three", "X/Y/Author/Series/Title", false, bookMeta{Title: "Title", Authors: []string{"Author"}, Series: []SeriesEntry{{"Series", ""}}}},
+		{"all folder tokens combined", "Auth/Ser/2021 - Vol 4 - Main Title - The Subtitle [B0015T963C] {Nar One}", true,
+			bookMeta{Title: "Main Title", Subtitle: "The Subtitle", PublishedYear: "2021", ASIN: "B0015T963C", Authors: []string{"Auth"}, Narrators: []string{"Nar One"}, Series: []SeriesEntry{{"Ser", "4"}}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			title, author, series, sequence := folderMeta(filepath.FromSlash(tc.path), "", false, tc.subtitle)
-			if title != tc.title || author != tc.author || series != tc.series || sequence != tc.sequence {
-				t.Fatalf("folderMeta = %q/%q/%q/%q, want %q/%q/%q/%q", title, author, series, sequence, tc.title, tc.author, tc.series, tc.sequence)
+			got := folderMeta(filepath.FromSlash(tc.path), "", false, tc.subtitle)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("folderMeta = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 	t.Run("root is stripped and a single file is titled by its name", func(t *testing.T) {
-		title, author, series, _ := folderMeta("/lib/Author/My Book.m4b", "/lib", true, false)
-		if title != "My Book" || author != "Author" || series != "" {
-			t.Fatalf("folderMeta = %q/%q/%q", title, author, series)
+		got := folderMeta("/lib/Author/My Book.m4b", "/lib", true, false)
+		want := bookMeta{Title: "My Book", Authors: []string{"Author"}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("folderMeta = %+v, want %+v", got, want)
 		}
 	})
 }

@@ -240,7 +240,7 @@ func ffmetadata(b book, withChapters bool) string {
 	for _, field := range [][2]string{{"title", title}, {"artist", author}, {"album_artist", author}, {"album", album}, {"TIT3", subtitle},
 		{"genre", strings.Join(b.media.Genres.V, "; ")}, {"date", db.Val(b.media.PublishedYear)}, {"comment", db.Val(b.media.Description)},
 		{"description", db.Val(b.media.Description)}, {"composer", strings.Join(b.media.Narrators.V, ", ")}, {"copyright", db.Val(b.media.Publisher)},
-		{"publisher", db.Val(b.media.Publisher)}, {"TRACKTOTAL", strconv.Itoa(len(b.files))}} {
+		{"publisher", db.Val(b.media.Publisher)}, {"TRACKTOTAL", strconv.Itoa(len(b.files))}, {"grouping", strings.Join(b.seriesLabels, "; ")}} {
 		if field[1] != "" {
 			fmt.Fprintf(&out, "%s=%s\n", field[0], ffescape(field[1]))
 		}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -43,7 +44,7 @@ type plan struct {
 	ebook                *db.EbookFile
 	md                   bookMeta
 	title, author        string
-	series, sequence     string
+	series               []SeriesEntry
 	authors              []string
 
 	ino                     string
@@ -78,12 +79,13 @@ func (s *Scanner) importItem(ctx context.Context, lib library, c *candidate, old
 	}
 	out := outcome{id: p.itemID, added: old == nil, updated: p.updated}
 	var removal item.EpisodeRemoval
+	var bookChanged bool
 	err = s.db.Tx(ctx, func(ctx context.Context) error {
 		var err error
 		if lib.mediaType == "podcast" {
 			removal, err = s.savePodcast(ctx, p)
 		} else {
-			out.links, err = s.saveBook(ctx, p)
+			out.links, bookChanged, err = s.saveBook(ctx, p)
 		}
 		if err != nil {
 			return err
@@ -93,8 +95,11 @@ func (s *Scanner) importItem(ctx context.Context, lib library, c *candidate, old
 	if err != nil {
 		return outcome{}, err
 	}
+	if old != nil {
+		out.updated = out.updated || bookChanged
+	}
 	removal.Announce(ctx, s.items)
-	if lib.mediaType == "book" && (old == nil || (p.rescanMedia && (p.diff.changed() || p.coverChanged))) {
+	if lib.mediaType == "book" && (old == nil || out.updated) {
 		if err := s.WriteMetadata(ctx, p.itemID); err != nil {
 			slog.Warn("writing metadata.json failed", "item", p.itemID, "error", err)
 		}
@@ -208,15 +213,13 @@ func (s *Scanner) probe(ctx context.Context, p *plan, prior []db.AudioFile) erro
 	return nil
 }
 
-// resolve merges the metadata sources by the library's precedence. Folder
-// names seed it, wherever "folderStructure" stands in the list.
+// resolve merges the metadata sources by the library's precedence. When
+// "folderStructure" is absent from precedence, the folder title remains a
+// fallback so every book has a title.
 func (s *Scanner) resolve(p *plan) {
 	c, lib := p.c, p.lib
-	title, author, series, sequence := folderMeta(c.path, db.Val(c.folder.Path), c.isFile, lib.parseSubtitle)
-	m := bookMeta{Title: title, Authors: splitList(author)}
-	if series != "" {
-		m.Series = []SeriesEntry{{series, sequence}}
-	}
+	fm := folderMeta(c.path, db.Val(c.folder.Path), c.isFile, lib.parseSubtitle)
+	var m bookMeta
 	var tags db.AudioMetaTags
 	if len(p.audio) > 0 {
 		tags = p.audio[0].MetaTags
@@ -226,26 +229,22 @@ func (s *Scanner) resolve(p *plan) {
 		fallback = filepath.Join(s.cfg.Dirs().Items, p.itemID, "metadata.json")
 	}
 	for _, source := range lib.precedence {
-		if source == "audioMetatags" {
+		switch source {
+		case "folderStructure":
+			m.overlay(fm)
+		case "audioMetatags":
 			if len(c.media) > 0 {
 				m.applyTags(tags)
 			}
-			continue
+		default:
+			readSidecars(source, c.other, fallback, &m)
 		}
-		readSidecars(source, c.other, fallback, &m)
 	}
 	p.md = m
-	p.title, p.author, p.series, p.sequence = cmpOrString(m.Title, title), author, series, sequence
-	if len(m.Authors) > 0 {
-		p.author = strings.Join(m.Authors, ", ")
-	}
-	if len(m.Series) > 0 {
-		p.series, p.sequence = m.Series[0].Name, m.Series[0].Sequence
-	}
+	p.title = cmpOrString(m.Title, fm.Title)
+	p.author = strings.Join(m.Authors, ", ")
 	p.authors = append([]string(nil), m.Authors...)
-	if len(p.authors) == 0 && p.author != "" {
-		p.authors = []string{p.author}
-	}
+	p.series = append([]SeriesEntry(nil), m.Series...)
 }
 
 // decide derives what to write. Media is rescanned only for forced scans,
@@ -396,14 +395,16 @@ func orEmpty(list []string) []string {
 	return list
 }
 
-// saveBook inserts or rewrites the book row and relinks its authors and series.
-func (s *Scanner) saveBook(ctx context.Context, p *plan) (item.ScanLinks, error) {
+// saveBook inserts or rewrites the book row and relinks its authors and series,
+// returning whether any book column or author/series link changed.
+func (s *Scanner) saveBook(ctx context.Context, p *plan) (item.ScanLinks, bool, error) {
 	var links item.ScanLinks
 	added, md := p.old == nil, p.md
 	if !added && !p.rescanMedia {
-		return links, nil
+		return links, false, nil
 	}
 	b := &p.book
+	prev := p.book
 	if added {
 		*b = db.Book{ID: p.mediaID, CreatedAt: p.now}
 	}
@@ -417,6 +418,12 @@ func (s *Scanner) saveBook(ctx context.Context, p *plan) (item.ScanLinks, error)
 	keep(&b.ISBN, md.ISBN)
 	keep(&b.ASIN, md.ASIN)
 	keep(&b.Language, md.Language)
+	if md.Explicit != nil {
+		b.Explicit = db.Bool(*md.Explicit)
+	}
+	if md.Abridged != nil {
+		b.Abridged = db.Bool(*md.Abridged)
+	}
 	b.Duration, b.AudioFiles.V, b.Chapters.V, b.EbookFile.V, b.CoverPath, b.UpdatedAt = &p.duration, p.audio, p.chapters, p.ebook, nullable(p.cover), p.now
 	if added || len(md.Tags) > 0 {
 		b.Tags.V = orEmpty(md.Tags)
@@ -427,17 +434,60 @@ func (s *Scanner) saveBook(ctx context.Context, p *plan) (item.ScanLinks, error)
 	if added || len(md.Narrators) > 0 {
 		b.Narrators.V = orEmpty(md.Narrators)
 	}
+	bookChanged := added || bookColumnsChanged(prev, *b)
 	var err error
 	if added {
 		err = s.db.Insert(ctx, "books", b)
-	} else {
+	} else if bookChanged {
 		err = s.db.Update(ctx, "books", b, "title", "titleIgnorePrefix", "subtitle", "publishedYear", "publishedDate", "publisher", "description",
-			"isbn", "asin", "language", "duration", "audioFiles", "chapters", "ebookFile", "coverPath", "tags", "genres", "narrators", "updatedAt")
+			"isbn", "asin", "language", "explicit", "abridged", "duration", "audioFiles", "chapters", "ebookFile", "coverPath", "tags", "genres", "narrators", "updatedAt")
 	}
 	if err != nil {
-		return links, err
+		return links, false, err
 	}
-	return s.items.LinkScanned(ctx, item.ScannedBook{LibraryID: p.lib.id, BookID: p.mediaID, Authors: p.authors, Series: p.series, Sequence: p.sequence})
+	series := make([]item.ScannedSeries, len(p.series))
+	for i, sr := range p.series {
+		series[i] = item.ScannedSeries{Name: sr.Name, Sequence: sr.Sequence}
+	}
+	links, err = s.items.LinkScanned(ctx, item.ScannedBook{LibraryID: p.lib.id, BookID: p.mediaID, Authors: p.authors, Series: series})
+	if err != nil {
+		return links, false, err
+	}
+	return links, bookChanged || links.Changed, nil
+}
+
+func samePtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func equalSlice[T any](a, b []T) bool {
+	return (len(a) == 0 && len(b) == 0) || reflect.DeepEqual(a, b)
+}
+
+func bookColumnsChanged(prev, next db.Book) bool {
+	return !samePtr(prev.Title, next.Title) ||
+		!samePtr(prev.TitleIgnorePrefix, next.TitleIgnorePrefix) ||
+		!samePtr(prev.Subtitle, next.Subtitle) ||
+		!samePtr(prev.PublishedYear, next.PublishedYear) ||
+		!samePtr(prev.PublishedDate, next.PublishedDate) ||
+		!samePtr(prev.Publisher, next.Publisher) ||
+		!samePtr(prev.Description, next.Description) ||
+		!samePtr(prev.ISBN, next.ISBN) ||
+		!samePtr(prev.ASIN, next.ASIN) ||
+		!samePtr(prev.Language, next.Language) ||
+		prev.Explicit != next.Explicit ||
+		prev.Abridged != next.Abridged ||
+		!samePtr(prev.Duration, next.Duration) ||
+		!samePtr(prev.CoverPath, next.CoverPath) ||
+		!equalSlice(prev.Tags.V, next.Tags.V) ||
+		!equalSlice(prev.Genres.V, next.Genres.V) ||
+		!equalSlice(prev.Narrators.V, next.Narrators.V) ||
+		!equalSlice(prev.Chapters.V, next.Chapters.V) ||
+		!equalSlice(prev.AudioFiles.V, next.AudioFiles.V) ||
+		!reflect.DeepEqual(prev.EbookFile.V, next.EbookFile.V)
 }
 
 // savePodcast inserts the podcast, drops the episodes whose file left the

@@ -10,20 +10,27 @@ import (
 // delete podcast episodes whose files disappeared. The scanner builds its own
 // Handler with New (Deps.Filters only) and calls these methods.
 
+// ScannedSeries is one series entry found for a scanned book.
+type ScannedSeries struct {
+	Name, Sequence string
+}
+
 // ScannedBook names what a scan found for one book.
 type ScannedBook struct {
 	LibraryID, BookID string
 	// Authors replace the book's authors; empty leaves them as they are.
 	Authors []string
-	// Series and Sequence replace the book's series; an empty Series leaves
-	// them as they are, an empty Sequence keeps a stored sequence.
-	Series, Sequence string
+	// Series replace the book's series; empty leaves them as they are,
+	// and an entry with an empty Sequence keeps a stored sequence.
+	Series []ScannedSeries
 }
 
 // ScanLinks is what linking one scanned book changed, to announce once the
 // transaction has committed.
 type ScanLinks struct {
 	c changes
+	// Changed reports whether any author or series link changed.
+	Changed bool
 	// AuthorsChanged are the authors that already existed and gained or lost a
 	// book: their book counts need announcing.
 	AuthorsChanged []string
@@ -36,18 +43,26 @@ type ScanLinks struct {
 func (h *Handler) LinkScanned(ctx context.Context, b ScannedBook) (ScanLinks, error) {
 	var out ScanLinks
 	if len(b.Authors) > 0 {
-		if _, err := h.linkAuthors(ctx, &out.c, b.LibraryID, b.BookID, b.Authors, fromMatch); err != nil {
+		changed, err := h.linkAuthors(ctx, &out.c, b.LibraryID, b.BookID, b.Authors, fromMatch)
+		if err != nil {
 			return out, err
 		}
+		out.Changed = out.Changed || changed
 	}
-	if b.Series != "" {
-		series := []SeriesPatch{{Name: b.Series, keepSequence: b.Sequence == ""}}
-		if b.Sequence != "" {
-			series[0].Sequence = &b.Sequence
+	if len(b.Series) > 0 {
+		series := make([]SeriesPatch, len(b.Series))
+		for i, s := range b.Series {
+			series[i] = SeriesPatch{Name: s.Name, keepSequence: s.Sequence == ""}
+			if s.Sequence != "" {
+				seq := s.Sequence
+				series[i].Sequence = &seq
+			}
 		}
-		if _, err := h.linkSeries(ctx, &out.c, b.LibraryID, b.BookID, series, fromMatch); err != nil {
+		changed, err := h.linkSeries(ctx, &out.c, b.LibraryID, b.BookID, series, fromMatch)
+		if err != nil {
 			return out, err
 		}
+		out.Changed = out.Changed || changed
 	}
 	created := map[string]bool{}
 	for _, e := range out.c.events {

@@ -174,6 +174,12 @@ func (h *Handler) deleteFile(w http.ResponseWriter, r *http.Request, user *auth.
 		}
 		item := db.LibraryItem{ID: ref.ID, UpdatedAt: db.Now()}
 		item.LibraryFiles.V = slices.DeleteFunc(slices.Clone(files), func(f db.LibraryFile) bool { return f.Ino == ino })
+		nonNil(&item.LibraryFiles.V)
+		var size int64
+		for _, f := range item.LibraryFiles.V {
+			size += f.Metadata.Size
+		}
+		item.Size = &size
 		if ref.MediaType == "book" {
 			coverCleared, err = h.dropBookFile(ctx, ref, ino, removed.Metadata.Path, &item)
 		} else {
@@ -182,7 +188,7 @@ func (h *Handler) deleteFile(w http.ResponseWriter, r *http.Request, user *auth.
 		if err != nil {
 			return err
 		}
-		cols := []string{"libraryFiles", "updatedAt"}
+		cols := []string{"libraryFiles", "size", "updatedAt"}
 		if ref.MediaType == "book" {
 			cols = append(cols, "isMissing")
 		}
@@ -221,11 +227,20 @@ func (h *Handler) dropBookFile(ctx context.Context, ref itemRef, ino, removedPat
 	}
 	audio := slices.DeleteFunc(slices.Clone(book.AudioFiles.V), func(f db.AudioFile) bool { return f.Ino == ino })
 	nonNil(&audio)
+	audioGone := len(audio) != len(book.AudioFiles.V)
 	ebookGone := book.EbookFile.V != nil && book.EbookFile.V.Ino == ino
 	coverGone := sameFilePath(db.Val(book.CoverPath), removedPath)
 	var cols []string
-	if len(audio) != len(book.AudioFiles.V) || ebookGone {
+	if audioGone || ebookGone {
 		book.AudioFiles.V = audio
+		if audioGone {
+			var duration float64
+			for _, f := range audio {
+				duration += db.Val(f.Duration)
+			}
+			book.Duration = &duration
+			cols = append(cols, "duration")
+		}
 		if ebookGone {
 			book.EbookFile.V = nil
 		}
@@ -246,8 +261,9 @@ func (h *Handler) dropBookFile(ctx context.Context, ref itemRef, ino, removedPat
 }
 
 // dropPodcastFile removes the podcast episode whose audio file has inode ino
-// (with its progress and playlist entries), and clears podcasts.coverPath when
-// removedPath matches it. Returns sql.ErrNoRows when neither matches.
+// (with its progress and playlist entries), recalculates numEpisodes, and
+// clears podcasts.coverPath when removedPath matches it. Non-episode files
+// (such as .txt or metadata.json) return nil, coverGone, nil.
 func (h *Handler) dropPodcastFile(ctx context.Context, ref itemRef, ino, removedPath string) ([]PlaylistChange, bool, error) {
 	podcast, err := getRow[db.Podcast](ctx, h.db, "podcasts", ref.MediaID)
 	if err != nil {
@@ -264,10 +280,7 @@ func (h *Handler) dropPodcastFile(ctx context.Context, ref itemRef, ino, removed
 	var episodeID string
 	err = h.db.Get(ctx, &episodeID, `SELECT id FROM podcastEpisodes WHERE podcastId = ? AND json_extract(audioFile, '$.ino') = ?`, ref.MediaID, ino)
 	if errors.Is(err, sql.ErrNoRows) {
-		if coverGone {
-			return nil, true, nil
-		}
-		return nil, false, err
+		return nil, coverGone, nil
 	}
 	if err != nil {
 		return nil, false, err
@@ -280,6 +293,15 @@ func (h *Handler) dropPodcastFile(ctx context.Context, ref itemRef, ino, removed
 		if _, err := h.db.Exec(ctx, query, episodeID); err != nil {
 			return nil, false, err
 		}
+	}
+	var numEpisodes int64
+	if err := h.db.Get(ctx, &numEpisodes, `SELECT COUNT(*) FROM podcastEpisodes WHERE podcastId = ?`, ref.MediaID); err != nil {
+		return nil, false, err
+	}
+	podcast.NumEpisodes = &numEpisodes
+	podcast.UpdatedAt = db.Now()
+	if err := h.db.Update(ctx, "podcasts", &podcast, "numEpisodes", "updatedAt"); err != nil {
+		return nil, false, err
 	}
 	return changes, coverGone, nil
 }

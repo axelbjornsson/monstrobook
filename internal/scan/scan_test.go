@@ -314,10 +314,10 @@ func TestMetadataJSONSeriesStringsAreRead(t *testing.T) {
 		Name     string  `db:"name"`
 		Sequence *string `db:"sequence"`
 	}
-	if err := r.d.Select(context.Background(), &rows, `SELECT s.name AS name, x.sequence AS sequence FROM bookSeries x JOIN series s ON s.id = x.seriesId`); err != nil {
+	if err := r.d.Select(context.Background(), &rows, `SELECT s.name AS name, x.sequence AS sequence FROM bookSeries x JOIN series s ON s.id = x.seriesId ORDER BY x.createdAt, x.rowid`); err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Name != "Saga" || rows[0].Sequence == nil || *rows[0].Sequence != "2" {
+	if len(rows) != 2 || rows[0].Name != "Saga" || rows[0].Sequence == nil || *rows[0].Sequence != "2" || rows[1].Name != "Other" || rows[1].Sequence != nil {
 		t.Fatalf("series = %+v", rows)
 	}
 	var title string
@@ -1502,5 +1502,269 @@ func TestWriteMetadataAtomicAndTransactedSidecar(t *testing.T) {
 	}
 	if !hasMeta {
 		t.Fatalf("metadata.json not recorded in libraryFiles: %+v", updated.LibraryFiles.V)
+	}
+}
+
+func TestScanParseSubtitleAndFolderTokens(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.s.settings.UpdateServer(context.Background(), func(s *settings.Server) error {
+		s.ScannerParseSubtitle = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fakeFFprobe(t, `#!/bin/sh
+printf '{"format":{"format_name":"mp3","duration":"5"},"streams":[{"codec_type":"audio","codec_name":"mp3","channels":2}]}'`)
+	r.write("Jane Author/My Series/2022 - Vol 2 - Book Title - Great Subtitle [B0015T963C] {Nar One}.mp3", "audio")
+	// Put inside a book folder so folderMeta parses the folder name.
+	if err := os.RemoveAll(filepath.Join(r.root, "Jane Author")); err != nil {
+		t.Fatal(err)
+	}
+	r.write("Jane Author/My Series/2022 - Vol 2 - Book Title - Great Subtitle [B0015T963C] {Nar One}/01.mp3", "audio")
+
+	if res := r.scan(false); res.Added != 1 {
+		t.Fatalf("scan = %+v", res)
+	}
+	it := r.item("Jane Author/My Series/2022 - Vol 2 - Book Title - Great Subtitle [B0015T963C] {Nar One}")
+	var book db.Book
+	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
+		t.Fatal(err)
+	}
+	if db.Val(book.Title) != "Book Title" || db.Val(book.Subtitle) != "Great Subtitle" ||
+		db.Val(book.PublishedYear) != "2022" || db.Val(book.ASIN) != "B0015T963C" ||
+		strings.Join(book.Narrators.V, ",") != "Nar One" {
+		t.Fatalf("book = %+v", book)
+	}
+}
+
+func TestScanFolderStructurePrecedenceAndForcedRescan(t *testing.T) {
+	r := newRig(t)
+	fakeFFprobe(t, `#!/bin/sh
+printf '{"format":{"format_name":"mp3","duration":"5","tags":{"album":"Tag Title","artist":"Tag Author","subtitle":"Tag Sub"}},"streams":[{"codec_type":"audio","codec_name":"mp3","channels":2}]}'`)
+	r.write("Folder Author/Folder Title/01.mp3", "audio")
+
+	// Default precedence: folderStructure then audioMetatags -> audio tags win.
+	if res := r.scan(false); res.Added != 1 {
+		t.Fatalf("initial scan = %+v", res)
+	}
+	it := r.item("Folder Author/Folder Title")
+	var book db.Book
+	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
+		t.Fatal(err)
+	}
+	if db.Val(book.Title) != "Tag Title" || db.Val(book.Subtitle) != "Tag Sub" {
+		t.Fatalf("after default precedence: title=%q subtitle=%q", db.Val(book.Title), db.Val(book.Subtitle))
+	}
+	if got := r.count(`SELECT COUNT(*) FROM authors WHERE name = 'Tag Author'`); got != 1 {
+		t.Fatalf("Tag Author count = %d, want 1", got)
+	}
+
+	// Change precedence to ["audioMetatags", "folderStructure"]: triggers forced rescan,
+	// folderStructure now overrides title and author, keeps subtitle from tags,
+	// writes metadata.json, emits items_updated, and sweeps orphaned Tag Author.
+	if _, err := r.d.Exec(context.Background(), `UPDATE libraries SET settings = ? WHERE id = 'lib-1'`, `{"metadataPrecedence":["audioMetatags","folderStructure"]}`); err != nil {
+		t.Fatal(err)
+	}
+	r.take()
+	res := r.scan(false)
+	if res.Updated != 1 {
+		t.Fatalf("precedence change scan = %+v, want Updated=1", res)
+	}
+	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
+		t.Fatal(err)
+	}
+	if db.Val(book.Title) != "Folder Title" || db.Val(book.Subtitle) != "Tag Sub" {
+		t.Fatalf("after folderStructure last: title=%q subtitle=%q", db.Val(book.Title), db.Val(book.Subtitle))
+	}
+	if got := r.count(`SELECT COUNT(*) FROM authors WHERE name = 'Tag Author'`); got != 0 {
+		t.Fatalf("orphaned Tag Author was not swept: %d", got)
+	}
+	if got := r.count(`SELECT COUNT(*) FROM authors WHERE name = 'Folder Author'`); got != 1 {
+		t.Fatalf("Folder Author count = %d, want 1", got)
+	}
+	var events []string
+	for _, ev := range r.take() {
+		events = append(events, ev.Name)
+	}
+	if !strings.Contains(strings.Join(events, ","), "items_updated") {
+		t.Fatalf("expected items_updated in %v", events)
+	}
+	metaRaw, err := os.ReadFile(filepath.Join(r.meta, "items", it.ID, "metadata.json"))
+	if err != nil {
+		t.Fatalf("read metadata.json: %v", err)
+	}
+	if !strings.Contains(string(metaRaw), `"title": "Folder Title"`) {
+		t.Fatalf("metadata.json not rewritten: %s", metaRaw)
+	}
+
+	// Omitting folderStructure from precedence uses audio tags without folder author/series,
+	// while still falling back to folder title when tags have no title.
+	if _, err := r.d.Exec(context.Background(), `UPDATE libraries SET settings = ? WHERE id = 'lib-1'`, `{"metadataPrecedence":["audioMetatags"]}`); err != nil {
+		t.Fatal(err)
+	}
+	fakeFFprobe(t, `#!/bin/sh
+printf '{"format":{"format_name":"mp3","duration":"5","tags":{}},"streams":[{"codec_type":"audio","codec_name":"mp3","channels":2}]}'`)
+	r.write("Other Author/Other Series/Fallback Title/01.mp3", "audio")
+	if res := r.scan(true); res.Added != 1 {
+		t.Fatalf("scan without folderStructure = %+v", res)
+	}
+	fb := r.item("Other Author/Other Series/Fallback Title")
+	if db.Val(fb.Title) != "Fallback Title" {
+		t.Fatalf("fallback title = %q, want Fallback Title", db.Val(fb.Title))
+	}
+	if got := r.count(`SELECT COUNT(*) FROM authors WHERE name = 'Other Author'`); got != 0 {
+		t.Fatalf("Other Author should not be imported when folderStructure is omitted: %d", got)
+	}
+	if got := r.count(`SELECT COUNT(*) FROM series WHERE name = 'Other Series'`); got != 0 {
+		t.Fatalf("Other Series should not be imported when folderStructure is omitted: %d", got)
+	}
+}
+
+func TestScanMetadataJSONExplicitAbridgedMultiSeriesAndRescanItemUpdated(t *testing.T) {
+	r := newRig(t)
+	r.write("Author/Multi/01.mp3", "aaaa")
+	r.write("Author/Multi/metadata.json", `{"title":"Multi Book","explicit":true,"abridged":true,"series":["First #1","Second #2.5"]}`)
+	if res := r.scan(false); res.Added != 1 {
+		t.Fatalf("scan = %+v", res)
+	}
+	it := r.item("Author/Multi")
+	var book db.Book
+	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
+		t.Fatal(err)
+	}
+	if !bool(book.Explicit) || !bool(book.Abridged) {
+		t.Fatalf("explicit=%v abridged=%v, want true/true", book.Explicit, book.Abridged)
+	}
+	var series []struct {
+		Name     string  `db:"name"`
+		Sequence *string `db:"sequence"`
+	}
+	if err := r.d.Select(context.Background(), &series, `SELECT s.name, bs.sequence FROM bookSeries bs JOIN series s ON s.id=bs.seriesId WHERE bs.bookId=? ORDER BY bs.createdAt, bs.rowid`, db.Val(it.MediaID)); err != nil {
+		t.Fatal(err)
+	}
+	if len(series) != 2 || series[0].Name != "First" || db.Val(series[0].Sequence) != "1" || series[1].Name != "Second" || db.Val(series[1].Sequence) != "2.5" {
+		t.Fatalf("series = %+v", series)
+	}
+
+	// WriteMetadata round-trips explicit, abridged, and all series entries.
+	metaBytes, err := os.ReadFile(filepath.Join(r.meta, "items", it.ID, "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := ParseMetadataJSON(metaBytes)
+	if doc.Explicit == nil || !*doc.Explicit || doc.Abridged == nil || !*doc.Abridged || len(doc.Series) != 2 {
+		t.Fatalf("round-tripped metadata.json = %+v (%s)", doc, metaBytes)
+	}
+
+	// Updating metadata.json (same byte length so diffFiles stays unchanged!) and calling
+	// POST /api/items/{id}/scan (RescanItem) must report UPDATED, emit item_updated,
+	// rewrite metadata.json, and sweep orphaned series via finalize.
+	r.write("Author/Multi/metadata.json", `{"title":"Multi Book","explicit":false,"abridged":true,"series":["Third #3"]}`)
+	// Restore identical size/mtime? Actually size changed from 88 to 80, so let's also test
+	// editing external metadata.json when StoreMetadataWithItem=false so libraryFiles has NO diff!
+	r.write("Author/Multi/metadata.json", `{"title":"Multi Book","explicit":true,"abridged":true,"series":["First #1","Second #2.5"]}`)
+	// Re-sync stored libraryFiles to current file, then overwrite external metadata.json.
+	r.scan(false)
+	extMeta := filepath.Join(r.meta, "items", it.ID, "metadata.json")
+	if err := os.WriteFile(extMeta, []byte(`{"title":"External Updated","explicit":false,"abridged":false,"series":["Third #3"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Remove in-folder metadata.json? Wait: if in-folder metadata.json exists, it takes priority over extMeta.
+	// To test forced rescan with zero libraryFiles diff, update in-folder metadata.json keeping exact size & mtime,
+	// OR put the updated metadata in an audio-tag-free external metadata.json!
+	// Let's keep same size & mtime on in-folder metadata.json:
+	inFolder := filepath.Join(r.root, "Author/Multi/metadata.json")
+	origStat, err := os.Stat(inFolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameLen := fmt.Sprintf(`{"title":"Multi Book","explicit":false,"abridged":false,"series":["Third #3"]}`)
+	if err := os.WriteFile(inFolder, []byte(sameLen+strings.Repeat(" ", int(origStat.Size())-len(sameLen))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(inFolder, origStat.ModTime(), origStat.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.take()
+	w := r.admin("POST", "/api/items/"+it.ID+"/scan", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST scan = %d %s", w.Code, w.Body.String())
+	}
+	var resp map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp["result"] != "UPDATED" {
+		t.Fatalf("scan response = %s, want result=UPDATED", w.Body.String())
+	}
+	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
+		t.Fatal(err)
+	}
+	if bool(book.Explicit) || bool(book.Abridged) {
+		t.Fatalf("after forced rescan: explicit=%v abridged=%v, want false/false", book.Explicit, book.Abridged)
+	}
+	if got := r.count(`SELECT COUNT(*) FROM series WHERE name IN ('First','Second')`); got != 0 {
+		t.Fatalf("old series not swept by finalize: %d", got)
+	}
+	if got := r.count(`SELECT COUNT(*) FROM series WHERE name = 'Third'`); got != 1 {
+		t.Fatalf("new series count = %d, want 1", got)
+	}
+	var gotItemUpdated bool
+	for _, ev := range r.take() {
+		if ev.Name == "item_updated" {
+			gotItemUpdated = true
+		}
+	}
+	if !gotItemUpdated {
+		t.Fatal("forced item rescan did not emit item_updated")
+	}
+	rewritten, err := os.ReadFile(extMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc2 := ParseMetadataJSON(rewritten); doc2.Explicit == nil || *doc2.Explicit || len(doc2.Series) != 1 || doc2.Series[0].Name != "Third" {
+		t.Fatalf("metadata.json not rewritten on forced rescan: %s", rewritten)
+	}
+}
+
+func TestUpdateWatchedPathRenameQueuesOldAndNewPaths(t *testing.T) {
+	r := newRig(t)
+	oldFile := r.write("Auth/OldBook/01.mp3", "aaaa")
+	r.scan(false)
+	origID := r.item("Auth/OldBook").ID
+
+	if err := r.s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.take()
+
+	newDir := filepath.Join(r.root, "Auth", "NewBook")
+	if err := os.Rename(filepath.Join(r.root, "Auth", "OldBook"), newDir); err != nil {
+		t.Fatal(err)
+	}
+	newFile := filepath.Join(newDir, "01.mp3")
+	r.s.UpdateWatchedPathRename("lib-1", newFile, oldFile)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var found bool
+		for _, ev := range r.take() {
+			if ev.Name == "task_finished" {
+				found = true
+			}
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("watcher batch for rename never finished")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	moved := r.item("Auth/NewBook")
+	if moved.ID != origID || moved.IsMissing {
+		t.Fatalf("renamed item = %+v, want ID=%s and IsMissing=false", moved, origID)
+	}
+	if got := r.count(`SELECT COUNT(*) FROM libraryItems`); got != 1 {
+		t.Fatalf("libraryItems count = %d, want 1", got)
 	}
 }

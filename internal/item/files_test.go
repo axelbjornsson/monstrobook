@@ -766,3 +766,86 @@ func TestUpdateEbookStatusInvalidatesFilters(t *testing.T) {
 		t.Fatalf("NumIssues after = %d, want 0 (cache must be invalidated)", fdAfter.NumIssues)
 	}
 }
+
+func TestDeleteFileRecalculatesSizeDurationNumEpisodesAndAllowsNonEpisodePodcastFiles(t *testing.T) {
+	t.Run("book audio file deletion recalculates books.duration and libraryItems.size", func(t *testing.T) {
+		r := newRig(t)
+		dir := t.TempDir()
+		bookDir := filepath.Join(dir, "TwoTracks")
+		a1 := filepath.Join(bookDir, "01.mp3")
+		a2 := filepath.Join(bookDir, "02.mp3")
+		mustWrite(t, a1, "0123456789")       // size 10
+		mustWrite(t, a2, "0123456789012345") // size 16
+		r.exec(`UPDATE libraryFolders SET path=? WHERE id='f1'`, dir)
+		lf1 := fmt.Sprintf(`{"ino":"a1","metadata":{"filename":"01.mp3","ext":".mp3","path":%q,"relPath":"01.mp3","size":10},"addedAt":1,"updatedAt":2,"fileType":"audio","isSupplementary":null}`, a1)
+		lf2 := fmt.Sprintf(`{"ino":"a2","metadata":{"filename":"02.mp3","ext":".mp3","path":%q,"relPath":"02.mp3","size":16},"addedAt":1,"updatedAt":2,"fileType":"audio","isSupplementary":null}`, a2)
+		af1 := fmt.Sprintf(`{"ino":"a1","index":1,"duration":12.5,"metadata":{"filename":"01.mp3","ext":".mp3","path":%q,"relPath":"01.mp3","size":10}}`, a1)
+		af2 := fmt.Sprintf(`{"ino":"a2","index":2,"duration":7.25,"metadata":{"filename":"02.mp3","ext":".mp3","path":%q,"relPath":"02.mp3","size":16}}`, a2)
+		r.exec(`UPDATE libraryItems SET path=?, size=26, libraryFiles=? WHERE id='i1'`, bookDir, "["+lf1+","+lf2+"]")
+		r.exec(`UPDATE books SET duration=19.75, audioFiles=? WHERE id='b1'`, "["+af1+","+af2+"]")
+
+		if rec := r.request(rootUser, "DELETE", "/api/items/i1/file/a1", "", ""); rec.Code != 200 {
+			t.Fatalf("delete book audio: %d %s", rec.Code, rec.Body)
+		}
+		if got := r.values(`SELECT size FROM libraryItems WHERE id='i1'`); got != "16" {
+			t.Errorf("libraryItems.size = %s, want 16", got)
+		}
+		if got := r.values(`SELECT duration FROM books WHERE id='b1'`); got != "7.25" {
+			t.Errorf("books.duration = %s, want 7.25", got)
+		}
+	})
+
+	t.Run("podcast non-episode files delete cleanly and episode delete updates numEpisodes and size", func(t *testing.T) {
+		r := newRig(t)
+		podDir := t.TempDir()
+		ep1 := filepath.Join(podDir, "ep1.mp3")
+		ep2 := filepath.Join(podDir, "ep2.mp3")
+		notes := filepath.Join(podDir, "notes.txt")
+		meta := filepath.Join(podDir, "metadata.json")
+		mustWrite(t, ep1, "12345")    // size 5
+		mustWrite(t, ep2, "1234567")  // size 7
+		mustWrite(t, notes, "note")   // size 4
+		mustWrite(t, meta, `{"x":1}`) // size 7
+		r.exec(`INSERT INTO libraryFolders(id,path,libraryId,createdAt,updatedAt) VALUES('fp',?,'lp',?,?)`, podDir, ts, ts)
+		r.exec(`INSERT INTO podcastEpisodes(id,"index",title,audioFile,chapters,extraData,podcastId,createdAt,updatedAt) VALUES('e2',2,'Two',?,'[]','{}','p1',?,?)`,
+			fmt.Sprintf(`{"index":2,"ino":"ep-2","metadata":{"filename":"ep2.mp3","ext":".mp3","path":%q,"relPath":"ep2.mp3","size":7},"duration":10}`, ep2), ts, ts)
+		r.exec(`UPDATE podcasts SET numEpisodes=2 WHERE id='p1'`)
+		r.exec(`UPDATE podcastEpisodes SET audioFile=replace(audioFile,'/nonexistent/podcasts/episode.mp3',?) WHERE id='e1'`, ep1)
+		files := fmt.Sprintf(`[
+			{"ino":"ep-audio","metadata":{"filename":"ep1.mp3","ext":".mp3","path":%q,"relPath":"ep1.mp3","size":5},"fileType":"audio"},
+			{"ino":"ep-2","metadata":{"filename":"ep2.mp3","ext":".mp3","path":%q,"relPath":"ep2.mp3","size":7},"fileType":"audio"},
+			{"ino":"txt-1","metadata":{"filename":"notes.txt","ext":".txt","path":%q,"relPath":"notes.txt","size":4},"fileType":"text"},
+			{"ino":"meta-1","metadata":{"filename":"metadata.json","ext":".json","path":%q,"relPath":"metadata.json","size":7},"fileType":"metadata"}
+		]`, ep1, ep2, notes, meta)
+		r.exec(`UPDATE libraryItems SET path=?, size=23, libraryFiles=? WHERE id='ip'`, podDir, files)
+
+		if rec := r.request(podUser, "DELETE", "/api/items/ip/file/txt-1", "", ""); rec.Code != 200 {
+			t.Fatalf("delete notes.txt: %d %s", rec.Code, rec.Body)
+		}
+		if rec := r.request(podUser, "DELETE", "/api/items/ip/file/meta-1", "", ""); rec.Code != 200 {
+			t.Fatalf("delete metadata.json: %d %s", rec.Code, rec.Body)
+		}
+		if _, err := os.Stat(notes); !os.IsNotExist(err) {
+			t.Errorf("notes.txt still exists: %v", err)
+		}
+		if _, err := os.Stat(meta); !os.IsNotExist(err) {
+			t.Errorf("metadata.json still exists: %v", err)
+		}
+		if got := r.values(`SELECT size FROM libraryItems WHERE id='ip'`); got != "12" {
+			t.Errorf("libraryItems.size after non-episode deletes = %s, want 12", got)
+		}
+		if got := r.values(`SELECT numEpisodes FROM podcasts WHERE id='p1'`); got != "2" {
+			t.Errorf("podcasts.numEpisodes after non-episode deletes = %s, want 2", got)
+		}
+
+		if rec := r.request(podUser, "DELETE", "/api/items/ip/file/ep-audio", "", ""); rec.Code != 200 {
+			t.Fatalf("delete ep1: %d %s", rec.Code, rec.Body)
+		}
+		if got := r.values(`SELECT size FROM libraryItems WHERE id='ip'`); got != "7" {
+			t.Errorf("libraryItems.size after episode delete = %s, want 7", got)
+		}
+		if got := r.values(`SELECT numEpisodes FROM podcasts WHERE id='p1'`); got != "1" {
+			t.Errorf("podcasts.numEpisodes after episode delete = %s, want 1", got)
+		}
+	})
+}

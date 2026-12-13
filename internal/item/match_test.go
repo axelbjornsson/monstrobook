@@ -145,6 +145,30 @@ func TestMatchPodcast(t *testing.T) {
 	}
 }
 
+func TestMatchPodcastPopulatesNullFeedURLAndMatchesEpisodes(t *testing.T) {
+	r := newRig(t)
+	r.exec(`UPDATE podcasts SET feedURL = NULL WHERE id = 'p1'`)
+	r.finder.podcasts = []metadata.PodcastResult{{
+		Title:   db.Ptr("Matched Cast"),
+		FeedURL: db.Ptr("https://new.example.test/feed.xml"),
+	}}
+	var called []string
+	r.h.deps.PodcastEpisodes = func(_ context.Context, id string, override bool) (int, error) {
+		called = append(called, fmt.Sprint(id, ":", override))
+		return 1, nil
+	}
+	res := r.match("ip", `{}`)
+	if res.Updated == nil || !*res.Updated {
+		t.Fatalf("expected updated=true, got %+v", res)
+	}
+	if got := strings.Join(called, ","); got != "ip:false" {
+		t.Fatalf("PodcastEpisodes calls = %q, want %q", got, "ip:false")
+	}
+	if got := r.values(`SELECT feedURL FROM podcasts WHERE id='p1'`); got != "https://new.example.test/feed.xml" {
+		t.Fatalf("feedURL = %q", got)
+	}
+}
+
 func (r *rig) relations() string {
 	r.t.Helper()
 	return fmt.Sprintf("%s|%s", r.values(`SELECT group_concat(authorId) FROM bookAuthors WHERE bookId='b1'`), r.values(`SELECT group_concat(seriesId||'#'||COALESCE(sequence,'NULL')) FROM bookSeries WHERE bookId='b1'`))

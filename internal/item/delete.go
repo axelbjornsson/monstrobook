@@ -124,6 +124,9 @@ func (h *Handler) announceRemoval(ctx context.Context, rem Removal, files func(c
 		if files != nil {
 			files(ctx, ref)
 		}
+		if ref.MediaType == "podcast" && h.deps.ScheduleChanged != nil {
+			h.deps.ScheduleChanged(ctx, ref.ID)
+		}
 		h.emit.ToAll("item_removed", removed{ref.ID, ref.LibraryID})
 	}
 }

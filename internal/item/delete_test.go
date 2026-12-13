@@ -286,3 +286,41 @@ func TestBatchDeleteInvalidatesAllTouchedLibrariesOnPartialFailure(t *testing.T)
 		t.Errorf("l2 BookCount = %d, want 0 after filter invalidation", fd.BookCount)
 	}
 }
+
+func TestDeletePodcastNotifiesScheduleChanged(t *testing.T) {
+	t.Run("single delete", func(t *testing.T) {
+		r := newRig(t)
+		if rec := r.do(podUser, "DELETE", "/api/items/ip", ""); rec.Code != 200 {
+			t.Fatalf("delete podcast: %d %s", rec.Code, rec.Body)
+		}
+		if got := strings.Join(r.scheduled, ","); got != "ip" {
+			t.Fatalf("scheduled = %q, want %q", got, "ip")
+		}
+	})
+
+	t.Run("batch delete", func(t *testing.T) {
+		r := newRig(t)
+		if rec := r.do(rootUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ip"]}`); rec.Code != 200 {
+			t.Fatalf("batch delete podcast: %d %s", rec.Code, rec.Body)
+		}
+		if got := strings.Join(r.scheduled, ","); got != "ip" {
+			t.Fatalf("scheduled = %q, want %q", got, "ip")
+		}
+	})
+
+	t.Run("DeleteRows and Announce (library delete)", func(t *testing.T) {
+		r := newRig(t)
+		var rem Removal
+		if err := r.d.Tx(t.Context(), func(ctx context.Context) error {
+			var err error
+			rem, err = r.h.DeleteRows(ctx, []string{"ip", "i1"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		r.h.Announce(t.Context(), rem)
+		if got := strings.Join(r.scheduled, ","); got != "ip" {
+			t.Fatalf("scheduled = %q, want %q", got, "ip")
+		}
+	})
+}

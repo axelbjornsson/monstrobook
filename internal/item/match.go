@@ -96,7 +96,7 @@ func (h *Handler) QuickMatch(ctx context.Context, itemID string, opts MatchOptio
 	if *coverDst != nil && out.updated {
 		h.coverStored(filepath.Dir(**coverDst), ref.ID, strings.TrimPrefix(filepath.Ext(**coverDst), "."))
 	}
-	if out.updated && it.Podcast != nil && db.Val(it.Podcast.FeedURL) != "" && h.deps.PodcastEpisodes != nil {
+	if out.updated && it.Podcast != nil && (db.Val(it.Podcast.FeedURL) != "" || (p.podcast != nil && p.podcast.Metadata != nil && p.podcast.Metadata.FeedURL.Value != "")) && h.deps.PodcastEpisodes != nil {
 		// Quick match all unmatched podcast episodes (Scanner.js:113-116).
 		if n, err := h.deps.PodcastEpisodes(ctx, ref.ID, overrideDetails); err != nil {
 			slog.Error("quick match podcast episodes", "item", ref.ID, "error", err)

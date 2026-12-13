@@ -74,8 +74,8 @@ type MetadataJSON struct {
 	ISBN          *string       `json:"isbn"`
 	ASIN          *string       `json:"asin"`
 	Language      *string       `json:"language"`
-	Explicit      bool          `json:"explicit"`
-	Abridged      bool          `json:"abridged"`
+	Explicit      *bool         `json:"explicit"`
+	Abridged      *bool         `json:"abridged"`
 	Nested        *MetadataJSON `json:"metadata,omitempty"` // files of older servers nest the fields here
 }
 
@@ -95,6 +95,12 @@ func ParseMetadataJSON(raw []byte) MetadataJSON {
 			if *own[i] == nil {
 				*own[i] = *from[i]
 			}
+		}
+		if doc.Explicit == nil {
+			doc.Explicit = n.Explicit
+		}
+		if doc.Abridged == nil {
+			doc.Abridged = n.Abridged
 		}
 		doc.Tags, doc.Chapters, doc.Authors = cmpOr(doc.Tags, n.Tags), cmpOr(doc.Chapters, n.Chapters), cmpOr(doc.Authors, n.Authors)
 		doc.Narrators, doc.Series, doc.Genres = cmpOr(doc.Narrators, n.Narrators), cmpOr(doc.Series, n.Series), cmpOr(doc.Genres, n.Genres)
@@ -153,6 +159,7 @@ func writeJSONFile(path string, doc any) error {
 // bookMeta is the metadata the sources are merged into.
 type bookMeta struct {
 	Title, Subtitle, PublishedYear, PublishedDate, Publisher, Description, ISBN, ASIN, Language string
+	Explicit, Abridged                                                                          *bool
 	Authors, Narrators, Tags, Genres                                                            []string
 	Series                                                                                      []SeriesEntry
 	Chapters                                                                                    []db.Chapter
@@ -170,6 +177,12 @@ func (m *bookMeta) overlay(src bookMeta) {
 			*to[i] = *from
 		}
 	}
+	if src.Explicit != nil {
+		m.Explicit = src.Explicit
+	}
+	if src.Abridged != nil {
+		m.Abridged = src.Abridged
+	}
 	m.overlayLists(src)
 }
 
@@ -185,6 +198,12 @@ func (m *bookMeta) overlayJSON(doc MetadataJSON) {
 		if *from != nil {
 			*to[i] = **from
 		}
+	}
+	if doc.Explicit != nil {
+		m.Explicit = doc.Explicit
+	}
+	if doc.Abridged != nil {
+		m.Abridged = doc.Abridged
 	}
 	doc.Series = nonEmptySeries(doc.Series)
 	m.overlayLists(bookMeta{Authors: doc.Authors, Narrators: doc.Narrators, Tags: doc.Tags, Genres: doc.Genres, Series: doc.Series, Chapters: doc.Chapters})
