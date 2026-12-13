@@ -70,8 +70,18 @@ func includes(r *http.Request) []string {
 }
 
 func page[T any](list []T, pageNo, limit int) []T {
-	start := min(pageNo*limit, len(list))
-	return list[start:min(start+limit, len(list))]
+	if limit <= 0 {
+		return list
+	}
+	if pageNo < 0 || pageNo > len(list)/limit {
+		return list[:0]
+	}
+	start := pageNo * limit
+	end := len(list)
+	if limit < end-start {
+		end = start + limit
+	}
+	return list[start:end]
 }
 
 // isAdmin is an active root or admin user (the web client's admin checks).
@@ -86,7 +96,7 @@ func sortDir(desc bool) string {
 
 func pagedQuery(query string, args []any, s library.Scope) (string, []any) {
 	if s.Limit > 0 {
-		return query + ` LIMIT ? OFFSET ?`, append(args, s.Limit, s.Page*s.Limit)
+		return query + ` LIMIT ? OFFSET ?`, append(args, s.Limit, s.Offset())
 	}
 	return query, args
 }

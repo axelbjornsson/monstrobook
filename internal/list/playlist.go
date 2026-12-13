@@ -104,7 +104,7 @@ func (h *Handler) playlistSpec() container[db.Playlist, playlistView] {
 
 // playlistViewOf builds the playlist with its items; entries whose media or
 // library item is gone are left out (upstream reconciles them away).
-func (h *Handler) playlistViewOf(ctx context.Context, _ *auth.Principal, row db.Playlist) (playlistView, error) {
+func (h *Handler) playlistViewOf(ctx context.Context, user *auth.Principal, row db.Playlist) (playlistView, error) {
 	var rows []struct {
 		MediaID       string  `db:"mediaId"`
 		MediaType     *string `db:"mediaType"`
@@ -139,6 +139,11 @@ WHERE pmi.playlistId=? ORDER BY pmi."order" ASC`, row.ID)
 		it, ok := byID[e.LibraryItemID]
 		if !ok {
 			continue
+		}
+		if user != nil {
+			if a := it.Access(); !user.CanAccessItem(a.LibraryID, a.Explicit, a.Tags) {
+				continue
+			}
 		}
 		entry := playlistEntry{LibraryItemID: it.ID, mediaID: e.MediaID}
 		if db.Val(e.MediaType) != "podcastEpisode" {
@@ -249,7 +254,7 @@ func (h *Handler) requireEpisode(ctx context.Context, podcastID, episodeID, badM
 
 // createEntry resolves an item of a new playlist: all items are books, or all
 // are episodes of podcasts (podcast says which), in the playlist's library.
-func (h *Handler) createEntry(ctx context.Context, libraryID string, podcast bool, it itemRequest, refs map[string]itemRef) (newEntry, error) {
+func (h *Handler) createEntry(ctx context.Context, user *auth.Principal, libraryID string, podcast bool, it itemRequest, refs map[string]itemRef) (newEntry, error) {
 	ref, ok := refs[it.LibraryItemID]
 	wantType := map[bool]string{false: "book", true: "podcast"}[podcast]
 	switch {
@@ -257,7 +262,15 @@ func (h *Handler) createEntry(ctx context.Context, libraryID string, podcast boo
 		return newEntry{}, httpx.BadRequest("Invalid playlist data. Invalid items")
 	case podcast != (it.EpisodeID != ""):
 		return newEntry{}, httpx.BadRequest("Invalid playlist item episodeId")
-	case !podcast:
+	}
+	if user != nil {
+		if _, exists, allowed, err := user.ReadItem(ctx, h.db, it.LibraryItemID); err != nil {
+			return newEntry{}, httpx.Internal("database read failed", err)
+		} else if !exists || !allowed {
+			return newEntry{}, httpx.Forbidden()
+		}
+	}
+	if !podcast {
 		return newEntry{ref.MediaID, "book"}, nil
 	}
 	return h.requireEpisode(ctx, ref.MediaID, it.EpisodeID, "Invalid playlist data. Invalid podcast episodes")
@@ -265,7 +278,7 @@ func (h *Handler) createEntry(ctx context.Context, libraryID string, podcast boo
 
 // addEntry resolves an item to add to a playlist of libraryID; batch picks the
 // message of an unknown item.
-func (h *Handler) addEntry(ctx context.Context, libraryID string, batch bool, it itemRequest, refs map[string]itemRef) (newEntry, error) {
+func (h *Handler) addEntry(ctx context.Context, user *auth.Principal, libraryID string, batch bool, it itemRequest, refs map[string]itemRef) (newEntry, error) {
 	ref, ok := refs[it.LibraryItemID]
 	switch {
 	case !ok && batch:
@@ -274,6 +287,15 @@ func (h *Handler) addEntry(ctx context.Context, libraryID string, batch bool, it
 		return newEntry{}, httpx.BadRequest("Library item not found")
 	case ref.LibraryID != libraryID:
 		return newEntry{}, httpx.BadRequest("Library item in different library")
+	}
+	if user != nil {
+		if _, exists, allowed, err := user.ReadItem(ctx, h.db, it.LibraryItemID); err != nil {
+			return newEntry{}, httpx.Internal("database read failed", err)
+		} else if !exists || !allowed {
+			return newEntry{}, httpx.Forbidden()
+		}
+	}
+	switch {
 	case ref.MediaType == "podcast" && it.EpisodeID != "":
 		return h.requireEpisode(ctx, ref.MediaID, it.EpisodeID, "Episode not found in library item")
 	case ref.MediaType == "podcast" || it.EpisodeID != "":
@@ -310,7 +332,7 @@ func (h *Handler) createPlaylist(w http.ResponseWriter, r *http.Request, user *a
 		podcast = podcast || it.EpisodeID != ""
 	}
 	for i, it := range req.Items {
-		if entries[i], err = h.createEntry(r.Context(), req.LibraryID, podcast, it, refs); err != nil {
+		if entries[i], err = h.createEntry(r.Context(), user, req.LibraryID, podcast, it, refs); err != nil {
 			return err
 		}
 	}
@@ -442,7 +464,7 @@ func (h *Handler) addItems(w http.ResponseWriter, r *http.Request, user *auth.Pr
 	}
 	entries := make([]newEntry, len(items))
 	for i, it := range items {
-		if entries[i], err = h.addEntry(r.Context(), db.Val(row.LibraryID), batch, it, refs); err != nil {
+		if entries[i], err = h.addEntry(r.Context(), user, db.Val(row.LibraryID), batch, it, refs); err != nil {
 			return err
 		}
 	}

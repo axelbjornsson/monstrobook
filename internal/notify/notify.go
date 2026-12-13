@@ -15,11 +15,12 @@ import (
 type Handler struct {
 	settings *settings.Store
 	emit     events.Emitter
+	client   *http.Client
 }
 
 // New returns a Handler over the notification settings in store.
 func New(store *settings.Store, emit events.Emitter) *Handler {
-	return &Handler{settings: store, emit: emit}
+	return &Handler{settings: store, emit: emit, client: httpx.NewSafeClient()}
 }
 
 // Routes registers the notification routes, all admin only (403 for others).

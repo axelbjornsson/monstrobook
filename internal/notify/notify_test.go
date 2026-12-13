@@ -49,6 +49,7 @@ func newEnv(t *testing.T, apprise string) *env {
 			e.updates++
 		}
 	})
+	e.h.client = http.DefaultClient
 	e.h.Routes(e.mux)
 	return e
 }
@@ -385,5 +386,26 @@ func TestBackupCompletedRendersRemovedOldest(t *testing.T) {
 	}
 	if got[1].Body != "Count: 1, Removed Oldest: true" {
 		t.Errorf("true body = %q, want %q", got[1].Body, "Count: 1, Removed Oldest: true")
+	}
+}
+
+func TestNotifyBlocksLoopbackSSRF(t *testing.T) {
+	t.Setenv("DISABLE_SSRF_REQUEST_FILTER", "")
+	t.Setenv("SSRF_REQUEST_FILTER_WHITELIST", "")
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	e := newEnv(t, srv.URL)
+	e.h = New(e.store, func(string, string, any) {})
+	err := e.h.post(context.Background(), srv.URL, apprisePayload{URLs: []string{"discord://t"}, Title: "t", Body: "b"})
+	if err == nil {
+		t.Fatal("expected SSRF filter to block loopback apprise endpoint")
+	}
+	if hit {
+		t.Fatal("loopback server was reached despite SSRF filter")
 	}
 }

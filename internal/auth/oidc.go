@@ -130,6 +130,7 @@ func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) error {
 		flow.verifier = oauth2.GenerateVerifier()
 		options = append(options, oauth2.S256ChallengeOption(flow.verifier))
 		flow.redirectURI = providerRedirect(r, server, "/auth/openid/callback")
+		flow.callback = callback
 		setCookie(w, r, "auth_cb", callback, 10*time.Minute)
 		setCookie(w, r, "auth_method", "openid", tenYears)
 	}
@@ -240,6 +241,9 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	callback := cookieValue(r, "auth_cb")
 	if callback == "" {
 		return s.loginFailure(w, r, "No callback or already expired")
+	}
+	if callback != flow.callback || !s.validWebCallback(callback, r) {
+		return s.loginFailure(w, r, "Invalid callback URL - must be same-origin")
 	}
 	http.Redirect(w, r, callback+"?setToken="+url.QueryEscape(db.Val(user.Token))+"&accessToken="+url.QueryEscape(access), http.StatusFound)
 	return nil

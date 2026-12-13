@@ -381,8 +381,15 @@ func pageOf[T any](all []T, limit, page int) []T {
 	if limit <= 0 {
 		return all
 	}
-	start := min(page*limit, len(all))
-	return all[start:min(start+limit, len(all))]
+	if page < 0 || page > len(all)/limit {
+		return all[:0]
+	}
+	start := page * limit
+	end := len(all)
+	if limit < end-start {
+		end = start + limit
+	}
+	return all[start:end]
 }
 
 // newEntry is a resolved member to append to a collection or playlist.

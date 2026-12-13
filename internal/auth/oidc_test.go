@@ -384,6 +384,23 @@ func TestOIDCLoginFailureIncludesRouterBasePath(t *testing.T) {
 			t.Fatalf("got %d %q, want 302 %q", w.Code, w.Header().Get("Location"), want)
 		}
 	})
+
+	t.Run("tampered auth_cb cookie rejected", func(t *testing.T) {
+		mustExec(t, d, `UPDATE users SET extraData = '{"authOpenIDSub":"sub-1"}' WHERE id = ?`, listenerID)
+		cb := url.QueryEscape("/audiobookshelf/login")
+		start := send(mux, "GET", "/auth/openid?callback="+cb, "", nil)
+		loc, _ := url.Parse(start.Header().Get("Location"))
+		q := loc.Query()
+		p.nonce, p.challenge = q.Get("nonce"), q.Get("code_challenge")
+		p.userinfo = `{"sub":"sub-1"}`
+
+		tampered := []*http.Cookie{{Name: "auth_cb", Value: "https://evil.example/steal"}}
+		w := callbackWith(t, mux, q.Get("state"), tampered)
+		want := "/audiobookshelf/login?error=Invalid%20callback%20URL%20-%20must%20be%20same-origin&autoLaunch=0"
+		if w.Code != http.StatusFound || w.Header().Get("Location") != want {
+			t.Fatalf("got %d %q, want 302 %q", w.Code, w.Header().Get("Location"), want)
+		}
+	})
 }
 
 func TestOIDCUserMatching(t *testing.T) {

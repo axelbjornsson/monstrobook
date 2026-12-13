@@ -106,17 +106,39 @@ WHERE id = ? AND refreshToken = ?`, refresh, db.Time{Time: now.Add(s.cfg.Auth.Re
 // session survives with rotated tokens (and cleared grace state), which are
 // returned; otherwise all go and the returned tokens are empty.
 func (s *Service) InvalidateUserSessions(ctx context.Context, userID, currentRefreshToken string) (access, refresh string, err error) {
-	if currentRefreshToken != "" {
-		if session, err := s.sessionByToken(ctx, currentRefreshToken); err == nil && session.UserID == userID {
-			if access, refresh, err = s.rotateWithoutGrace(ctx, session); err != nil {
-				return "", "", err
+	err = s.db.Tx(ctx, func(ctx context.Context) error {
+		access, refresh = "", ""
+		if currentRefreshToken != "" {
+			// An expired session, or a previous token past its grace period, is not
+			// a session to keep: it falls through to the delete-all below.
+			if session, err := s.sessionByToken(ctx, currentRefreshToken); err == nil && session.UserID == userID && usable(session, currentRefreshToken) {
+				if access, refresh, err = s.rotateWithoutGrace(ctx, session); err != nil {
+					return err
+				}
+				_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE userId = ? AND id <> ?`, userID, session.ID)
+				return err
 			}
-			_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE userId = ? AND id <> ?`, userID, session.ID)
-			return access, refresh, err
 		}
+		_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE userId = ?`, userID)
+		return err
+	})
+	if err != nil {
+		return "", "", err
 	}
-	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE userId = ?`, userID)
-	return "", "", err
+	return access, refresh, nil
+}
+
+// usable reports whether token still authenticates session: its current token
+// before the session expires, or its previous token within the grace period
+// (the same checks as refresh).
+func usable(session db.Session, token string) bool {
+	if expiredAt(session.ExpiresAt) {
+		return false
+	}
+	if session.RefreshToken != token {
+		return session.LastRefreshTokenExpiresAt.After(time.Now())
+	}
+	return true
 }
 
 // Sessions lists the unexpired sessions of a user, newest activity first, and

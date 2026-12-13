@@ -198,7 +198,7 @@ func (h *Handler) authors(w http.ResponseWriter, r *http.Request, scope Scope) e
 	sortBy, desc := query.Get("sort"), query.Get("desc") == "1"
 	// Paged when `limit && !isNaN(page)` (LibraryController.js:1022).
 	if scope.Limit > 0 && scope.HasPage {
-		results, total, err := author.ListPaged(r.Context(), h.db, scope.User, scope.ID, sortBy, desc, scope.Limit, scope.Page*scope.Limit)
+		results, total, err := author.ListPaged(r.Context(), h.db, scope.User, scope.ID, sortBy, desc, scope.Limit, scope.Offset())
 		if err != nil {
 			return httpx.Internal("database read failed", err)
 		}

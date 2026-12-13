@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -551,5 +552,39 @@ func TestDeactivateExpiredAPIKeys(t *testing.T) {
 	again, err := s.DeactivateExpiredAPIKeys(ctx)
 	if err != nil || again != 0 {
 		t.Fatalf("second call = (%d, %v), want (0, nil)", again, err)
+	}
+}
+
+func TestRateLimiterCapsClients(t *testing.T) {
+	l := newLimiter(5, 10*time.Minute)
+	for i := range maxLimiterClients {
+		if !l.allow(fmt.Sprintf("ip-%d", i)) {
+			t.Fatalf("client %d unexpectedly rejected", i)
+		}
+	}
+	if l.allow("ip-overflow") {
+		t.Fatal("expected new client to be rejected when limiter map is at capacity")
+	}
+	if len(l.clients) != maxLimiterClients {
+		t.Fatalf("clients map size = %d, want %d", len(l.clients), maxLimiterClients)
+	}
+}
+
+func TestInvalidateUserSessionsKeepsOnlyUsableSessions(t *testing.T) {
+	s, d, mux := newService(t, nil)
+	ctx := t.Context()
+	for name, setup := range map[string]string{
+		"expired session":      `UPDATE sessions SET expiresAt = '2000-01-01 00:00:00.000 +00:00'`,
+		"grace window elapsed": `UPDATE sessions SET lastRefreshToken = refreshToken, refreshToken = 'rotated', lastRefreshTokenExpiresAt = '2000-01-01 00:00:00.000 +00:00'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, current := loginTokens(t, mux)
+			loginTokens(t, mux)
+			mustExec(t, d, setup+` WHERE refreshToken = ?`, current)
+			access, refresh, err := s.InvalidateUserSessions(ctx, listenerID, current)
+			if err != nil || access != "" || refresh != "" || count(t, d, `SELECT COUNT(*) FROM sessions`) != 0 {
+				t.Fatalf("got %q %q %v, want every session dropped", access, refresh, err)
+			}
+		})
 	}
 }

@@ -156,6 +156,10 @@ func TestClientIP(t *testing.T) {
 		{"forwarded honored from 192.168/16", "203.0.113.5", "192.168.1.10:4567", "203.0.113.5"},
 		{"forwarded honored from ULA", "203.0.113.5", "[fd00::1]:4567", "203.0.113.5"},
 		{"forwarded honored from link-local", "203.0.113.5", "169.254.1.2:4567", "203.0.113.5"},
+		{"spoofed leftmost forwarded ignored", "1.2.3.4, 198.51.100.9", "127.0.0.1:1", "198.51.100.9"},
+		{"spoofed leftmost with internal proxy hop", "1.2.3.4, 198.51.100.9, 10.0.0.1", "10.0.0.2:1", "198.51.100.9"},
+		{"all private forwarded uses rightmost", "10.0.0.2, 10.6.0.3", "10.0.0.1:1", "10.6.0.3"},
+		{"invalid forwarded falls back to peer", "not-an-ip", "127.0.0.1:1", "127.0.0.1"},
 		{"blank forwarded falls back", "  ", "127.0.0.1:1", "127.0.0.1"},
 	}
 	for _, tc := range tests {

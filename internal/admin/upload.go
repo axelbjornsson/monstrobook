@@ -116,9 +116,16 @@ func sanitizeUploadName(name string) string {
 		return ""
 	}
 	name = spaceRun.ReplaceAllString(strings.TrimRight(name, ". "), " ")
-	if ext := filepath.Ext(name); len(utf16.Encode([]rune(name))) > 255 {
+	if len(utf16.Encode([]rune(name))) > 255 {
+		ext := filepath.Ext(name)
+		extUnits := len(utf16.Encode([]rune(ext)))
+		if extUnits >= 255 {
+			ext = ""
+			extUnits = 0
+		}
 		base := strings.TrimSuffix(name, ext)
-		for len(utf16.Encode([]rune(base))) > 255-len(utf16.Encode([]rune(ext))) {
+		limit := 255 - extUnits
+		for len(base) > 0 && len(utf16.Encode([]rune(base))) > limit {
 			_, size := utf8.DecodeLastRuneInString(base)
 			base = base[:len(base)-size]
 		}

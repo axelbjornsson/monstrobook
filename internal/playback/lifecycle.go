@@ -107,7 +107,10 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request, user *auth.Princ
 	announce.LibraryItem = item.JSONNull
 	response := s.forClient()
 	stream := s.stream
-	h.add(s)
+	if !h.add(s) {
+		stream.stop(s.ID)
+		return httpx.Error(http.StatusServiceUnavailable, "server is restarting")
+	}
 	if stream != nil {
 		stream.start()
 	}

@@ -68,10 +68,12 @@ func QueryBool(r *http.Request, key string) bool {
 	return value == "1" || value == "true"
 }
 
-// ClientIP is the first X-Forwarded-For address when the direct socket peer is
-// a reverse proxy (loopback, RFC1918/ULA private, or link-local), else the
-// socket peer. The header is never trusted from public peers so callers cannot
-// spoof it to bypass rate limits.
+// ClientIP returns the client address for rate limiting and logging. When the
+// direct socket peer is a reverse proxy (loopback, RFC1918/ULA private, or
+// link-local), it walks X-Forwarded-For from right to left and returns the
+// rightmost non-private IP (or the rightmost valid IP if all hops are private),
+// so spoofed leftmost entries cannot bypass rate limits. From public peers the
+// header is ignored.
 func ClientIP(r *http.Request) string {
 	peer := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(peer); err == nil {
@@ -79,11 +81,41 @@ func ClientIP(r *http.Request) string {
 	}
 	if addr, err := netip.ParseAddr(peer); err == nil {
 		addr = addr.Unmap()
-		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
-			if first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ","); strings.TrimSpace(first) != "" {
-				return strings.TrimSpace(first)
+		if isTrustedProxy(addr) {
+			if forwarded := forwardedClientIP(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+				return forwarded
 			}
 		}
 	}
 	return peer
+}
+
+func isTrustedProxy(addr netip.Addr) bool {
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
+func forwardedClientIP(header string) string {
+	if header == "" {
+		return ""
+	}
+	parts := strings.Split(header, ",")
+	var fallback string
+	for i := len(parts) - 1; i >= 0; i-- {
+		raw := strings.TrimSpace(parts[i])
+		if raw == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(raw)
+		if err != nil {
+			continue
+		}
+		addr = addr.Unmap()
+		if fallback == "" {
+			fallback = addr.String()
+		}
+		if !isTrustedProxy(addr) {
+			return addr.String()
+		}
+	}
+	return fallback
 }

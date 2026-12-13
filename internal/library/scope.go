@@ -83,7 +83,7 @@ func Open(d *db.DB, r *http.Request) (Scope, error) {
 		if err != nil || math.IsNaN(n) {
 			n = 0
 		}
-		if n != math.Trunc(n) || n < 0 || math.IsInf(n, 0) {
+		if n != math.Trunc(n) || n < 0 || math.IsInf(n, 0) || n >= float64(math.MaxInt) {
 			return scope, httpx.BadRequest("Invalid request. " + q.key + " must be a positive integer")
 		}
 		*q.dst = int(n)
@@ -94,3 +94,15 @@ func Open(d *db.DB, r *http.Request) (Scope, error) {
 
 // Podcast reports whether the library holds podcasts.
 func (s Scope) Podcast() bool { return db.Val(s.MediaType) == "podcast" }
+
+// Offset returns Page*Limit clamped to math.MaxInt so SQLite never receives a
+// negative OFFSET from signed integer overflow.
+func (s Scope) Offset() int {
+	if s.Page <= 0 || s.Limit <= 0 {
+		return 0
+	}
+	if s.Page > math.MaxInt/s.Limit {
+		return math.MaxInt
+	}
+	return s.Page * s.Limit
+}
