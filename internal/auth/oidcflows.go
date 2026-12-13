@@ -10,8 +10,8 @@ import (
 // for web clients (mobile clients hold their own); redirectURI is the callback
 // URL given to the provider; mobile marks the app flow.
 type webFlow struct {
-	verifier, nonce, redirectURI string
-	mobile                       bool
+	verifier, nonce, redirectURI, callback string
+	mobile                                 bool
 }
 
 // flows holds pending values by OpenID state for a limited time, in memory:
