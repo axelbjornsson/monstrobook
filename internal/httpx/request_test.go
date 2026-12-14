@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 type payload struct {
@@ -64,9 +66,7 @@ func TestDecodeDefaultLimitIsOneMiB(t *testing.T) {
 	_, err := Decode[payload](httptest.NewRecorder(), httptest.NewRequest("POST", "/", strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 	Handler(func(http.ResponseWriter, *http.Request) error { return err }).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
-	if rec.Code != 413 {
-		t.Fatalf("status = %d", rec.Code)
-	}
+	testassert.RequireStatus(t, rec, 413)
 }
 
 func TestQuery(t *testing.T) {

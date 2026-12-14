@@ -129,9 +129,7 @@ func (e *env) serve(t *testing.T, userID, method, path, body string) *httptest.R
 func (e *env) expect(t *testing.T, want int, userID, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := e.serve(t, userID, method, path, body)
-	if w.Code != want {
-		t.Fatalf("%s %s = %d %s, want %d", method, path, w.Code, w.Body.String(), want)
-	}
+	testassert.RequireStatus(t, w, want, "%s %s", method, path)
 	return w
 }
 

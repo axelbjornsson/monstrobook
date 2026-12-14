@@ -122,9 +122,7 @@ func TestStreamLifecycleRealFailure(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("failed stream directory survived: %v", err)
 	}
-	if w := e.serve(t, "", "GET", "/hls/"+id+"/output.m3u8", ""); w.Code != 404 {
-		t.Errorf("failed stream HLS status = %d, want 404", w.Code)
-	}
+	testassert.CheckStatus(t, e.serve(t, "", "GET", "/hls/"+id+"/output.m3u8", ""), 404, "failed stream HLS")
 	if open := e.openIDs(t); len(open) != 0 {
 		t.Errorf("failed transcode left zombie open sessions: %v", open)
 	}
@@ -149,9 +147,7 @@ func TestStreamLifecycleMissingFileFailsAsynchronously(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("failed stream directory survived: %v", err)
 	}
-	if w := e.serve(t, "", "GET", "/hls/"+id+"/output.m3u8", ""); w.Code != 404 {
-		t.Errorf("failed stream HLS status = %d, want 404", w.Code)
-	}
+	testassert.CheckStatus(t, e.serve(t, "", "GET", "/hls/"+id+"/output.m3u8", ""), 404, "failed stream HLS")
 }
 
 // Files are the externally visible HLS output, not emulated JS/TS objects.

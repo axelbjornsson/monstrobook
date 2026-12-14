@@ -145,9 +145,7 @@ func TestRoutesAuthorisationAndUnfitItems(t *testing.T) {
 	for _, route := range []string{"POST /api/tools/item/item-1/encode-m4b", "POST /api/tools/item/item-1/embed-metadata", "DELETE /api/tools/item/item-1/encode-m4b", "POST /api/tools/batch/embed-metadata"} {
 		method, path, _ := strings.Cut(route, " ")
 		for _, who := range []string{"", "listener"} {
-			if w := r.call(who, method, path, `{"libraryItemIds":["item-1"]}`); w.Code != 403 {
-				t.Errorf("%s as %q: %d, want 403", route, who, w.Code)
-			}
+			testassert.CheckStatus(t, r.call(who, method, path, `{"libraryItemIds":["item-1"]}`), 403, "%s as %q", route, who)
 		}
 	}
 	if w := r.call("listener", "GET", "/api/tasks", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"tasks":[]`) {
@@ -161,9 +159,7 @@ func TestRoutesAuthorisationAndUnfitItems(t *testing.T) {
 		"POST /api/tools/item/" + podcast + "/embed-metadata": 400,
 	} {
 		method, path, _ := strings.Cut(route, " ")
-		if w := r.call("root", method, path, ""); w.Code != status {
-			t.Errorf("%s: %d, want %d", route, w.Code, status)
-		}
+		testassert.CheckStatus(t, r.call("root", method, path, ""), status, "%s", route)
 	}
 }
 
@@ -173,9 +169,7 @@ func TestCancelEncode(t *testing.T) {
 	r := newRig(t)
 	dir := r.addBook("item-1", "Cancel Me", "a.wav")
 	calls, _ := fakeFFmpeg(t)
-	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != 200 {
-		t.Fatalf("encode: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""), 200, "encode")
 	waitFor(t, "ffmpeg", exists(filepath.Join(calls, "call-0")))
 	if tasks, _ := r.tasks(""); len(tasks) != 1 || tasks[0]["action"] != "encode-m4b" {
 		t.Fatalf("running %v", tasks)
@@ -183,9 +177,7 @@ func TestCancelEncode(t *testing.T) {
 	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != 400 || !strings.Contains(w.Body.String(), "already processing") {
 		t.Fatalf("second encode: %d %s", w.Code, w.Body)
 	}
-	if w := r.call("root", "DELETE", "/api/tools/item/item-1/encode-m4b", ""); w.Code != 200 {
-		t.Fatalf("cancel: %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.call("root", "DELETE", "/api/tools/item/item-1/encode-m4b", ""), 200, "cancel")
 	if done := r.finished(); len(done) != 1 || !done[0].IsFailed || !done[0].IsFinished {
 		t.Fatalf("finished %+v", done)
 	}
@@ -205,16 +197,10 @@ func TestEmbedQueueAndMetadata(t *testing.T) {
 	one := r.addBook("item-1", "A; #book=one", "a.mp3")
 	two := r.addBook("item-2", "Second", "b.mp3")
 	calls, release := fakeFFmpeg(t)
-	if w := r.call("root", "POST", "/api/tools/item/item-1/embed-metadata", ""); w.Code != 200 {
-		t.Fatalf("embed 1: %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.call("root", "POST", "/api/tools/item/item-1/embed-metadata", ""), 200, "embed 1")
 	waitFor(t, "ffmpeg", exists(filepath.Join(calls, "call-0")))
-	if w := r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""); w.Code != 200 {
-		t.Fatalf("embed 2: %d", w.Code)
-	}
-	if w := r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""); w.Code != 400 {
-		t.Fatalf("duplicate: %d, want 400", w.Code)
-	}
+	testassert.RequireStatus(t, r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""), 200, "embed 2")
+	testassert.RequireStatus(t, r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""), 400, "duplicate")
 	if tasks, queued := r.tasks("?include=queue"); len(tasks) != 1 || len(queued) != 1 {
 		t.Fatalf("running %d, queued %d", len(tasks), len(queued))
 	}
@@ -321,9 +307,7 @@ func TestEncodeBuildsM4bBesideSources(t *testing.T) {
 	dir := r.addBook("item-1", "Merged", "a.mp3", "b.mp3")
 	calls, release := fakeFFmpeg(t)
 	release()
-	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b?bitrate=64k", ""); w.Code != 200 {
-		t.Fatalf("encode: %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.call("root", "POST", "/api/tools/item/item-1/encode-m4b?bitrate=64k", ""), 200, "encode")
 	waitFor(t, "the encode", func() bool { return len(r.finished()) == 1 })
 	args, _ := os.ReadFile(filepath.Join(calls, "call-0"))
 	if task := r.finished()[0]; task.IsFailed || !strings.Contains(string(args), "-b:a 64k") || !strings.Contains(string(args), "-f concat") {
@@ -359,14 +343,14 @@ func TestEncodeParamValidation(t *testing.T) {
 		"?bitrate=fast",
 	}
 	for _, q := range badQueries {
-		if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b"+q, ""); w.Code != http.StatusBadRequest {
-			t.Errorf("query %q: got %d, want 400 (%s)", q, w.Code, w.Body.String())
-		}
+		testassert.CheckStatus(t,
+			r.call("root", "POST", "/api/tools/item/item-1/encode-m4b"+q, ""),
+			http.StatusBadRequest, "query %q", q)
 	}
 
-	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b?codec=libmp3lame&channels=1&bitrate=192K", ""); w.Code != http.StatusOK {
-		t.Fatalf("valid query: got %d (%s)", w.Code, w.Body.String())
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-1/encode-m4b?codec=libmp3lame&channels=1&bitrate=192K", ""),
+		http.StatusOK, "valid query")
 	waitFor(t, "validated encode", func() bool { return len(r.finished()) == 1 })
 	if task := r.finished()[0]; task.IsFailed {
 		t.Fatalf("valid encode failed: %+v", task)
@@ -378,14 +362,12 @@ func TestCancelEncodeCleansInputsAndAllowsImmediateRetry(t *testing.T) {
 	dir := r.addBook("item-1", "Retry Me", "a.mp3", "b.mp3")
 	calls, _ := fakeFFmpeg(t)
 
-	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
-		t.Fatalf("first encode: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""),
+		http.StatusOK, "first encode")
 	waitFor(t, "ffmpeg", exists(filepath.Join(calls, "call-0")))
 
-	if w := r.call("root", "DELETE", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
-		t.Fatalf("cancel: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.call("root", "DELETE", "/api/tools/item/item-1/encode-m4b", ""), http.StatusOK, "cancel")
 	cacheDir := filepath.Join(r.root, "metadata", "cache", "items", "item-1")
 	for _, name := range []string{"inputs.txt", "metadata.txt", "Retry Me.tmp.m4b"} {
 		if _, err := os.Stat(filepath.Join(cacheDir, name)); !os.IsNotExist(err) {
@@ -395,9 +377,9 @@ func TestCancelEncodeCleansInputsAndAllowsImmediateRetry(t *testing.T) {
 
 	// Immediate retry must succeed once released.
 	testassert.NoError(t, os.WriteFile(filepath.Join(calls, "go"), nil, 0o644))
-	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
-		t.Fatalf("retry encode: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""),
+		http.StatusOK, "retry encode")
 	waitFor(t, "retry encode", func() bool { return len(r.finished()) == 2 })
 	if task := r.finished()[1]; task.IsFailed {
 		t.Fatalf("retry encode failed: %+v", task)
@@ -416,16 +398,14 @@ func TestCrossActionExclusionAndBatchDedupe(t *testing.T) {
 	calls, release := fakeFFmpeg(t)
 
 	// encode-m4b running on item-1 blocks both single and batch embed-metadata for item-1.
-	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
-		t.Fatalf("encode: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""), http.StatusOK, "encode")
 	waitFor(t, "encode ffmpeg", exists(filepath.Join(calls, "call-0")))
-	if w := r.call("root", "POST", "/api/tools/item/item-1/embed-metadata", ""); w.Code != http.StatusBadRequest {
-		t.Fatalf("embed while encoding: %d, want 400", w.Code)
-	}
-	if w := r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-2","item-1"]}`); w.Code != http.StatusBadRequest {
-		t.Fatalf("batch embed while item-1 encoding: %d, want 400", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-1/embed-metadata", ""),
+		http.StatusBadRequest, "embed while encoding")
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-2","item-1"]}`),
+		http.StatusBadRequest, "batch embed while item-1 encoding")
 	if _, queued := r.tasks("?include=queue"); len(queued) != 0 {
 		t.Fatalf("rejected batch left queued jobs: %v", queued)
 	}
@@ -435,23 +415,23 @@ func TestCrossActionExclusionAndBatchDedupe(t *testing.T) {
 	// Fresh gate for embed-metadata on fresh/existing items with intact tracks on disk.
 	r.addBook("item-5", "Five", "e.mp3")
 	calls, release = fakeFFmpeg(t)
-	if w := r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-5","item-5","item-2"]}`); w.Code != http.StatusOK {
-		t.Fatalf("deduped batch embed: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-5","item-5","item-2"]}`),
+		http.StatusOK, "deduped batch embed")
 	waitFor(t, "embed ffmpeg", exists(filepath.Join(calls, "call-0")))
-	if w := r.call("root", "POST", "/api/tools/item/item-5/encode-m4b", ""); w.Code != http.StatusBadRequest {
-		t.Fatalf("encode while embedding item-5: %d, want 400", w.Code)
-	}
-	if w := r.call("root", "POST", "/api/tools/item/item-2/encode-m4b", ""); w.Code != http.StatusBadRequest {
-		t.Fatalf("encode while item-2 queued: %d, want 400", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-5/encode-m4b", ""),
+		http.StatusBadRequest, "encode while embedding item-5")
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-2/encode-m4b", ""),
+		http.StatusBadRequest, "encode while item-2 queued")
 	release()
 	waitFor(t, "deduped batch finished", func() bool { return len(r.finished()) == 3 })
 
 	// Batch with duplicates on idle items runs each unique item once.
-	if w := r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-3","item-3","item-4","item-3"]}`); w.Code != http.StatusOK {
-		t.Fatalf("batch dedupe: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/batch/embed-metadata", `{"libraryItemIds":["item-3","item-3","item-4","item-3"]}`),
+		http.StatusOK, "batch dedupe")
 	waitFor(t, "two unique items finished", func() bool { return len(r.finished()) == 5 })
 }
 
@@ -500,12 +480,12 @@ func TestEmbedCleanupPreservesBackupsAndRestoresOnFailure(t *testing.T) {
 	existingBackup := filepath.Join(r.root, "metadata", "cache", "items", "item-1", "a.mp3")
 	testassert.NoError(t, os.MkdirAll(filepath.Dir(existingBackup), 0o755))
 	testassert.NoError(t, os.WriteFile(existingBackup, []byte("original-backup"), 0o600))
-	if w := r.call("root", "POST", "/api/tools/item/item-1/embed-metadata?backup=0", ""); w.Code != http.StatusOK {
-		t.Fatalf("embed item-1: %d", w.Code)
-	}
-	if w := r.call("root", "POST", "/api/tools/item/item-2/embed-metadata?backup=0", ""); w.Code != http.StatusOK {
-		t.Fatalf("embed item-2: %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-1/embed-metadata?backup=0", ""),
+		http.StatusOK, "embed item-1")
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-2/embed-metadata?backup=0", ""),
+		http.StatusOK, "embed item-2")
 	waitFor(t, "two embeds", func() bool { return len(r.finished()) == 2 })
 
 	got, err := os.ReadFile(existingBackup)
@@ -539,9 +519,9 @@ func TestEmbedCleanupPreservesBackupsAndRestoresOnFailure(t *testing.T) {
 		}
 	}
 	testassert.NoError(t, os.Chmod(subDir, 0o555))
-	if w := r.call("root", "POST", "/api/tools/item/item-3/embed-metadata?backup=1", ""); w.Code != http.StatusOK {
-		t.Fatalf("embed item-3: %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-3/embed-metadata?backup=1", ""),
+		http.StatusOK, "embed item-3")
 	waitFor(t, "item-3 embed failure", func() bool { return len(r.finished()) == 3 })
 	if !r.finished()[2].IsFailed {
 		t.Fatalf("expected item-3 embed to fail when subDir is read-only")
@@ -576,13 +556,11 @@ func TestSetWatchIgnoreAndCloseClosesQueuedDone(t *testing.T) {
 
 	_, release := fakeFFmpeg(t)
 	release()
-	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
-		t.Fatalf("encode: %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""), http.StatusOK, "encode")
 	waitFor(t, "encode", func() bool { return len(r.finished()) == 1 })
-	if w := r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""); w.Code != http.StatusOK {
-		t.Fatalf("embed: %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""),
+		http.StatusOK, "embed")
 	waitFor(t, "embed", func() bool { return len(r.finished()) == 2 })
 
 	mu.Lock()
@@ -596,13 +574,13 @@ func TestSetWatchIgnoreAndCloseClosesQueuedDone(t *testing.T) {
 
 	// Verify Close closes queued job done channels and clears h.queued.
 	ffDir, _ := fakeFFmpeg(t)
-	if w := r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""); w.Code != http.StatusOK {
-		t.Fatalf("embed 2: %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-2/embed-metadata", ""),
+		http.StatusOK, "embed 2")
 	waitFor(t, "ffmpeg", exists(filepath.Join(ffDir, "call-0")))
-	if w := r.call("root", "POST", "/api/tools/item/item-3/embed-metadata", ""); w.Code != http.StatusOK {
-		t.Fatalf("embed 3: %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-3/embed-metadata", ""),
+		http.StatusOK, "embed 3")
 	r.h.mu.Lock()
 	if len(r.h.queued) != 1 {
 		r.h.mu.Unlock()
@@ -632,9 +610,7 @@ func TestEncodeRemovesOriginalTracksAndKeepsMatchingTarget(t *testing.T) {
 		dir := r.addBook("item-1", "CleanUp", "01.mp3", "02.mp3")
 		_, release := fakeFFmpeg(t)
 		release()
-		if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
-			t.Fatalf("encode: %d %s", w.Code, w.Body.String())
-		}
+		testassert.RequireStatus(t, r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""), http.StatusOK, "encode")
 		waitFor(t, "encode finished", func() bool { return len(r.finished()) == 1 })
 		if task := r.finished()[0]; task.IsFailed {
 			t.Fatalf("encode failed: %+v", task)
@@ -657,9 +633,7 @@ func TestEncodeRemovesOriginalTracksAndKeepsMatchingTarget(t *testing.T) {
 		dir := r.addBook("item-1", "SameTarget", "SameTarget.m4b")
 		_, release := fakeFFmpeg(t)
 		release()
-		if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
-			t.Fatalf("encode: %d %s", w.Code, w.Body.String())
-		}
+		testassert.RequireStatus(t, r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""), http.StatusOK, "encode")
 		waitFor(t, "encode finished", func() bool { return len(r.finished()) == 1 })
 		if task := r.finished()[0]; task.IsFailed {
 			t.Fatalf("encode failed: %+v", task)
@@ -687,9 +661,9 @@ func TestEmbedFFMetadataIncludesSeriesGrouping(t *testing.T) {
 	}
 	calls, release := fakeFFmpeg(t)
 	release()
-	if w := r.call("root", "POST", "/api/tools/item/item-1/embed-metadata", ""); w.Code != http.StatusOK {
-		t.Fatalf("embed: %d %s", w.Code, w.Body.String())
-	}
+	testassert.RequireStatus(t,
+		r.call("root", "POST", "/api/tools/item/item-1/embed-metadata", ""),
+		http.StatusOK, "embed")
 	waitFor(t, "embed finished", func() bool { return len(r.finished()) == 1 })
 	meta, err := os.ReadFile(filepath.Join(calls, "meta-0"))
 	testassert.NoError(t, err)

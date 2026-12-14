@@ -223,9 +223,9 @@ func (r *rig) download(t *testing.T, s *episodeServer, titlesToPaths ...string) 
 		eps = append(eps, epReq{Title: titlesToPaths[i], Enclosure: enclosure{URL: s.URL + titlesToPaths[i+1]}})
 	}
 	body, _ := json.Marshal(eps)
-	if w := r.serve(t, "trial-root", "POST", "/api/podcasts/"+testItem+"/download-episodes", string(body)); w.Code != 200 {
-		t.Fatalf("download-episodes = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.serve(t, "trial-root", "POST", "/api/podcasts/"+testItem+"/download-episodes", string(body)),
+		200, "download-episodes")
 }
 
 func TestDownloadsRunOneAtATimeInQueueOrder(t *testing.T) {
@@ -263,12 +263,12 @@ func TestClearQueueDropsWaitingDownloadsOnly(t *testing.T) {
 	ga := srv.gate("/a.wav")
 	r.download(t, srv, "A", "/a.wav", "B", "/b.wav")
 	srv.hit(t, "/a.wav")
-	if w := r.serve(t, "trial-listener", "GET", "/api/podcasts/"+testItem+"/clear-queue", ""); w.Code != 403 {
-		t.Fatalf("listener clear-queue = %d, want 403", w.Code)
-	}
-	if w := r.serve(t, "trial-root", "GET", "/api/podcasts/"+testItem+"/clear-queue", ""); w.Code != 200 {
-		t.Fatalf("clear-queue = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.serve(t, "trial-listener", "GET", "/api/podcasts/"+testItem+"/clear-queue", ""),
+		403, "listener clear-queue")
+	testassert.RequireStatus(t,
+		r.serve(t, "trial-root", "GET", "/api/podcasts/"+testItem+"/clear-queue", ""),
+		200, "clear-queue")
 	if got := r.waitEvent(t, "episode_download_queue_cleared"); got != testItem {
 		t.Errorf("cleared payload = %v", got)
 	}
@@ -462,18 +462,12 @@ func TestEpisodePatchAndDelete(t *testing.T) {
 			<-r.events
 		}
 	}
-	if w := r.serve(t, "trial-root", "PATCH", path, `{"title":3}`); w.Code != 400 {
-		t.Errorf("wrong type = %d", w.Code)
-	}
-	if w := r.serve(t, "trial-listener", "PATCH", path, `{"title":"x"}`); w.Code != 403 {
-		t.Errorf("listener patch = %d", w.Code)
-	}
+	testassert.CheckStatus(t, r.serve(t, "trial-root", "PATCH", path, `{"title":3}`), 400, "wrong type")
+	testassert.CheckStatus(t, r.serve(t, "trial-listener", "PATCH", path, `{"title":"x"}`), 403, "listener patch")
 	if w := r.serve(t, "trial-listener", "GET", path, ""); w.Code != 200 || strings.Contains(w.Body.String(), "audioTrack") {
 		t.Errorf("listener get = %d %s", w.Code, w.Body)
 	}
-	if w := r.serve(t, "trial-root", "DELETE", path, ""); w.Code != 200 {
-		t.Fatalf("delete = %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.serve(t, "trial-root", "DELETE", path, ""), 200, "delete")
 	if n := r.count(t, `SELECT COUNT(*) FROM podcastEpisodes`); n != 2 {
 		t.Errorf("episodes after delete = %d", n)
 	}
@@ -487,9 +481,7 @@ func TestEpisodePatchAndDelete(t *testing.T) {
 	if len(files) != 3 {
 		t.Errorf("libraryFiles after delete = %d, want 3", len(files))
 	}
-	if w := r.serve(t, "trial-root", "DELETE", path, ""); w.Code != 404 {
-		t.Errorf("second delete = %d", w.Code)
-	}
+	testassert.CheckStatus(t, r.serve(t, "trial-root", "DELETE", path, ""), 404, "second delete")
 }
 
 func TestCreatePodcast(t *testing.T) {
@@ -530,9 +522,9 @@ func TestCreatePodcast(t *testing.T) {
 		t.Errorf("stored auto=%v schedule=%q tags=%v", stored.AutoDownloadEpisodes, db.Val(stored.AutoDownloadSchedule), stored.Tags.V)
 	}
 	// The same keys at the top level are not part of the protocol and are ignored.
-	if w := post(`{"libraryId":"` + testLib + `","folderId":"` + testFolder + `","path":"` + r.root + `/Top Level","autoDownloadEpisodes":true,"media":{"metadata":{"title":"Top Level"}}}`); w.Code != 200 {
-		t.Fatalf("create = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		post(`{"libraryId":"`+testLib+`","folderId":"`+testFolder+`","path":"`+r.root+`/Top Level","autoDownloadEpisodes":true,"media":{"metadata":{"title":"Top Level"}}}`),
+		200, "create")
 	if n := r.count(t, `SELECT autoDownloadEpisodes FROM podcasts WHERE title='Top Level'`); n != 0 {
 		t.Errorf("top-level autoDownloadEpisodes was applied")
 	}
@@ -548,9 +540,7 @@ func TestCreatePodcast(t *testing.T) {
 		"unknown":   {"trial-root", strings.Replace(body(r.root+"/F", ""), testFolder, "none", 1), 404},
 		"malformed": {"trial-root", `{`, 400},
 	} {
-		if w := r.serve(t, tc.user, "POST", "/api/podcasts", tc.body); w.Code != tc.want {
-			t.Errorf("%s = %d, want %d: %s", name, w.Code, tc.want, w.Body)
-		}
+		testassert.CheckStatus(t, r.serve(t, tc.user, "POST", "/api/podcasts", tc.body), tc.want, "%s", name)
 	}
 	if _, err := os.Stat(filepath.Join(r.root, "Cron")); !os.IsNotExist(err) {
 		t.Errorf("rejected podcast left a folder: %v", err)
@@ -578,9 +568,7 @@ func TestFeedOPMLAndSearchRoutes(t *testing.T) {
 		t.Errorf("feed metadata nullability = %+v", out.Podcast.Metadata)
 	}
 	for body, want := range map[string]int{`{"rssFeed":"nope"}`: 400, `{"rssFeed":"http://127.0.0.1:1/x"}`: 404} {
-		if w := r.serve(t, "trial-root", "POST", "/api/podcasts/feed", body); w.Code != want {
-			t.Errorf("%s = %d, want %d", body, w.Code, want)
-		}
+		testassert.CheckStatus(t, r.serve(t, "trial-root", "POST", "/api/podcasts/feed", body), want, "%s", body)
 	}
 	for _, query := range []string{"long+road+home", "Road", "c%C3%B3oking"} {
 		w = r.serve(t, "trial-root", "GET", "/api/podcasts/"+testItem+"/search-episode?title="+query, "")
@@ -591,15 +579,15 @@ func TestFeedOPMLAndSearchRoutes(t *testing.T) {
 			t.Fatalf("search(%s) = %d %s", query, w.Code, w.Body)
 		}
 	}
-	if w := r.serve(t, "trial-root", "POST", "/api/podcasts/"+testItem+"/match-episodes", `{bad json`); w.Code != 400 {
-		t.Errorf("match-episodes bad json = %d, want 400", w.Code)
-	}
-	if w := r.serve(t, "trial-listener", "POST", "/api/podcasts/"+testItem+"/match-episodes", ""); w.Code != 403 {
-		t.Errorf("match-episodes listener = %d, want 403", w.Code)
-	}
-	if w := r.serve(t, "trial-root", "POST", "/api/podcasts/"+testItem+"/match-episodes", ""); w.Code != 200 {
-		t.Errorf("match-episodes empty body = %d %s, want 200", w.Code, w.Body)
-	}
+	testassert.CheckStatus(t,
+		r.serve(t, "trial-root", "POST", "/api/podcasts/"+testItem+"/match-episodes", `{bad json`),
+		400, "match-episodes bad json")
+	testassert.CheckStatus(t,
+		r.serve(t, "trial-listener", "POST", "/api/podcasts/"+testItem+"/match-episodes", ""),
+		403, "match-episodes listener")
+	testassert.CheckStatus(t,
+		r.serve(t, "trial-root", "POST", "/api/podcasts/"+testItem+"/match-episodes", ""),
+		200, "match-episodes empty body")
 	r.sql(t, `UPDATE podcasts SET feedURL='http://127.0.0.1:1/x'`)
 	if w = r.serve(t, "trial-root", "GET", "/api/podcasts/"+testItem+"/search-episode?title=x", ""); strings.TrimSpace(w.Body.String()) != `{"episodes":null}` {
 		t.Errorf("unreadable feed search = %s", w.Body)
@@ -642,15 +630,13 @@ func TestLibraryRoutes(t *testing.T) {
 	if w := get("trial-root", "/api/libraries/"+testLib+"/recent-episodes?limit=2&page=0"); w.Code != 200 || strings.Count(w.Body.String(), `"libraryId"`) != 2 {
 		t.Errorf("recent = %d %s", w.Code, w.Body)
 	}
-	if w := get("trial-root", "/api/libraries/51bf3bdf-f246-4f7d-b0a6-9059e4d0ed41/recent-episodes?limit=2"); w.Code != 404 {
-		t.Errorf("book library recent = %d", w.Code)
-	}
-	if w := get("trial-root", "/api/libraries/none/episode-downloads"); w.Code != 404 {
-		t.Errorf("unknown library = %d", w.Code)
-	}
-	if w := get("trial-root", "/api/libraries/"+testLib+"/recent-episodes?limit=-1"); w.Code != 400 {
-		t.Errorf("negative limit = %d", w.Code)
-	}
+	testassert.CheckStatus(t,
+		get("trial-root", "/api/libraries/51bf3bdf-f246-4f7d-b0a6-9059e4d0ed41/recent-episodes?limit=2"),
+		404, "book library recent")
+	testassert.CheckStatus(t, get("trial-root", "/api/libraries/none/episode-downloads"), 404, "unknown library")
+	testassert.CheckStatus(t,
+		get("trial-root", "/api/libraries/"+testLib+"/recent-episodes?limit=-1"),
+		400, "negative limit")
 	if w := get("trial-root", "/api/libraries/"+testLib+"/episode-downloads"); strings.TrimSpace(w.Body.String()) != `{"queue":[]}` {
 		t.Errorf("idle downloads = %s", w.Body)
 	}
@@ -736,9 +722,7 @@ func TestCreateInvalidatesFilterData(t *testing.T) {
 		t.Fatal("genre present before the podcast exists")
 	}
 	body := `{"libraryId":"` + testLib + `","folderId":"` + testFolder + `","path":"` + r.root + `/Brew","media":{"tags":["fermenting"],"metadata":{"title":"Brew","genres":["Zymurgy"]}}}`
-	if w := r.serve(t, "trial-root", "POST", "/api/podcasts", body); w.Code != 200 {
-		t.Fatalf("create = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.serve(t, "trial-root", "POST", "/api/podcasts", body), 200, "create")
 	if !slices.Contains(genres(), "Zymurgy") {
 		t.Error("the filter menu does not show the new podcast's genre")
 	}
@@ -765,9 +749,9 @@ func TestDeleteEpisodeCommitsAtomicallyBeforePlaylistAnnouncement(t *testing.T) 
 		announcedFiles, announcedSize = itemState()
 		origAnnounce(ctx, changes)
 	}
-	if w := r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode, ""); w.Code != 200 {
-		t.Fatalf("delete = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode, ""),
+		200, "delete")
 	if announcedFiles != 3 {
 		t.Errorf("libraryFiles at playlist_updated announcement = %d, want 3", announcedFiles)
 	}
@@ -815,9 +799,9 @@ func TestHardDeleteRejectsPathsOutsideItemDir(t *testing.T) {
 
 	// Tampered DB path outside item dir must not be removed.
 	setAudioPath(testEpisode, outside)
-	if w := r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode+"?hard=1", ""); w.Code != 200 {
-		t.Fatalf("delete outside = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode+"?hard=1", ""),
+		200, "delete outside")
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatalf("file outside item dir was removed: %v", err)
 	}
@@ -826,9 +810,9 @@ func TestHardDeleteRejectsPathsOutsideItemDir(t *testing.T) {
 	var secondEp string
 	testassert.NoError(t, r.d.Get(context.Background(), &secondEp, `SELECT id FROM podcastEpisodes WHERE podcastId=? LIMIT 1`, testPod))
 	setAudioPath(secondEp, inside)
-	if w := r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+secondEp+"?hard=1", ""); w.Code != 200 {
-		t.Fatalf("delete inside = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+secondEp+"?hard=1", ""),
+		200, "delete inside")
 	if _, err := os.Stat(inside); !os.IsNotExist(err) {
 		t.Fatalf("file inside item dir survived hard delete: %v", err)
 	}
@@ -1097,9 +1081,9 @@ func TestRemoveEpisodeHardDeleteIgnoresWatchAndDeletesAfterTx(t *testing.T) {
 		return func() { active-- }
 	})
 
-	if w := r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode+"?hard=1", ""); w.Code != http.StatusOK {
-		t.Fatalf("hard delete = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode+"?hard=1", ""),
+		http.StatusOK, "hard delete")
 	if calls != 1 || active != 0 {
 		t.Fatalf("watchIgnore calls=%d active=%d, want 1/0", calls, active)
 	}
@@ -1135,12 +1119,10 @@ func TestCreateDuplicatePathAndClosedOPML(t *testing.T) {
 	dir := filepath.Join(r.root, "DupPod")
 	body := `{"libraryId":"` + testLib + `","folderId":"` + testFolder + `","path":"` + dir + `","media":{"metadata":{"title":"DupPod"}}}`
 
-	if w := r.serve(t, "trial-root", "POST", "/api/podcasts", body); w.Code != http.StatusOK {
-		t.Fatalf("first create = %d %s", w.Code, w.Body)
-	}
-	if w := r.serve(t, "trial-root", "POST", "/api/podcasts", body); w.Code != http.StatusBadRequest {
-		t.Fatalf("duplicate create = %d, want 400", w.Code)
-	}
+	testassert.RequireStatus(t, r.serve(t, "trial-root", "POST", "/api/podcasts", body), http.StatusOK, "first create")
+	testassert.RequireStatus(t,
+		r.serve(t, "trial-root", "POST", "/api/podcasts", body),
+		http.StatusBadRequest, "duplicate create")
 	if n := r.count(t, `SELECT COUNT(*) FROM libraryItems WHERE path='`+filepath.ToSlash(dir)+`'`); n != 1 {
 		t.Fatalf("libraryItems count for %s = %d, want 1", dir, n)
 	}
@@ -1151,9 +1133,9 @@ func TestCreateDuplicatePathAndClosedOPML(t *testing.T) {
 		<-r.events
 	}
 	opmlBody := `{"feeds":["https://example.com/feed.xml"],"libraryId":"` + testLib + `","folderId":"` + testFolder + `"}`
-	if w := r.serve(t, "trial-root", "POST", "/api/podcasts/opml/create", opmlBody); w.Code != http.StatusOK {
-		t.Fatalf("opml create after Close = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.serve(t, "trial-root", "POST", "/api/podcasts/opml/create", opmlBody),
+		http.StatusOK, "opml create after Close")
 	for len(r.events) > 0 {
 		ev := <-r.events
 		if ev.event == "task_started" {

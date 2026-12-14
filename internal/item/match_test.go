@@ -33,23 +33,15 @@ type matchResult struct {
 func (r *rig) match(id, body string) matchResult {
 	r.t.Helper()
 	rec := r.do(rootUser, "POST", "/api/items/"+id+"/match", body)
-	if rec.Code != 200 {
-		r.t.Fatalf("match: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(r.t, rec, 200, "match")
 	return decode[matchResult](r.t, rec)
 }
 
 func TestMatchValidationAndWarning(t *testing.T) {
 	r := newRig(t)
-	if rec := r.do(rootUser, "POST", "/api/items/nope/match", "{}"); rec.Code != 404 {
-		t.Fatalf("unknown item %d", rec.Code)
-	}
-	if rec := r.do(readerUser, "POST", "/api/items/i1/match", "{}"); rec.Code != 403 {
-		t.Fatalf("no update permission %d", rec.Code)
-	}
-	if rec := r.do(podUser, "POST", "/api/items/i1/match", "{}"); rec.Code != 403 {
-		t.Fatalf("library not accessible %d", rec.Code)
-	}
+	testassert.RequireStatus(t, r.do(rootUser, "POST", "/api/items/nope/match", "{}"), 404, "unknown item")
+	testassert.RequireStatus(t, r.do(readerUser, "POST", "/api/items/i1/match", "{}"), 403, "no update permission")
+	testassert.RequireStatus(t, r.do(podUser, "POST", "/api/items/i1/match", "{}"), 403, "library not accessible")
 	rec := r.do(rootUser, "POST", "/api/items/i1/match", `{"provider":"audible","title":"Query","author":"Someone"}`)
 	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"warning":"No audible match found"}` {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
@@ -59,15 +51,13 @@ func TestMatchValidationAndWarning(t *testing.T) {
 	}
 	// Defaults are google, the book's title and its author names; an empty body is fine.
 	req := r.do(rootUser, "POST", "/api/items/i1/match", "")
-	if req.Code != 200 {
-		t.Fatalf("empty body %d", req.Code)
-	}
+	testassert.RequireStatus(t, req, 200, "empty body")
 	if q := r.finder.queries[1]; q.Provider != "google" || q.Title != "The Book" || q.Author != "Ada Author" || q.Duration != 12.5 {
 		t.Fatalf("defaults %+v", q)
 	}
-	if rec := r.do(rootUser, "POST", "/api/items/i1/match", `{"overrideCover":"yes"}`); rec.Code != 400 {
-		t.Fatalf("mistyped body %d", rec.Code)
-	}
+	testassert.RequireStatus(t,
+		r.do(rootUser, "POST", "/api/items/i1/match", `{"overrideCover":"yes"}`),
+		400, "mistyped body")
 }
 
 func TestMatchAppliesDetails(t *testing.T) {
@@ -274,9 +264,7 @@ func TestMatchRelationFailureRollsBackDatabaseAndEvents(t *testing.T) {
 	r := newRig(t)
 	r.finder.books = []metadata.BookResult{{Author: "New Author", Series: []metadata.Series{{Series: "New Series", Sequence: "2"}}}}
 	r.exec(`CREATE TRIGGER fail_series BEFORE INSERT ON bookSeries BEGIN SELECT RAISE(ABORT, 'quickmatch test failure'); END`)
-	if rec := r.do(rootUser, "POST", "/api/items/i1/match", override); rec.Code != 500 {
-		t.Fatalf("status %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, r.do(rootUser, "POST", "/api/items/i1/match", override), 500)
 	if got := r.values(`SELECT name FROM authors ORDER BY name`); got != "Ada Author,Ben Writer" {
 		t.Errorf("authors %s", got)
 	}
@@ -425,18 +413,12 @@ func TestBatchQuickMatch(t *testing.T) {
 	r := newRig(t)
 	r.finder.books = []metadata.BookResult{{Subtitle: "S", Publisher: "P"}}
 	q := "/api/items/batch/quickmatch"
-	if rec := r.do(adminUser, "POST", q, `{"libraryItemIds":["i1"]}`); rec.Code != 200 {
-		t.Fatalf("admin %d", rec.Code)
-	}
+	testassert.RequireStatus(t, r.do(adminUser, "POST", q, `{"libraryItemIds":["i1"]}`), 200, "admin")
 	r.waitFor("batch_quickmatch_complete")
 	r.takeEvents()
-	if rec := r.do(readerUser, "POST", q, `{"libraryItemIds":["i1"]}`); rec.Code != 403 {
-		t.Fatalf("non-admin %d", rec.Code)
-	}
+	testassert.RequireStatus(t, r.do(readerUser, "POST", q, `{"libraryItemIds":["i1"]}`), 403, "non-admin")
 	for _, body := range []string{`{}`, `{"libraryItemIds":[]}`, `{"libraryItemIds":["nope"]}`} {
-		if rec := r.do(rootUser, "POST", q, body); rec.Code != 400 {
-			t.Fatalf("%s: %d", body, rec.Code)
-		}
+		testassert.RequireStatus(t, r.do(rootUser, "POST", q, body), 400, "%s", body)
 	}
 	r.finder.books = []metadata.BookResult{{Title: "T", Publisher: "P"}}
 	if rec := r.do(rootUser, "POST", q, `{"libraryItemIds":["i1","i2","ip"],"options":{"provider":"x"}}`); rec.Code != 200 || rec.Body.String() != "OK" {
@@ -518,9 +500,9 @@ func TestBatchQuickMatchCloseCancelsAndWaits(t *testing.T) {
 	bf := &blockingFinder{entered: make(chan struct{}, 1), done: make(chan struct{})}
 	r.h.deps.Books = bf
 
-	if rec := r.do(rootUser, "POST", "/api/items/batch/quickmatch", `{"libraryItemIds":["i1"]}`); rec.Code != 200 {
-		t.Fatalf("start batch quickmatch: %d", rec.Code)
-	}
+	testassert.RequireStatus(t,
+		r.do(rootUser, "POST", "/api/items/batch/quickmatch", `{"libraryItemIds":["i1"]}`),
+		200, "start batch quickmatch")
 	select {
 	case <-bf.entered:
 	case <-time.After(3 * time.Second):
@@ -535,9 +517,9 @@ func TestBatchQuickMatchCloseCancelsAndWaits(t *testing.T) {
 	}
 
 	// Calls after Close do not spawn new background tasks.
-	if rec := r.do(rootUser, "POST", "/api/items/batch/quickmatch", `{"libraryItemIds":["i1"]}`); rec.Code != 200 {
-		t.Fatalf("post-close batch quickmatch: %d", rec.Code)
-	}
+	testassert.RequireStatus(t,
+		r.do(rootUser, "POST", "/api/items/batch/quickmatch", `{"libraryItemIds":["i1"]}`),
+		200, "post-close batch quickmatch")
 	if events := r.takeEvents(); len(events) != 0 {
 		t.Fatalf("unexpected events after canceled quickmatch: %+v", events)
 	}

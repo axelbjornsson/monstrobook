@@ -50,9 +50,7 @@ func TestDeleteItemCascadesToEverythingReferencingIt(t *testing.T) {
 		t.Fatalf("filter data before the delete: %+v, %v", data.Authors, err)
 	}
 	rec := r.do(rootUser, "DELETE", "/api/items/ci1", "")
-	if rec.Code != 200 {
-		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, rec, 200, "delete")
 	for _, c := range []struct{ what, query, want string }{
 		{"items", `SELECT id FROM libraryItems WHERE id LIKE 'ci%'`, "ci2"},
 		{"books", `SELECT id FROM books WHERE id LIKE 'c%'`, "c2"},
@@ -95,9 +93,7 @@ func TestDeleteItemCascadesToEverythingReferencingIt(t *testing.T) {
 	if !strings.Contains(order, "rss_feed_closed,item_removed,author_removed,series_removed") {
 		t.Errorf("events = %s", order)
 	}
-	if rec := r.do(rootUser, "GET", "/api/items/ci1", ""); rec.Code != 404 {
-		t.Errorf("deleted item still served: %d", rec.Code)
-	}
+	testassert.CheckStatus(t, r.do(rootUser, "GET", "/api/items/ci1", ""), 404, "deleted item still served")
 }
 
 func announcedPlaylists(changes []PlaylistChange) string {
@@ -173,15 +169,9 @@ func TestDeleteItemRollsBackOnFailure(t *testing.T) {
 
 func TestDeleteItemPermissions(t *testing.T) {
 	r := newRig(t)
-	if rec := r.do(rootUser, "DELETE", "/api/items/missing", ""); rec.Code != 404 {
-		t.Errorf("unknown: %d", rec.Code)
-	}
-	if rec := r.do(readerUser, "DELETE", "/api/items/i1", ""); rec.Code != 403 {
-		t.Errorf("no delete permission: %d", rec.Code)
-	}
-	if rec := r.do(podUser, "DELETE", "/api/items/i1", ""); rec.Code != 403 {
-		t.Errorf("library not accessible: %d", rec.Code)
-	}
+	testassert.CheckStatus(t, r.do(rootUser, "DELETE", "/api/items/missing", ""), 404, "unknown")
+	testassert.CheckStatus(t, r.do(readerUser, "DELETE", "/api/items/i1", ""), 403, "no delete permission")
+	testassert.CheckStatus(t, r.do(podUser, "DELETE", "/api/items/i1", ""), 403, "library not accessible")
 	if got := r.values(`SELECT count(*) FROM libraryItems`); got != "3" {
 		t.Errorf("items = %s", got)
 	}
@@ -228,16 +218,14 @@ func TestBatchDelete(t *testing.T) {
 		{"ids not an array", `{"libraryItemIds":"ci1"}`, 400},
 		{"nothing found", `{"libraryItemIds":["nope"]}`, 404},
 	} {
-		if rec := r.do(rootUser, "POST", "/api/items/batch/delete", tc.body); rec.Code != tc.want {
-			t.Errorf("%s: %d, want %d", tc.name, rec.Code, tc.want)
-		}
+		testassert.CheckStatus(t, r.do(rootUser, "POST", "/api/items/batch/delete", tc.body), tc.want, "%s", tc.name)
 	}
-	if rec := r.do(readerUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ci1"]}`); rec.Code != 403 {
-		t.Errorf("no delete permission: %d", rec.Code)
-	}
-	if rec := r.do(podUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ci1"]}`); rec.Code != 403 {
-		t.Errorf("library not accessible: %d", rec.Code)
-	}
+	testassert.CheckStatus(t,
+		r.do(readerUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ci1"]}`),
+		403, "no delete permission")
+	testassert.CheckStatus(t,
+		r.do(podUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ci1"]}`),
+		403, "library not accessible")
 	// Soft: the item and its now-empty author go, the files stay; ci1's series first.
 	rec := r.do(rootUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ci2"]}`)
 	if rec.Code != 200 || rec.Body.String() != "OK" {
@@ -251,9 +239,7 @@ func TestBatchDelete(t *testing.T) {
 	}
 	// Hard, two items at once: series are swept before authors.
 	rec = r.do(rootUser, "POST", "/api/items/batch/delete?hard=1", `{"libraryItemIds":["ci1","unknown"]}`)
-	if rec.Code != 200 {
-		t.Fatalf("hard delete: %d %q", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, rec, 200, "hard delete")
 	if got := r.takeEventNames(); !strings.HasSuffix(got, "item_removed,series_removed,author_removed,author_removed") {
 		t.Errorf("events = %s", got)
 	}
@@ -275,9 +261,7 @@ func TestBatchDeleteInvalidatesAllTouchedLibrariesOnPartialFailure(t *testing.T)
 	r.exec(`CREATE TRIGGER fail_ci1 BEFORE DELETE ON libraryItems WHEN OLD.id = 'ci1' BEGIN SELECT RAISE(ABORT,'ci1 fail'); END`)
 
 	rec := r.do(rootUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ci1","ci2"]}`)
-	if rec.Code != 500 {
-		t.Fatalf("status = %d %s, want 500", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, rec, 500)
 	// ci2 in l2 was committed before ci1 failed; l2's filter cache must be invalidated.
 	fd, err := r.filters.Get(t.Context(), r.d, "l2", "book")
 	testassert.NoError(t, err)
@@ -289,9 +273,7 @@ func TestBatchDeleteInvalidatesAllTouchedLibrariesOnPartialFailure(t *testing.T)
 func TestDeletePodcastNotifiesScheduleChanged(t *testing.T) {
 	t.Run("single delete", func(t *testing.T) {
 		r := newRig(t)
-		if rec := r.do(podUser, "DELETE", "/api/items/ip", ""); rec.Code != 200 {
-			t.Fatalf("delete podcast: %d %s", rec.Code, rec.Body)
-		}
+		testassert.RequireStatus(t, r.do(podUser, "DELETE", "/api/items/ip", ""), 200, "delete podcast")
 		if got := strings.Join(r.scheduled, ","); got != "ip" {
 			t.Fatalf("scheduled = %q, want %q", got, "ip")
 		}
@@ -299,9 +281,9 @@ func TestDeletePodcastNotifiesScheduleChanged(t *testing.T) {
 
 	t.Run("batch delete", func(t *testing.T) {
 		r := newRig(t)
-		if rec := r.do(rootUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ip"]}`); rec.Code != 200 {
-			t.Fatalf("batch delete podcast: %d %s", rec.Code, rec.Body)
-		}
+		testassert.RequireStatus(t,
+			r.do(rootUser, "POST", "/api/items/batch/delete", `{"libraryItemIds":["ip"]}`),
+			200, "batch delete podcast")
 		if got := strings.Join(r.scheduled, ","); got != "ip" {
 			t.Fatalf("scheduled = %q, want %q", got, "ip")
 		}

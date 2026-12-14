@@ -201,12 +201,8 @@ func TestGetAccess(t *testing.T) {
 		t.Fatalf("missing author: %d %q", w.Code, w.Body)
 	}
 	elsewhere := r.user(`type='root'`, func(p *db.Permissions) { p.AccessAllLibraries, p.LibrariesAccessible = false, []string{"other"} })
-	if w := r.do(elsewhere, "GET", "/api/authors/"+ada, ""); w.Code != 404 {
-		t.Fatalf("inaccessible library: %d", w.Code)
-	}
-	if w := r.do(nil, "GET", "/api/authors/"+ada, ""); w.Code != 401 {
-		t.Fatalf("anonymous: %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.do(elsewhere, "GET", "/api/authors/"+ada, ""), 404, "inaccessible library")
+	testassert.RequireStatus(t, r.do(nil, "GET", "/api/authors/"+ada, ""), 401, "anonymous")
 	if _, err := r.d.Exec(context.Background(), `UPDATE books SET explicit=1`); err != nil {
 		t.Fatal(err)
 	}
@@ -221,9 +217,9 @@ func TestGetAccess(t *testing.T) {
 
 func TestUpdateValidationAndPermissions(t *testing.T) {
 	r := newRig(t)
-	if w := r.do(r.reader(), "PATCH", "/api/authors/"+ada, `{"description":"x"}`); w.Code != 403 {
-		t.Fatalf("no update permission: %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.do(r.reader(), "PATCH", "/api/authors/"+ada, `{"description":"x"}`),
+		403, "no update permission")
 	for _, body := range []string{`{}`, `{"name":5,"description":{},"other":"x"}`} {
 		w := r.do(r.root(), "PATCH", "/api/authors/"+ada, body)
 		if w.Code != 400 || w.Body.String() != "Invalid request payload. No valid keys found" {
@@ -231,9 +227,7 @@ func TestUpdateValidationAndPermissions(t *testing.T) {
 		}
 	}
 	for _, body := range []string{`[1]`, `{`, ``} {
-		if w := r.do(r.root(), "PATCH", "/api/authors/"+ada, body); w.Code != 400 {
-			t.Fatalf("body %q: %d", body, w.Code)
-		}
+		testassert.RequireStatus(t, r.do(r.root(), "PATCH", "/api/authors/"+ada, body), 400, "body %q", body)
 	}
 }
 
@@ -267,9 +261,7 @@ func TestUpdateSetClearAndNoChange(t *testing.T) {
 
 func TestRenameWritesLastFirstAndNotifies(t *testing.T) {
 	r := newRig(t)
-	if w := r.do(r.root(), "PATCH", "/api/authors/"+zed, `{"name":"ludwig van beethoven"}`); w.Code != 200 {
-		t.Fatalf("%d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.do(r.root(), "PATCH", "/api/authors/"+zed, `{"name":"ludwig van beethoven"}`), 200)
 	if got := db.Val(r.author(zed).LastFirst); got != "van Beethoven, Ludwig" {
 		t.Fatalf("lastFirst %q", got)
 	}
@@ -319,9 +311,7 @@ func TestDeletePurgesCacheAndRemovesImageFile(t *testing.T) {
 	if _, err := r.d.Exec(context.Background(), `UPDATE authors SET imagePath=? WHERE id=?`, image, zed); err != nil {
 		t.Fatal(err)
 	}
-	if w := r.do(r.reader(), "DELETE", "/api/authors/"+zed, ""); w.Code != 403 {
-		t.Fatalf("no delete permission: %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.do(r.reader(), "DELETE", "/api/authors/"+zed, ""), 403, "no delete permission")
 	if w := r.do(r.root(), "DELETE", "/api/authors/"+zed, ""); w.Code != 200 || w.Body.String() != "OK" {
 		t.Fatalf("%d %q", w.Code, w.Body)
 	}
@@ -331,9 +321,7 @@ func TestDeletePurgesCacheAndRemovesImageFile(t *testing.T) {
 	if names := r.names(); names != "author_removed" || !slices.Equal(r.touched, []string{zedItem}) {
 		t.Fatalf("events %s, metadata %v", names, r.touched)
 	}
-	if w := r.do(r.root(), "DELETE", "/api/authors/"+zed, ""); w.Code != 404 {
-		t.Fatalf("second delete %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.do(r.root(), "DELETE", "/api/authors/"+zed, ""), 404, "second delete")
 }
 
 func imageServer(t *testing.T) *httptest.Server {
@@ -365,12 +353,10 @@ func TestImageUploadAndDelete(t *testing.T) {
 		return r.do(p, "POST", "/api/authors/"+zed+"/image", body)
 	}
 	good := `{"url":"` + server.URL + `/a.jpg"}`
-	if w := post(r.reader(), good); w.Code != 403 {
-		t.Fatalf("no update: %d", w.Code)
-	}
-	if w := post(r.user(`type='root'`, func(p *db.Permissions) { p.Upload = false }), good); w.Code != 403 {
-		t.Fatalf("no upload permission: %d", w.Code)
-	}
+	testassert.RequireStatus(t, post(r.reader(), good), 403, "no update")
+	testassert.RequireStatus(t,
+		post(r.user(`type='root'`, func(p *db.Permissions) { p.Upload = false }), good),
+		403, "no upload permission")
 	for body, message := range map[string]string{
 		`{}`:                                    "Invalid request payload. 'url' not in request body",
 		`{"url":""}`:                            "Invalid request payload. 'url' not in request body",
@@ -407,9 +393,9 @@ func TestImageUploadAndDelete(t *testing.T) {
 	if w := post(r.root(), `{"url":"`+server.URL+`/a.jpg?x=png"}`); w.Code != 200 || !exists(filepath.Join(r.meta, "authors", zed+".jpg")) {
 		t.Fatalf("jpg upload %d %s", w.Code, w.Body)
 	}
-	if w := r.do(r.reader(), "DELETE", "/api/authors/"+zed+"/image", ""); w.Code != 403 {
-		t.Fatalf("delete image permission %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.do(r.reader(), "DELETE", "/api/authors/"+zed+"/image", ""),
+		403, "delete image permission")
 	w = r.do(r.root(), "DELETE", "/api/authors/"+zed+"/image", "")
 	if got := decode[struct{ Author View }](t, w); w.Code != 200 || got.Author.ImagePath != nil || exists(filepath.Join(r.meta, "authors", zed+".jpg")) {
 		t.Fatalf("delete image: %d %s", w.Code, w.Body)
@@ -430,9 +416,7 @@ func TestImageRead(t *testing.T) {
 		"/api/authors/not-a-uuid/image":                           400, // fails the cache name validation
 		"/api/authors/not-a-uuid/image?raw=1":                     404, // just an unknown author
 	} {
-		if w := get(target); w.Code != code {
-			t.Errorf("%s: %d, want %d", target, w.Code, code)
-		}
+		testassert.CheckStatus(t, get(target), code, "%s", target)
 	}
 	image := filepath.Join(r.meta, "authors", ada+".jpg")
 	write(t, image, "raw image bytes")
@@ -457,9 +441,7 @@ func TestMatch(t *testing.T) {
 	r.finder.byASIN = map[string]*metadata.AuthorResult{"B000APZR3Q": {ASIN: "B000APZR3Q", Name: "Ada", Description: "From Audnexus", Image: &img}}
 	r.finder.byName = map[string]*metadata.AuthorResult{"Ada": {ASIN: "B000APZR3Q", Description: "By name"}}
 	url := "/api/authors/" + ada + "/match"
-	if w := r.do(r.reader(), "POST", url, `{"q":"Ada"}`); w.Code != 403 {
-		t.Fatalf("no update: %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.do(r.reader(), "POST", url, `{"q":"Ada"}`), 403, "no update")
 	if w := r.do(r.root(), "POST", url, `{}`); w.Code != 404 || w.Body.String() != "Author not found" {
 		t.Fatalf("empty: %d %q", w.Code, w.Body)
 	}
@@ -718,21 +700,17 @@ func TestAuthorWritesInvalidateFilterData(t *testing.T) {
 	if _, ok := menu()[ada]; !ok {
 		t.Fatal("author missing from the menu")
 	}
-	if w := r.do(r.root(), "PATCH", "/api/authors/"+ada, `{"name":"Ada Renamed"}`); w.Code != 200 {
-		t.Fatalf("rename %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.do(r.root(), "PATCH", "/api/authors/"+ada, `{"name":"Ada Renamed"}`), 200, "rename")
 	if got := menu()[ada]; got != "Ada Renamed" {
 		t.Fatalf("menu after rename: %q", got)
 	}
-	if w := r.do(r.root(), "PATCH", "/api/authors/"+ada, `{"name":"`+db.Val(r.author(terry).Name)+`"}`); w.Code != 200 {
-		t.Fatalf("merge %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do(r.root(), "PATCH", "/api/authors/"+ada, `{"name":"`+db.Val(r.author(terry).Name)+`"}`),
+		200, "merge")
 	if _, ok := menu()[ada]; ok {
 		t.Fatal("merged author still in the menu")
 	}
-	if w := r.do(r.root(), "DELETE", "/api/authors/"+terry, ""); w.Code != 200 {
-		t.Fatalf("delete %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.do(r.root(), "DELETE", "/api/authors/"+terry, ""), 200, "delete")
 	if _, ok := menu()[terry]; ok {
 		t.Fatal("deleted author still in the menu")
 	}
@@ -825,9 +803,9 @@ func TestAuthorImageAtomicityAndCleanup(t *testing.T) {
 		if _, err := r.d.Exec(context.Background(), `CREATE TRIGGER fail_author_img BEFORE UPDATE OF imagePath ON authors BEGIN SELECT RAISE(ABORT,'img fail'); END`); err != nil {
 			t.Fatal(err)
 		}
-		if w := r.do(r.root(), "POST", "/api/authors/"+zed+"/image", `{"url":"`+srv.URL+`/a.png"}`); w.Code != 500 {
-			t.Fatalf("upload with DB failure: %d %s, want 500", w.Code, w.Body)
-		}
+		testassert.RequireStatus(t,
+			r.do(r.root(), "POST", "/api/authors/"+zed+"/image", `{"url":"`+srv.URL+`/a.png"}`),
+			500, "upload with DB failure")
 		if !exists(oldImg) || !exists(cached) {
 			t.Fatalf("old image or cache removed despite DB failure")
 		}
@@ -842,9 +820,9 @@ func TestAuthorImageAtomicityAndCleanup(t *testing.T) {
 		if _, err := r.d.Exec(context.Background(), `DROP TRIGGER fail_author_img`); err != nil {
 			t.Fatal(err)
 		}
-		if w := r.do(r.root(), "POST", "/api/authors/"+zed+"/image", `{"url":"`+srv.URL+`/a.png"}`); w.Code != 200 {
-			t.Fatalf("upload after drop trigger: %d %s", w.Code, w.Body)
-		}
+		testassert.RequireStatus(t,
+			r.do(r.root(), "POST", "/api/authors/"+zed+"/image", `{"url":"`+srv.URL+`/a.png"}`),
+			200, "upload after drop trigger")
 		if exists(oldImg) || exists(cached) || !exists(filepath.Join(r.meta, "authors", zed+".png")) {
 			t.Fatalf("old image/cache not cleaned or new png missing")
 		}
@@ -862,9 +840,9 @@ func TestAuthorImageAtomicityAndCleanup(t *testing.T) {
 		if _, err := r.d.Exec(context.Background(), `CREATE TRIGGER fail_del_img BEFORE UPDATE OF imagePath ON authors BEGIN SELECT RAISE(ABORT,'del fail'); END`); err != nil {
 			t.Fatal(err)
 		}
-		if w := r.do(r.root(), "DELETE", "/api/authors/"+zed+"/image", ""); w.Code != 500 {
-			t.Fatalf("deleteImage with DB failure: %d %s, want 500", w.Code, w.Body)
-		}
+		testassert.RequireStatus(t,
+			r.do(r.root(), "DELETE", "/api/authors/"+zed+"/image", ""),
+			500, "deleteImage with DB failure")
 		if !exists(img) || !exists(cached) {
 			t.Fatalf("image or cache removed despite DB update failure")
 		}
@@ -891,9 +869,7 @@ func TestAuthorDeleteAndMergeCleanup(t *testing.T) {
 		req = req.WithContext(auth.WithUser(req.Context(), r.root()))
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
-		if w.Code != 500 {
-			t.Fatalf("delete with metadata error: %d %s, want 500", w.Code, w.Body)
-		}
+		testassert.RequireStatus(t, w, 500, "delete with metadata error")
 		if !slices.Equal(emitted, []string{"author_removed"}) {
 			t.Errorf("events = %v, want [author_removed]", emitted)
 		}
@@ -915,9 +891,7 @@ func TestAuthorDeleteAndMergeCleanup(t *testing.T) {
 		if _, err := r.d.Exec(context.Background(), `UPDATE authors SET imagePath=? WHERE id=?`, img, zed); err != nil {
 			t.Fatal(err)
 		}
-		if w := r.do(r.root(), "PATCH", "/api/authors/"+zed, `{"name":"Ada Example"}`); w.Code != 200 {
-			t.Fatalf("merge: %d %s", w.Code, w.Body)
-		}
+		testassert.RequireStatus(t, r.do(r.root(), "PATCH", "/api/authors/"+zed, `{"name":"Ada Example"}`), 200, "merge")
 		if exists(img) || exists(cached) {
 			t.Errorf("source author image or cache survived merge")
 		}

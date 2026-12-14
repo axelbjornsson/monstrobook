@@ -384,9 +384,7 @@ func TestHTTPRestoreApplyDoesNotSelfDeadlock(t *testing.T) {
 	createReq.Header.Set("Authorization", "Bearer "+token)
 	createW := httptest.NewRecorder()
 	manager.ServeHTTP(createW, createReq)
-	if createW.Code != http.StatusOK {
-		t.Fatalf("POST /api/backups = %d %s", createW.Code, createW.Body.String())
-	}
+	testassert.RequireStatus(t, createW, http.StatusOK, "POST /api/backups")
 	var created struct {
 		Backups []struct {
 			ID string `json:"id"`
@@ -407,9 +405,7 @@ func TestHTTPRestoreApplyDoesNotSelfDeadlock(t *testing.T) {
 
 	select {
 	case w := <-applyDone:
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /api/backups/{id}/apply = %d %s", w.Code, w.Body.String())
-		}
+		testassert.RequireStatus(t, w, http.StatusOK, "GET /api/backups/{id}/apply")
 	case <-time.After(10 * time.Second):
 		t.Fatal("HTTP backup apply deadlocked on Manager.ServeHTTP borrow")
 	}

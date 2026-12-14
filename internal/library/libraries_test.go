@@ -118,13 +118,11 @@ func TestCreateUpdateRefreshWatchersAfterCommit(t *testing.T) {
 	if r.count(`SELECT COUNT(*) FROM libraries WHERE id = ? AND settings LIKE '%"autoScanCronExpression":null%'`, id) != 1 {
 		t.Fatalf("autoScanCronExpression was not cleared to null")
 	}
-	if w := r.do("PATCH", "/api/libraries/"+id, `{"settings":{"disableWatcher":"x"}}`, "root"); w.Code != 400 {
-		t.Fatalf("bad setting type %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.do("PATCH", "/api/libraries/"+id, `{"settings":{"disableWatcher":"x"}}`, "root"),
+		400, "bad setting type")
 	for _, c := range []struct{ method, target, who string }{{"POST", "/api/libraries", "editor"}, {"PATCH", "/api/libraries/" + id, "editor"}, {"DELETE", "/api/libraries/" + id, "editor"}, {"POST", "/api/libraries/order", "editor"}} {
-		if w := r.do(c.method, c.target, `{}`, c.who); w.Code != 403 {
-			t.Errorf("%s %s by %s: %d", c.method, c.target, c.who, w.Code)
-		}
+		testassert.CheckStatus(t, r.do(c.method, c.target, `{}`, c.who), 403, "%s %s by %s", c.method, c.target, c.who)
 	}
 }
 
@@ -133,9 +131,7 @@ func TestCreateUpdateRefreshWatchersAfterCommit(t *testing.T) {
 func TestFolderRemovalOnlyDeletesAndRefreshesOnce(t *testing.T) {
 	r := newRig(t)
 	for i := 0; i < 2; i++ {
-		if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"folders":[]}`, "root"); w.Code != 200 {
-			t.Fatalf("pass %d: %d %s", i, w.Code, w.Body)
-		}
+		testassert.RequireStatus(t, r.do("PATCH", "/api/libraries/"+bookLib, `{"folders":[]}`, "root"), 200, "pass %d", i)
 	}
 	if r.count(`SELECT COUNT(*) FROM libraryFolders WHERE libraryId = ?`, bookLib) != 0 || r.count(`SELECT COUNT(*) FROM libraryItems WHERE libraryId = ?`, bookLib) != 0 {
 		t.Fatal("folder or items remain")
@@ -150,9 +146,7 @@ func TestFolderRemovalFailureKeepsFolder(t *testing.T) {
 	if _, err := r.d.Exec(context.Background(), `CREATE TRIGGER fail_delete BEFORE DELETE ON libraryItems BEGIN SELECT RAISE(ABORT,'test'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"folders":[]}`, "root"); w.Code != 500 {
-		t.Fatalf("status %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.do("PATCH", "/api/libraries/"+bookLib, `{"folders":[]}`, "root"), 500)
 	if r.count(`SELECT COUNT(*) FROM libraryFolders WHERE libraryId = ?`, bookLib) != 1 || r.changed != 0 || r.eventCount("library_updated") != 0 {
 		t.Fatal("a failed removal changed state or announced")
 	}
@@ -160,9 +154,7 @@ func TestFolderRemovalFailureKeepsFolder(t *testing.T) {
 
 func TestDeleteLibraryIsOneTransactionWithEffectsAfter(t *testing.T) {
 	r := newRig(t)
-	if w := r.do("DELETE", "/api/libraries/"+bookLib, "", "root"); w.Code != 200 {
-		t.Fatalf("status %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.do("DELETE", "/api/libraries/"+bookLib, "", "root"), 200)
 	for _, q := range []string{`SELECT COUNT(*) FROM libraryItems WHERE libraryId = '` + bookLib + `'`, `SELECT COUNT(*) FROM books`, `SELECT COUNT(*) FROM authors`, `SELECT COUNT(*) FROM series`, `SELECT COUNT(*) FROM collections`, `SELECT COUNT(*) FROM playbackSessions WHERE libraryId = '` + bookLib + `'`} {
 		if n := r.count(q); n != 0 {
 			t.Errorf("%s = %d", q, n)
@@ -174,17 +166,13 @@ func TestDeleteLibraryIsOneTransactionWithEffectsAfter(t *testing.T) {
 	if r.eventCount("library_removed") != 1 || r.eventCount("item_removed") != 5 || r.changed != 1 {
 		t.Errorf("events %v changed=%d", r.names, r.changed)
 	}
-	if w := r.do("DELETE", "/api/libraries/"+bookLib, "", "root"); w.Code != 404 {
-		t.Errorf("second delete %d", w.Code)
-	}
+	testassert.CheckStatus(t, r.do("DELETE", "/api/libraries/"+bookLib, "", "root"), 404, "second delete")
 }
 
 func TestListWithStatsReturnsCompactShape(t *testing.T) {
 	r := newRig(t)
 	w := r.do("GET", "/api/libraries?include=stats", "", "root")
-	if w.Code != 200 {
-		t.Fatalf("list stats: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "list stats")
 	var payload struct {
 		Libraries []struct {
 			ID    string         `json:"id"`
@@ -220,9 +208,9 @@ func TestListWithStatsReturnsCompactShape(t *testing.T) {
 
 func TestOrderIsAllOrNothing(t *testing.T) {
 	r := newRig(t)
-	if w := r.do("POST", "/api/libraries/order", `[{"id":"`+bookLib+`","newOrder":9},{"id":"nope","newOrder":1}]`, "root"); w.Code != 400 {
-		t.Fatalf("status %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.do("POST", "/api/libraries/order", `[{"id":"`+bookLib+`","newOrder":9},{"id":"nope","newOrder":1}]`, "root"),
+		400)
 	if r.count(`SELECT displayOrder FROM libraries WHERE id = ?`, bookLib) != 1 {
 		t.Error("a failed order changed a library")
 	}
@@ -230,12 +218,8 @@ func TestOrderIsAllOrNothing(t *testing.T) {
 
 func TestMatchAllIsAdminOnlyAndFinishesItsTask(t *testing.T) {
 	r := newRig(t)
-	if w := r.do("GET", "/api/libraries/"+bookLib+"/matchall", "", "listener"); w.Code != 403 {
-		t.Fatalf("non-admin %d", w.Code)
-	}
-	if w := r.do("GET", "/api/libraries/"+bookLib+"/matchall", "", "root"); w.Code != 200 {
-		t.Fatalf("admin %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.do("GET", "/api/libraries/"+bookLib+"/matchall", "", "listener"), 403, "non-admin")
+	testassert.RequireStatus(t, r.do("GET", "/api/libraries/"+bookLib+"/matchall", "", "root"), 200, "admin")
 	for deadline := time.Now().Add(3 * time.Second); r.eventCount("task_finished") == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("task did not finish")
@@ -249,9 +233,7 @@ func TestMatchAllIsAdminOnlyAndFinishesItsTask(t *testing.T) {
 func TestLimitedUserCannotOpenOtherLibraries(t *testing.T) {
 	r := newRig(t)
 	for _, target := range []string{"", "/stats", "/narrators", "/authors", "/filterdata"} {
-		if w := r.do("GET", "/api/libraries/"+bookLib+target, "", "limited"); w.Code != 403 {
-			t.Errorf("%s: %d", target, w.Code)
-		}
+		testassert.CheckStatus(t, r.do("GET", "/api/libraries/"+bookLib+target, "", "limited"), 403, "%s", target)
 	}
 	if w := r.do("GET", "/api/libraries", "", "limited"); !strings.Contains(w.Body.String(), podcastLib) || strings.Contains(w.Body.String(), bookLib) {
 		t.Errorf("list: %s", w.Body)
@@ -284,9 +266,7 @@ func TestDeleteLibraryRollsBackItemRows(t *testing.T) {
 	if _, err := r.d.Exec(context.Background(), `CREATE TRIGGER fail_lib BEFORE DELETE ON libraries BEGIN SELECT RAISE(ABORT,'test'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if w := r.do("DELETE", "/api/libraries/"+bookLib, "", "root"); w.Code != 500 {
-		t.Fatalf("status %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.do("DELETE", "/api/libraries/"+bookLib, "", "root"), 500)
 	if r.count(`SELECT COUNT(*) FROM libraryItems WHERE libraryId = ?`, bookLib) != 5 || r.count(`SELECT COUNT(*) FROM books`) != 5 || r.count(`SELECT COUNT(*) FROM collections`) != 1 || len(r.names) != 0 || r.changed != 0 {
 		t.Fatalf("state changed: events %v", r.names)
 	}
@@ -341,18 +321,14 @@ func TestMatchAllCloseCancelsWaitsAndEmitsTaskFinished(t *testing.T) {
 		return w
 	}
 
-	if w := call(); w.Code != 200 {
-		t.Fatalf("first matchall: %d", w.Code)
-	}
+	testassert.RequireStatus(t, call(), 200, "first matchall")
 	select {
 	case <-entered:
 	case <-time.After(3 * time.Second):
 		t.Fatal("QuickMatch was never called")
 	}
 	// Duplicate call while running is ignored.
-	if w := call(); w.Code != 200 {
-		t.Fatalf("duplicate matchall: %d", w.Code)
-	}
+	testassert.RequireStatus(t, call(), 200, "duplicate matchall")
 
 	h.Close()
 	select {
@@ -362,9 +338,7 @@ func TestMatchAllCloseCancelsWaitsAndEmitsTaskFinished(t *testing.T) {
 	}
 
 	// Calls after Close do not start a new task.
-	if w := call(); w.Code != 200 {
-		t.Fatalf("post-close matchall: %d", w.Code)
-	}
+	testassert.RequireStatus(t, call(), 200, "post-close matchall")
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -426,9 +400,7 @@ func TestAuthorsPagedAndUnpaged(t *testing.T) {
 	}
 	// Unpaged root includes 0-book author.
 	w := r.do("GET", "/api/libraries/"+bookLib+"/authors?sort=name", "", "root")
-	if w.Code != 200 {
-		t.Fatalf("unpaged: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "unpaged")
 	var unpaged struct {
 		Authors []authorEntry `json:"authors"`
 	}
@@ -441,9 +413,7 @@ func TestAuthorsPagedAndUnpaged(t *testing.T) {
 	var collected []authorEntry
 	for page := 0; page < 2; page++ {
 		pw := r.do("GET", "/api/libraries/"+bookLib+"/authors?sort=name&limit=2&page="+string(rune('0'+page)), "", "root")
-		if pw.Code != 200 {
-			t.Fatalf("page %d: %d %s", page, pw.Code, pw.Body)
-		}
+		testassert.RequireStatus(t, pw, 200, "page %d", page)
 		var paged struct {
 			Results []authorEntry `json:"results"`
 			Total   int           `json:"total"`
@@ -463,9 +433,7 @@ func TestAuthorsPagedAndUnpaged(t *testing.T) {
 
 	// Non-admin paged excludes 0-book author; out-of-range page keeps total=3 and results=[].
 	pw := r.do("GET", "/api/libraries/"+bookLib+"/authors?sort=numBooks&desc=1&limit=2&page=5", "", "listener")
-	if pw.Code != 200 {
-		t.Fatalf("listener out-of-range: %d %s", pw.Code, pw.Body)
-	}
+	testassert.RequireStatus(t, pw, 200, "listener out-of-range")
 	var emptyPage struct {
 		Results  []authorEntry `json:"results"`
 		Total    int           `json:"total"`
@@ -504,9 +472,7 @@ func TestNarratorsDedupeAndSort(t *testing.T) {
 	}
 
 	w := r.do("GET", "/api/libraries/"+bookLib+"/narrators", "", "root")
-	if w.Code != 200 {
-		t.Fatalf("narrators: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "narrators")
 	var got struct {
 		Narrators []struct {
 			ID       string `json:"id"`
@@ -602,17 +568,13 @@ func TestBookStatsChunkedAndEmpty(t *testing.T) {
 
 	// Create an empty book library first and verify empty stats shape.
 	w := r.do("POST", "/api/libraries", `{"name":"Empty","folders":[]}`, "root")
-	if w.Code != 200 {
-		t.Fatalf("create empty lib: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "create empty lib")
 	var emptyLib struct {
 		ID string `json:"id"`
 	}
 	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &emptyLib))
 	ew := r.do("GET", "/api/libraries/"+emptyLib.ID+"/stats", "", "root")
-	if ew.Code != 200 {
-		t.Fatalf("empty stats: %d %s", ew.Code, ew.Body)
-	}
+	testassert.RequireStatus(t, ew, 200, "empty stats")
 	var emptyStats BookStats
 	testassert.NoError(t, json.Unmarshal(ew.Body.Bytes(), &emptyStats))
 	if emptyStats.TotalItems != 0 || emptyStats.NumAudioTracks != 0 ||
@@ -667,9 +629,7 @@ func TestBookStatsChunkedAndEmpty(t *testing.T) {
 	}
 
 	sw := r.do("GET", "/api/libraries/"+emptyLib.ID+"/stats", "", "root")
-	if sw.Code != 200 {
-		t.Fatalf("bulk stats: %d %s", sw.Code, sw.Body)
-	}
+	testassert.RequireStatus(t, sw, 200, "bulk stats")
 	var got BookStats
 	testassert.NoError(t, json.Unmarshal(sw.Body.Bytes(), &got))
 	if got.TotalItems != totalBooks {
@@ -732,9 +692,7 @@ func TestLibraryDownloadEnforcesRootsAndSkipsSymlinks(t *testing.T) {
 	}
 
 	w := r.do("GET", "/api/libraries/"+bookLib+"/download?ids="+itemIDs[0]+","+itemIDs[1], "", "root")
-	if w.Code != http.StatusOK {
-		t.Fatalf("download = %d %s, want 200", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, http.StatusOK, "download")
 	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
 	if err != nil {
 		t.Fatalf("zip decode: %v", err)
@@ -747,28 +705,26 @@ func TestLibraryDownloadEnforcesRootsAndSkipsSymlinks(t *testing.T) {
 func TestMediaTypeValidationAndFolderRemovalTransaction(t *testing.T) {
 	r := newRig(t)
 	dir := filepath.ToSlash(t.TempDir())
-	if w := r.do("POST", "/api/libraries", fmt.Sprintf(`{"name":"Bad","mediaType":"video","folders":[{"fullPath":%q}]}`, dir), "root"); w.Code != 400 {
-		t.Fatalf("create invalid mediaType: %d %s, want 400", w.Code, w.Body)
-	}
-	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"mediaType":"video"}`, "root"); w.Code != 400 {
-		t.Fatalf("update invalid mediaType: %d %s, want 400", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("POST", "/api/libraries", fmt.Sprintf(`{"name":"Bad","mediaType":"video","folders":[{"fullPath":%q}]}`, dir), "root"),
+		400, "create invalid mediaType")
+	testassert.RequireStatus(t,
+		r.do("PATCH", "/api/libraries/"+bookLib, `{"mediaType":"video"}`, "root"),
+		400, "update invalid mediaType")
 	// Non-empty library cannot change mediaType.
-	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"mediaType":"podcast"}`, "root"); w.Code != 400 {
-		t.Fatalf("change mediaType with items: %d %s, want 400", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("PATCH", "/api/libraries/"+bookLib, `{"mediaType":"podcast"}`, "root"),
+		400, "change mediaType with items")
 	// Empty library can change mediaType.
 	w := r.do("POST", "/api/libraries", fmt.Sprintf(`{"name":"Empty","mediaType":"book","folders":[{"fullPath":%q}]}`, dir), "root")
-	if w.Code != 200 {
-		t.Fatalf("create empty: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "create empty")
 	var created struct {
 		ID string `json:"id"`
 	}
 	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
-	if w := r.do("PATCH", "/api/libraries/"+created.ID, `{"mediaType":"podcast"}`, "root"); w.Code != 200 {
-		t.Fatalf("change empty library mediaType: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("PATCH", "/api/libraries/"+created.ID, `{"mediaType":"podcast"}`, "root"),
+		200, "change empty library mediaType")
 
 	// If deleting the libraryFolder fails, item deletions in the same tx must roll back cleanly.
 	if _, err := r.d.Exec(context.Background(), `CREATE TRIGGER fail_folder_delete BEFORE DELETE ON libraryFolders BEGIN SELECT RAISE(ABORT,'folder fail'); END`); err != nil {
@@ -778,9 +734,9 @@ func TestMediaTypeValidationAndFolderRemovalTransaction(t *testing.T) {
 	r.mu.Lock()
 	r.names = nil
 	r.mu.Unlock()
-	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"folders":[]}`, "root"); w.Code != 500 {
-		t.Fatalf("folder delete trigger: %d %s, want 500", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("PATCH", "/api/libraries/"+bookLib, `{"folders":[]}`, "root"),
+		500, "folder delete trigger")
 	if afterItems := r.count(`SELECT COUNT(*) FROM libraryItems WHERE libraryId = ?`, bookLib); afterItems != beforeItems {
 		t.Fatalf("items after failed folder delete = %d, want %d", afterItems, beforeItems)
 	}
@@ -817,9 +773,7 @@ func TestDeleteLibraryCleansPolymorphicFeedsAndAuthorImages(t *testing.T) {
 		}
 	}
 
-	if w := r.do("DELETE", "/api/libraries/"+bookLib, "", "root"); w.Code != 200 {
-		t.Fatalf("delete library: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.do("DELETE", "/api/libraries/"+bookLib, "", "root"), 200, "delete library")
 	if n := r.count(`SELECT COUNT(*) FROM feeds WHERE id IN ('feed-series','feed-col')`); n != 0 {
 		t.Errorf("polymorphic series/collection feeds remain: %d", n)
 	}
@@ -859,9 +813,7 @@ func TestRemoveIssuesSweepsAndInvalidatesOnPartialFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if w := r.do("DELETE", "/api/libraries/"+bookLib+"/issues", "", "root"); w.Code != 500 {
-		t.Fatalf("removeIssues: %d %s, want 500", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.do("DELETE", "/api/libraries/"+bookLib+"/issues", "", "root"), 500, "removeIssues")
 	if n := r.count(`SELECT COUNT(*) FROM authors WHERE id = ?`, orphanAuthor); n != 0 {
 		t.Errorf("orphaned author from first deleted issue was not swept")
 	}
@@ -901,9 +853,7 @@ func TestRemoveMetadataEnforcesRootsAndPrunesLibraryFiles(t *testing.T) {
 	}
 
 	w := r.do("POST", "/api/libraries/"+bookLib+"/remove-metadata", "", "root")
-	if w.Code != 200 {
-		t.Fatalf("remove-metadata: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "remove-metadata")
 	var res struct {
 		Found   int `json:"found"`
 		Removed int `json:"removed"`
@@ -951,9 +901,7 @@ func TestEditNarratorBumpsItemUpdatedAtAndWritesMetadata(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(users["root"].row)))
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != 200 {
-		t.Fatalf("rename narrator: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "rename narrator")
 	var newUpdated string
 	testassert.NoError(t, d.Get(context.Background(), &newUpdated, `SELECT updatedAt FROM libraryItems WHERE id = ?`, itemID))
 	if newUpdated == oldUpdated {
@@ -993,19 +941,13 @@ func TestLibraryEventsImplementEventLibraryID(t *testing.T) {
 
 	folder := filepath.Join(t.TempDir(), "scoped")
 	w := do("POST", "/api/libraries", `{"name":"Scoped","folders":[{"fullPath":"`+folder+`"}]}`)
-	if w.Code != 200 {
-		t.Fatalf("create %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "create")
 	var res struct {
 		ID string `json:"id"`
 	}
 	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
-	if w := do("PATCH", "/api/libraries/"+res.ID, `{"name":"Scoped 2"}`); w.Code != 200 {
-		t.Fatalf("update %d %s", w.Code, w.Body)
-	}
-	if w := do("DELETE", "/api/libraries/"+res.ID, ""); w.Code != 200 {
-		t.Fatalf("delete %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, do("PATCH", "/api/libraries/"+res.ID, `{"name":"Scoped 2"}`), 200, "update")
+	testassert.RequireStatus(t, do("DELETE", "/api/libraries/"+res.ID, ""), 200, "delete")
 
 	wantEvents := map[string]bool{"library_added": false, "library_updated": false, "library_removed": false}
 	for _, ev := range got {
@@ -1030,9 +972,9 @@ func TestLibraryEventsImplementEventLibraryID(t *testing.T) {
 
 func TestUpdateRejectsNonexistentCustomProvider(t *testing.T) {
 	r := newRig(t)
-	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"provider":"custom-missing"}`, "root"); w.Code != 400 {
-		t.Fatalf("nonexistent custom provider = %d %s, want 400", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("PATCH", "/api/libraries/"+bookLib, `{"provider":"custom-missing"}`, "root"),
+		400, "nonexistent custom provider")
 	if r.count(`SELECT COUNT(*) FROM libraries WHERE id = ? AND provider = 'custom-missing'`, bookLib) != 0 {
 		t.Fatal("nonexistent custom provider was persisted")
 	}
@@ -1041,9 +983,9 @@ func TestUpdateRejectsNonexistentCustomProvider(t *testing.T) {
 	if _, err := r.d.Exec(context.Background(), `INSERT INTO customMetadataProviders(id,name,mediaType,url,createdAt,updatedAt) VALUES('prov1','Custom','book','http://example.test',?,?)`, now, now); err != nil {
 		t.Fatal(err)
 	}
-	if w := r.do("PATCH", "/api/libraries/"+bookLib, `{"provider":"custom-prov1"}`, "root"); w.Code != 200 {
-		t.Fatalf("existing custom provider = %d %s, want 200", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("PATCH", "/api/libraries/"+bookLib, `{"provider":"custom-prov1"}`, "root"),
+		200, "existing custom provider")
 	if r.count(`SELECT COUNT(*) FROM libraries WHERE id = ? AND provider = 'custom-prov1'`, bookLib) != 1 {
 		t.Fatal("existing custom provider was not saved")
 	}
@@ -1068,15 +1010,15 @@ func TestEditNarratorSkipsEmptyAndMalformedJSON(t *testing.T) {
 		}
 	}
 
-	if w := r.do("PATCH", "/api/libraries/"+bookLib+"/narrators/"+narratorID("Old Voice"), `{"name":"New Voice"}`, "root"); w.Code != 200 {
-		t.Fatalf("rename narrator with malformed rows: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("PATCH", "/api/libraries/"+bookLib+"/narrators/"+narratorID("Old Voice"), `{"name":"New Voice"}`, "root"),
+		200, "rename narrator with malformed rows")
 	if r.count(`SELECT COUNT(*) FROM books WHERE id = ? AND narrators = '["New Voice"]'`, bookIDs[0]) != 1 {
 		t.Fatal("valid book narrator was not renamed")
 	}
-	if w := r.do("DELETE", "/api/libraries/"+bookLib+"/narrators/"+narratorID("New Voice"), "", "root"); w.Code != 200 {
-		t.Fatalf("remove narrator with malformed rows: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("DELETE", "/api/libraries/"+bookLib+"/narrators/"+narratorID("New Voice"), "", "root"),
+		200, "remove narrator with malformed rows")
 	if r.count(`SELECT COUNT(*) FROM books WHERE id = ? AND narrators = '[]'`, bookIDs[0]) != 1 {
 		t.Fatal("valid book narrator was not removed")
 	}
@@ -1086,9 +1028,7 @@ func TestPodcastLibraryStats(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	w := r.do("POST", "/api/libraries", `{"name":"Pods","mediaType":"podcast","folders":[]}`, "root")
-	if w.Code != 200 {
-		t.Fatalf("create podcast lib: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "create podcast lib")
 	var lib struct {
 		ID string `json:"id"`
 	}
@@ -1109,9 +1049,7 @@ func TestPodcastLibraryStats(t *testing.T) {
 	}
 
 	sw := r.do("GET", "/api/libraries/"+lib.ID+"/stats", "", "root")
-	if sw.Code != 200 {
-		t.Fatalf("podcast stats: %d %s", sw.Code, sw.Body)
-	}
+	testassert.RequireStatus(t, sw, 200, "podcast stats")
 	var got Stats
 	testassert.NoError(t, json.Unmarshal(sw.Body.Bytes(), &got))
 	if got.TotalItems != 2 || got.TotalSize != 3500 || got.TotalDuration != 50 || got.NumAudioTracks != 3 || got.TotalGenres != 2 {
@@ -1198,9 +1136,7 @@ func TestLibraryDownloadAuthz(t *testing.T) {
 	req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(noDownload)))
 	w := httptest.NewRecorder()
 	r.mux.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("download without CanDownload = %d %s, want 403", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, http.StatusForbidden, "download without CanDownload")
 
 	// User has Download=true, but requested item is hidden by explicit restriction.
 	if _, err := r.d.Exec(context.Background(), `UPDATE books SET explicit = 1 WHERE id = (SELECT mediaId FROM libraryItems WHERE id = ?)`, itemID); err != nil {
@@ -1212,7 +1148,5 @@ func TestLibraryDownloadAuthz(t *testing.T) {
 	req2 = req2.WithContext(auth.WithUser(req2.Context(), auth.NewPrincipal(noExplicit)))
 	w2 := httptest.NewRecorder()
 	r.mux.ServeHTTP(w2, req2)
-	if w2.Code != http.StatusForbidden {
-		t.Fatalf("download of restricted item = %d %s, want 403", w2.Code, w2.Body)
-	}
+	testassert.RequireStatus(t, w2, http.StatusForbidden, "download of restricted item")
 }

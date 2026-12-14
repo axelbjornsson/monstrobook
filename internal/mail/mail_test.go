@@ -91,9 +91,7 @@ func (e *env) pointAt(f *fakeSMTP) {
 	if f.user != "" {
 		body += `,"user":"` + f.user + `","pass":"` + f.pass + `"`
 	}
-	if w := e.admin("PATCH", "/api/emails/settings", body+`}`); w.Code != 200 {
-		e.t.Fatalf("configure SMTP: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(e.t, e.admin("PATCH", "/api/emails/settings", body+`}`), 200, "configure SMTP")
 }
 
 func TestSettingsDefaultsAndPatch(t *testing.T) {
@@ -128,9 +126,7 @@ func TestSettingsPatchValidation(t *testing.T) {
 		"secure string": `{"secure":"yes"}`,
 		"malformed":     `{`,
 	} {
-		if w := e.admin("PATCH", "/api/emails/settings", body); w.Code != http.StatusBadRequest {
-			t.Errorf("%s: %d, want 400", name, w.Code)
-		}
+		testassert.CheckStatus(t, e.admin("PATCH", "/api/emails/settings", body), http.StatusBadRequest, "%s", name)
 	}
 	if c := e.email(); c.Host != nil || c.Port != 465 {
 		t.Errorf("an invalid PATCH changed the settings: %+v", c)
@@ -140,9 +136,7 @@ func TestSettingsPatchValidation(t *testing.T) {
 func TestAdminRoutesAnswer404ToOthers(t *testing.T) {
 	e := newEnv(t)
 	for _, route := range [][2]string{{"GET", "/api/emails/settings"}, {"PATCH", "/api/emails/settings"}, {"POST", "/api/emails/test"}, {"POST", "/api/emails/ereader-devices"}} {
-		if w := e.do(listenerID, route[0], route[1], `{}`); w.Code != http.StatusNotFound {
-			t.Errorf("%v as user: %d, want 404", route, w.Code)
-		}
+		testassert.CheckStatus(t, e.do(listenerID, route[0], route[1], `{}`), http.StatusNotFound, "%v as user", route)
 	}
 }
 
@@ -191,9 +185,7 @@ func TestDeviceListValidation(t *testing.T) {
 		"no name":      `{"ereaderDevices":[{"email":"a@kindle.test"}]}`,
 		"no email":     `{"ereaderDevices":[{"name":"a"}]}`,
 	} {
-		if w := e.admin("POST", "/api/emails/ereader-devices", body); w.Code != http.StatusBadRequest {
-			t.Errorf("%s: %d, want 400", name, w.Code)
-		}
+		testassert.CheckStatus(t, e.admin("POST", "/api/emails/ereader-devices", body), http.StatusBadRequest, "%s", name)
 	}
 	w := e.admin("POST", "/api/emails/ereader-devices", `{}`)
 	if w.Body.String() != "Invalid payload. ereaderDevices array required" {
@@ -241,13 +233,9 @@ func TestSendEbook(t *testing.T) {
 		"device denied":  {listenerID, e.itemID, "admin only", 403},
 		"unknown item":   {rootID, "00000000-0000-4000-8000-000000000000", "admin only", 404},
 	} {
-		if w := send(c.user, c.item, c.device); w.Code != c.status {
-			t.Errorf("%s: %d, want %d (%s)", name, w.Code, c.status, w.Body)
-		}
+		testassert.CheckStatus(t, send(c.user, c.item, c.device), c.status, "%s", name)
 	}
-	if w := e.admin("POST", "/api/emails/send-ebook-to-device", `{}`); w.Code != 400 {
-		t.Errorf("empty body: %d", w.Code)
-	}
+	testassert.CheckStatus(t, e.admin("POST", "/api/emails/send-ebook-to-device", `{}`), 400, "empty body")
 	var podcastID string
 	_ = e.d.Get(context.Background(), &podcastID, `SELECT id FROM libraryItems WHERE mediaType='podcast'`)
 	if w := send(rootID, podcastID, "admin only"); w.Code != 404 || w.Body.String() != "Ebook file not found" {

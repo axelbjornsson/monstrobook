@@ -413,9 +413,7 @@ func TestChangePasswordSetsRefreshCookieAndNullsGraceColumns(t *testing.T) {
 	req.Header.Set("x-refresh-token", "tok-1")
 	w := httptest.NewRecorder()
 	r.mux.ServeHTTP(w, req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(row))))
-	if w.Code != 200 {
-		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-	}
+	testassert.RequireStatus(t, w, 200)
 	var hasCookie bool
 	for _, c := range w.Result().Cookies() {
 		if c.Name == "refresh_token" && c.Value != "" && c.Value != "tok-1" {
@@ -514,9 +512,7 @@ func TestUpdateUserAtomicityAndUserChanged(t *testing.T) {
 		req := httptest.NewRequest("PATCH", "/api/users/"+listener.ID, strings.NewReader(`{"username":"renamed-listener"}`))
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(root))))
-		if w.Code != 500 {
-			t.Fatalf("status = %d, want 500", w.Code)
-		}
+		testassert.RequireStatus(t, w, 500)
 		var gotUsername string
 		testassert.NoError(t, d.Get(context.Background(), &gotUsername, `SELECT username FROM users WHERE id = ?`, listener.ID))
 		if gotUsername != "trial-listener" {
@@ -551,9 +547,7 @@ func TestUpdateUserAtomicityAndUserChanged(t *testing.T) {
 		req := httptest.NewRequest("PATCH", "/api/users/"+listener.ID, strings.NewReader(`{"isActive":false}`))
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(root))))
-		if w.Code != 200 {
-			t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
-		}
+		testassert.RequireStatus(t, w, 200)
 		if len(changedIDs) != 1 || changedIDs[0] != listener.ID {
 			t.Fatalf("changedIDs = %v, want [%s]", changedIDs, listener.ID)
 		}

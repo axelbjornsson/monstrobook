@@ -109,9 +109,7 @@ func TestStatsCachePurgeAndWatcher(t *testing.T) {
 	stale := filepath.Join(e.meta, "cache", "items", "stale")
 	testassert.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o755))
 	testassert.NoError(t, os.WriteFile(stale, []byte("x"), 0o644))
-	if w := e.admin("POST", "/api/cache/items/purge", ""); w.Code != 200 {
-		t.Fatalf("purge status %d", w.Code)
-	}
+	testassert.RequireStatus(t, e.admin("POST", "/api/cache/items/purge", ""), 200, "purge")
 	if _, err := os.Stat(stale); err == nil {
 		t.Fatal("stale cache file survived the purge")
 	}
@@ -124,9 +122,7 @@ func TestStatsCachePurgeAndWatcher(t *testing.T) {
 		`{"libraryId":"lib","path":"/new","type":"bogus"}`:                   400,
 		`{}`: 400,
 	} {
-		if w := e.admin("POST", "/api/watcher/update", body); w.Code != status {
-			t.Errorf("%s: status %d, want %d", body, w.Code, status)
-		}
+		testassert.CheckStatus(t, e.admin("POST", "/api/watcher/update", body), status, "%s", body)
 	}
 	if !reflect.DeepEqual(e.watched, []string{"lib|/new|/old|rename"}) {
 		t.Fatalf("watcher calls %v", e.watched)
@@ -140,25 +136,21 @@ func TestAdminOnlyRoutes(t *testing.T) {
 		"GET /api/tags", "POST /api/tags/rename", "DELETE /api/tags/YQ==", "GET /api/genres", "GET /api/filesystem"} {
 		method, path, _ := strings.Cut(route, " ")
 		for _, user := range []string{"", listenerID} {
-			if w := e.do(user, false, httptest.NewRequest(method, path, strings.NewReader(`{}`))); w.Code != 403 {
-				t.Errorf("%s as %q: status %d, want 403", route, user, w.Code)
-			}
+			testassert.CheckStatus(t,
+				e.do(user, false, httptest.NewRequest(method, path, strings.NewReader(`{}`))),
+				403, "%s as %q", route, user)
 		}
 	}
 	for body, status := range map[string]int{`{"expression":"0 * * * *"}`: 200, `{"expression":"never"}`: 400, `{}`: 400, ``: 400} {
 		w := e.do(listenerID, false, httptest.NewRequest("POST", "/api/validate-cron", strings.NewReader(body)))
-		if w.Code != status {
-			t.Errorf("validate-cron %q: status %d, want %d", body, w.Code, status)
-		}
+		testassert.CheckStatus(t, w, status, "validate-cron %q", body)
 	}
 }
 
 func TestPatchSettings(t *testing.T) {
 	e := newEnv(t)
 	w := e.admin("PATCH", "/api/settings", `{"language":"fr","tokenSecret":"attacker","unlisted":true,"authOpenIDClientSecret":"x","logLevel":3}`)
-	if w.Code != 200 {
-		t.Fatalf("status %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200)
 	view := decode(t, w)["serverSettings"].(map[string]any)
 	if view["language"] != "fr" || view["logLevel"] != float64(3) {
 		t.Fatalf("view %v", view)
@@ -184,17 +176,15 @@ func TestPatchSettings(t *testing.T) {
 		t.Fatalf("logLevel %d", got)
 	}
 	for _, body := range []string{`{"allowedOrigins":"x"}`, `{"backupsToKeep":"many"}`, `{"logLevel":99}`, `{"logLevel":-1}`, `[]`, `{`, ``} {
-		if w := e.admin("PATCH", "/api/settings", body); w.Code != 400 {
-			t.Errorf("%q: status %d, want 400", body, w.Code)
-		}
+		testassert.CheckStatus(t, e.admin("PATCH", "/api/settings", body), 400, "%q", body)
 	}
 	if got := e.store.Server().LogLevel; got != 3 {
 		t.Fatalf("out-of-range logLevel modified stored value to %d", got)
 	}
 	e.getenv["ALLOW_IFRAME"] = "1"
-	if w := e.admin("PATCH", "/api/settings", `{"allowIframe":false}`); w.Code != 400 {
-		t.Errorf("disabling iframe under ALLOW_IFRAME: status %d, want 400", w.Code)
-	}
+	testassert.CheckStatus(t,
+		e.admin("PATCH", "/api/settings", `{"allowIframe":false}`),
+		400, "disabling iframe under ALLOW_IFRAME")
 }
 
 func TestPatchAuthSettings(t *testing.T) {
@@ -202,9 +192,7 @@ func TestPatchAuthSettings(t *testing.T) {
 	patch := func(body string) map[string]any {
 		t.Helper()
 		w := e.admin("PATCH", "/api/auth-settings", body)
-		if w.Code != 200 {
-			t.Fatalf("%s: status %d %s", body, w.Code, w.Body)
-		}
+		testassert.RequireStatus(t, w, 200, "%s", body)
 		return decode(t, w)
 	}
 	if patch(`{"authOpenIDIssuerURL":"https://i","authOpenIDClientID":"id","authOpenIDGroupClaim":"groups","authLoginCustomMessage":"hi <script>x</script>"}`)["updated"] != true {
@@ -226,9 +214,9 @@ func TestPatchAuthSettings(t *testing.T) {
 	if e.store.Server().OpenIDSubfolder != nil {
 		t.Fatal("null did not unset the subfolder")
 	}
-	if w := e.admin("PATCH", "/api/auth-settings", `{"authOpenIDAutoLaunch":"yes"}`); w.Code != 400 {
-		t.Fatalf("mistyped value: status %d, want 400", w.Code)
-	}
+	testassert.RequireStatus(t,
+		e.admin("PATCH", "/api/auth-settings", `{"authOpenIDAutoLaunch":"yes"}`),
+		400, "mistyped value")
 	got := decode(t, e.admin("GET", "/api/auth-settings", ""))
 	if got["authOpenIDClientID"] != "id" || !strings.Contains(got["authOpenIDSamplePermissions"].(string), "canDownload") {
 		t.Fatalf("auth settings %v", got)
@@ -253,9 +241,7 @@ func TestSortingPrefixes(t *testing.T) {
 		t.Fatalf("prefixes %v", got)
 	}
 	for _, body := range []string{`{"sortingPrefixes":[]}`, `{"sortingPrefixes":[" "]}`, `x`} {
-		if w := e.admin("PATCH", "/api/sorting-prefixes", body); w.Code != 400 {
-			t.Errorf("%q: status %d, want 400", body, w.Code)
-		}
+		testassert.CheckStatus(t, e.admin("PATCH", "/api/sorting-prefixes", body), 400, "%q", body)
 	}
 }
 
@@ -346,9 +332,9 @@ func TestPathExistsInvalidBodyIsJSON(t *testing.T) {
 			t.Errorf("%s: %d %q %q", body, w.Code, w.Header().Get("Content-Type"), w.Body)
 		}
 	}
-	if w := e.do(listenerID, false, httptest.NewRequest("POST", "/api/filesystem/pathexists", strings.NewReader(`{}`))); w.Code != 403 {
-		t.Errorf("without the upload permission: status %d, want 403", w.Code)
-	}
+	testassert.CheckStatus(t,
+		e.do(listenerID, false, httptest.NewRequest("POST", "/api/filesystem/pathexists", strings.NewReader(`{}`))),
+		403, "without the upload permission")
 }
 
 func TestFilesystemAndPathExists(t *testing.T) {
@@ -362,9 +348,7 @@ func TestFilesystemAndPathExists(t *testing.T) {
 		t.Fatalf("directories %v", list)
 	}
 	for _, path := range []string{"relative", "/definitely/not/here"} {
-		if w := e.admin("GET", "/api/filesystem?path="+path, ""); w.Code != 400 {
-			t.Errorf("path %q: status %d, want 400", path, w.Code)
-		}
+		testassert.CheckStatus(t, e.admin("GET", "/api/filesystem?path="+path, ""), 400, "path %q", path)
 	}
 	exists := func(directory string) map[string]any {
 		body, _ := json.Marshal(map[string]string{"folderPath": root, "directory": directory})
@@ -411,9 +395,7 @@ func TestUpload(t *testing.T) {
 	root := t.TempDir()
 	e.exec("UPDATE libraryFolders SET path = ? WHERE id = ?", root, abFolder)
 	fields := map[string]string{"title": "Title", "library": audiobooks, "folder": abFolder, "author": "A/B"}
-	if w := e.do(listenerID, true, upload(t, fields, "a:b?.mp3")); w.Code != 200 {
-		t.Fatalf("status %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, e.do(listenerID, true, upload(t, fields, "a:b?.mp3")), 200)
 	if data, err := os.ReadFile(filepath.Join(root, "AB", "Title", "a - b.mp3")); err != nil || string(data) != "upload data" {
 		t.Fatalf("file %q (%v)", data, err)
 	}
@@ -429,9 +411,7 @@ func TestUpload(t *testing.T) {
 		"bad folder":     {upload(t, map[string]string{"title": "x", "library": audiobooks, "folder": "absent"}, "x"), true, 404},
 		"not multipart":  {httptest.NewRequest("POST", "/api/upload", strings.NewReader("no")), true, 400},
 	} {
-		if w := e.do(listenerID, c.upload, c.r); w.Code != c.status {
-			t.Errorf("%s: status %d, want %d (%s)", name, w.Code, c.status, strings.TrimSpace(w.Body.String()))
-		}
+		testassert.CheckStatus(t, e.do(listenerID, c.upload, c.r), c.status, "%s", name)
 	}
 }
 
@@ -462,8 +442,6 @@ func TestYearStats(t *testing.T) {
 		}
 	}
 	for _, year := range []string{"1999", "abc"} {
-		if w := e.admin("GET", "/api/stats/year/"+year, ""); w.Code != 400 {
-			t.Errorf("year %s: status %d, want 400", year, w.Code)
-		}
+		testassert.CheckStatus(t, e.admin("GET", "/api/stats/year/"+year, ""), 400, "year %s", year)
 	}
 }

@@ -127,9 +127,7 @@ func TestPlaylistRemoveItemRemovesEmptiedPlaylist(t *testing.T) {
 	r := newRig(t)
 	r.playlist("pl", "book-1", "book-2")
 
-	if w := r.do("owner", "DELETE", "/api/playlists/pl/item/item-1", ""); w.Code != 200 {
-		t.Fatalf("remove first: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.do("owner", "DELETE", "/api/playlists/pl/item/item-1", ""), 200, "remove first")
 	ev := r.take()
 	if len(ev) != 1 || ev[0].event != "playlist_updated" || ev[0].audience != "owner" {
 		t.Fatalf("events %+v", ev)
@@ -142,9 +140,7 @@ func TestPlaylistRemoveItemRemovesEmptiedPlaylist(t *testing.T) {
 	}
 
 	w := r.do("owner", "DELETE", "/api/playlists/pl/item/item-2", "")
-	if w.Code != 200 {
-		t.Fatalf("remove last: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "remove last")
 	if body := decode(t, w); body["id"] != "pl" || len(body["items"].([]any)) != 0 {
 		t.Fatalf("response %s", w.Body)
 	}
@@ -166,9 +162,9 @@ func TestPlaylistBatchRemoveKeepsRemainingOrder(t *testing.T) {
 	r.addBook("item-3", "book-3", "Third", false)
 	r.playlist("pl", "book-1", "book-2", "book-3")
 
-	if w := r.do("owner", "POST", "/api/playlists/pl/batch/remove", `{"items":[{"libraryItemId":"item-2"}]}`); w.Code != 200 {
-		t.Fatalf("batch remove: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("owner", "POST", "/api/playlists/pl/batch/remove", `{"items":[{"libraryItemId":"item-2"}]}`),
+		200, "batch remove")
 	if got := r.count(`SELECT "order" FROM playlistMediaItems WHERE playlistId='pl' AND mediaItemId='book-1'`); got != 1 {
 		t.Fatalf("book-1 order = %d, want 1", got)
 	}
@@ -184,18 +180,12 @@ func TestPlaylistBatchRemoveKeepsRemainingOrder(t *testing.T) {
 func TestPlaylistDeleteIsOwnerOnlyAndKeepsItems(t *testing.T) {
 	r := newRig(t)
 	r.playlist("pl", "book-1", "book-2")
-	if w := r.do("other", "DELETE", "/api/playlists/pl", ""); w.Code != 403 {
-		t.Fatalf("non-owner: %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.do("other", "DELETE", "/api/playlists/pl", ""), 403, "non-owner")
 	if r.count(`SELECT COUNT(*) FROM playlistMediaItems`) != 2 || len(r.take()) != 0 {
 		t.Fatal("a refused delete changed something")
 	}
-	if w := r.do("owner", "DELETE", "/api/playlists/missing", ""); w.Code != 404 {
-		t.Fatalf("unknown playlist: %d", w.Code)
-	}
-	if w := r.do("owner", "DELETE", "/api/playlists/pl", ""); w.Code != 200 {
-		t.Fatalf("owner: %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.do("owner", "DELETE", "/api/playlists/missing", ""), 404, "unknown playlist")
+	testassert.RequireStatus(t, r.do("owner", "DELETE", "/api/playlists/pl", ""), 200, "owner")
 	if r.count(`SELECT COUNT(*) FROM playlists`) != 0 || r.count(`SELECT COUNT(*) FROM playlistMediaItems`) != 0 || r.count(`SELECT COUNT(*) FROM libraryItems`) != 2 {
 		t.Fatal("playlist, entries or items wrong after delete")
 	}
@@ -213,12 +203,8 @@ func TestCollectionDeleteRemovesEntriesKeepsBooks(t *testing.T) {
 	if w := r.doAs(principal("other", true, false, true), "DELETE", "/api/collections/col", ""); w.Code != 403 || r.count(`SELECT COUNT(*) FROM collections`) != 1 || len(r.take()) != 0 {
 		t.Fatalf("without delete permission: %d", w.Code)
 	}
-	if w := r.do("owner", "DELETE", "/api/collections/missing", ""); w.Code != 404 {
-		t.Fatalf("unknown collection: %d", w.Code)
-	}
-	if w := r.do("owner", "DELETE", "/api/collections/col", ""); w.Code != 200 {
-		t.Fatalf("delete: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.do("owner", "DELETE", "/api/collections/missing", ""), 404, "unknown collection")
+	testassert.RequireStatus(t, r.do("owner", "DELETE", "/api/collections/col", ""), 200, "delete")
 	if r.count(`SELECT COUNT(*) FROM collections`) != 0 || r.count(`SELECT COUNT(*) FROM collectionBooks`) != 0 {
 		t.Fatal("collection or its entries remain")
 	}
@@ -246,9 +232,7 @@ func (r *rig) collectionWithFeed() {
 func TestCollectionDeleteClosesRSSFeed(t *testing.T) {
 	r := newRig(t)
 	r.collectionWithFeed()
-	if w := r.do("owner", "DELETE", "/api/collections/col", ""); w.Code != 200 {
-		t.Fatalf("delete: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, r.do("owner", "DELETE", "/api/collections/col", ""), 200, "delete")
 	if r.count(`SELECT COUNT(*) FROM feeds`) != 0 || r.count(`SELECT COUNT(*) FROM feedEpisodes`) != 0 {
 		t.Error("feed rows remain")
 	}
@@ -270,9 +254,7 @@ func TestCollectionDeleteFailureRollsBackAndStaysSilent(t *testing.T) {
 			r := newRig(t)
 			r.collectionWithFeed()
 			r.exec(trigger)
-			if w := r.do("owner", "DELETE", "/api/collections/col", ""); w.Code != http.StatusInternalServerError {
-				t.Fatalf("status = %d, want 500", w.Code)
-			}
+			testassert.RequireStatus(t, r.do("owner", "DELETE", "/api/collections/col", ""), http.StatusInternalServerError)
 			for _, query := range []string{`SELECT COUNT(*) FROM collections`, `SELECT COUNT(*) FROM feeds`, `SELECT COUNT(*) FROM feedEpisodes`} {
 				if got := r.count(query); got != 1 {
 					t.Errorf("%s = %d, want 1 after rollback", query, got)
@@ -293,9 +275,7 @@ func TestCollectionHidesBooksTheUserCannotRead(t *testing.T) {
 	r.collection("col", "book-1", "book-3", "book-2")
 
 	w := r.doAs(principal("other", false, false, false), "GET", "/api/collections/col", "")
-	if w.Code != 200 {
-		t.Fatalf("get: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "get")
 	body := decode(t, w)
 	if description, present := body["description"]; !present || description != nil {
 		t.Errorf("description = %v (present %v), want explicit null", description, present)
@@ -322,9 +302,7 @@ func TestPlaylistShowsEntriesInOrder(t *testing.T) {
 		r.exec(`INSERT INTO playlistMediaItems (id,mediaItemId,mediaItemType,"order",createdAt,playlistId) VALUES (?,?,?,?,?, 'pl')`, "entry-"+row[0], row[0], row[1], i+1, stamp)
 	}
 	w := r.do("owner", "GET", "/api/playlists/pl", "")
-	if w.Code != 200 {
-		t.Fatalf("get: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "get")
 	body := decode(t, w)
 	if body["description"] != nil {
 		t.Errorf("description = %v, want null", body["description"])
@@ -357,9 +335,7 @@ func TestPlaylistShowsEntriesInOrder(t *testing.T) {
 func TestCollectionCreateReorderAndBatch(t *testing.T) {
 	r := newRig(t)
 	w := r.do("owner", "POST", "/api/collections", `{"name":"<b>Road</b> &amp; Rail","libraryId":"library-1","description":"","books":["item-1"]}`)
-	if w.Code != 200 {
-		t.Fatalf("create: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "create")
 	body := decode(t, w)
 	id := body["id"].(string)
 	if body["name"] != "Road & Rail" || body["description"] != nil {
@@ -368,12 +344,12 @@ func TestCollectionCreateReorderAndBatch(t *testing.T) {
 	if ev := r.take(); len(ev) != 1 || ev[0].event != "collection_added" {
 		t.Fatalf("events %+v", ev)
 	}
-	if w := r.do("owner", "POST", "/api/collections", `{"name":"x","libraryId":"library-1","books":["nope"]}`); w.Code != 400 {
-		t.Errorf("unknown book: %d", w.Code)
-	}
-	if w := r.doAs(principal("other", false, false, true), "POST", "/api/collections", `{"name":"x","libraryId":"library-1","books":["item-1"]}`); w.Code != 403 {
-		t.Errorf("without update permission: %d", w.Code)
-	}
+	testassert.CheckStatus(t,
+		r.do("owner", "POST", "/api/collections", `{"name":"x","libraryId":"library-1","books":["nope"]}`),
+		400, "unknown book")
+	testassert.CheckStatus(t,
+		r.doAs(principal("other", false, false, true), "POST", "/api/collections", `{"name":"x","libraryId":"library-1","books":["item-1"]}`),
+		403, "without update permission")
 
 	r.do("owner", "POST", "/api/collections/"+id+"/batch/add", `{"books":["","item-2","item-1","nope"]}`)
 	if got := r.count(`SELECT "order" FROM collectionBooks WHERE collectionId=? AND bookId='book-2'`, id); got != 2 {
@@ -401,32 +377,30 @@ func TestCollectionCreateReorderAndBatch(t *testing.T) {
 func TestPlaylistCreateAddAndReorder(t *testing.T) {
 	r := newRig(t)
 	w := r.do("owner", "POST", "/api/playlists", `{"name":"Mix","libraryId":"library-1","items":[{"libraryItemId":"item-1"}]}`)
-	if w.Code != 200 {
-		t.Fatalf("create: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "create")
 	id := decode(t, w)["id"].(string)
 	if ev := r.take(); len(ev) != 1 || ev[0].event != "playlist_added" || ev[0].audience != "owner" {
 		t.Fatalf("events %+v", ev)
 	}
-	if w := r.do("owner", "POST", "/api/playlists/"+id+"/item", `{"libraryItemId":"item-1"}`); w.Code != 400 {
-		t.Errorf("duplicate item: %d", w.Code)
-	}
-	if w := r.do("owner", "POST", "/api/playlists/"+id+"/batch/add", `{"items":[{"libraryItemId":"item-1"},{"libraryItemId":"item-2"}]}`); w.Code != 200 {
-		t.Fatalf("batch add: %d %s", w.Code, w.Body)
-	}
+	testassert.CheckStatus(t,
+		r.do("owner", "POST", "/api/playlists/"+id+"/item", `{"libraryItemId":"item-1"}`),
+		400, "duplicate item")
+	testassert.RequireStatus(t,
+		r.do("owner", "POST", "/api/playlists/"+id+"/batch/add", `{"items":[{"libraryItemId":"item-1"},{"libraryItemId":"item-2"}]}`),
+		200, "batch add")
 	if r.count(`SELECT COUNT(*) FROM playlistMediaItems WHERE playlistId=?`, id) != 2 {
 		t.Error("batch add must skip the member and add the other")
 	}
 	r.take()
-	if w := r.do("owner", "PATCH", "/api/playlists/"+id, `{"items":[{"libraryItemId":"item-2"}]}`); w.Code != 400 {
-		t.Errorf("length mismatch: %d", w.Code)
-	}
-	if w := r.do("owner", "PATCH", "/api/playlists/"+id, `{"libraryId":"library-1"}`); w.Code != 400 {
-		t.Errorf("changing the library: %d", w.Code)
-	}
-	if w := r.do("owner", "PATCH", "/api/playlists/"+id, `{"items":[{"libraryItemId":"item-2"},{"libraryItemId":"item-1"}]}`); w.Code != 200 {
-		t.Fatalf("reorder: %d %s", w.Code, w.Body)
-	}
+	testassert.CheckStatus(t,
+		r.do("owner", "PATCH", "/api/playlists/"+id, `{"items":[{"libraryItemId":"item-2"}]}`),
+		400, "length mismatch")
+	testassert.CheckStatus(t,
+		r.do("owner", "PATCH", "/api/playlists/"+id, `{"libraryId":"library-1"}`),
+		400, "changing the library")
+	testassert.RequireStatus(t,
+		r.do("owner", "PATCH", "/api/playlists/"+id, `{"items":[{"libraryItemId":"item-2"},{"libraryItemId":"item-1"}]}`),
+		200, "reorder")
 	if got := r.count(`SELECT "order" FROM playlistMediaItems WHERE playlistId=? AND mediaItemId='book-2'`, id); got != 1 {
 		t.Errorf("reordered entry order = %d, want 1", got)
 	}
@@ -440,24 +414,16 @@ func TestLibraryListingsNeedLibraryAccess(t *testing.T) {
 	r.playlist("pl", "book-1")
 	nowhere := auth.NewPrincipal(db.User{ID: "owner", Type: db.Ptr("user"), IsActive: true, Permissions: db.JSON[db.Permissions]{V: db.Permissions{AccessAllTags: true}}})
 	for _, path := range []string{"/api/libraries/library-1/collections", "/api/libraries/library-1/playlists"} {
-		if w := r.doAs(nowhere, "GET", path, ""); w.Code != 403 {
-			t.Errorf("%s without library access: %d", path, w.Code)
-		}
-		if w := r.do("owner", "GET", path+"?limit=-1", ""); w.Code != 400 {
-			t.Errorf("%s with a negative limit: %d", path, w.Code)
-		}
-		if w := r.do("owner", "HEAD", path, ""); w.Code != 404 {
-			t.Errorf("HEAD %s: %d", path, w.Code)
-		}
+		testassert.CheckStatus(t, r.doAs(nowhere, "GET", path, ""), 403, "%s without library access", path)
+		testassert.CheckStatus(t, r.do("owner", "GET", path+"?limit=-1", ""), 400, "%s with a negative limit", path)
+		testassert.CheckStatus(t, r.do("owner", "HEAD", path, ""), 404, "HEAD %s", path)
 	}
 	w := r.do("owner", "GET", "/api/libraries/library-1/playlists?limit=1&page=1", "")
 	body := decode(t, w)
 	if w.Code != 200 || body["total"] != float64(1) || len(body["results"].([]any)) != 0 {
 		t.Errorf("second page of one playlist: %d %s", w.Code, w.Body)
 	}
-	if w := r.do("owner", "GET", "/api/libraries/missing/playlists", ""); w.Code != 404 {
-		t.Errorf("unknown library: %d", w.Code)
-	}
+	testassert.CheckStatus(t, r.do("owner", "GET", "/api/libraries/missing/playlists", ""), 404, "unknown library")
 }
 
 // Deleting a book announces the playlists it left behind to their owner: the
@@ -508,9 +474,9 @@ func TestPageOfOverflowAndPlaylistAccessControl(t *testing.T) {
 	r := newRig(t)
 	r.exec(`UPDATE books SET explicit = 1 WHERE id = 'book-1'`)
 	restricted := principal("owner", false, false, false)
-	if rec := r.doAs(restricted, "POST", "/api/playlists", `{"libraryId":"library-1","name":"Sneaky","items":[{"libraryItemId":"item-1"}]}`); rec.Code != 403 {
-		t.Fatalf("create playlist with explicit item = %d %s, want 403", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t,
+		r.doAs(restricted, "POST", "/api/playlists", `{"libraryId":"library-1","name":"Sneaky","items":[{"libraryItemId":"item-1"}]}`),
+		403, "create playlist with explicit item")
 	// If an explicit item already exists in a user's playlist, GET filters it out.
 	r.playlist("pl-kid", "book-1")
 	rec := r.doAs(restricted, "GET", "/api/playlists/pl-kid", "")
@@ -525,12 +491,12 @@ func TestPlaylistAddUsesMaxOrderAfterBatchRemove(t *testing.T) {
 	r.addBook("item-4", "book-4", "Fourth", false)
 	r.playlist("pl", "book-1", "book-2", "book-3")
 
-	if w := r.do("owner", "POST", "/api/playlists/pl/batch/remove", `{"items":[{"libraryItemId":"item-2"}]}`); w.Code != 200 {
-		t.Fatalf("batch remove: %d %s", w.Code, w.Body)
-	}
-	if w := r.do("owner", "POST", "/api/playlists/pl/batch/add", `{"items":[{"libraryItemId":"item-4"}]}`); w.Code != 200 {
-		t.Fatalf("batch add: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		r.do("owner", "POST", "/api/playlists/pl/batch/remove", `{"items":[{"libraryItemId":"item-2"}]}`),
+		200, "batch remove")
+	testassert.RequireStatus(t,
+		r.do("owner", "POST", "/api/playlists/pl/batch/add", `{"items":[{"libraryItemId":"item-4"}]}`),
+		200, "batch add")
 	if got := r.count(`SELECT "order" FROM playlistMediaItems WHERE playlistId='pl' AND mediaItemId='book-4'`); got != 4 {
 		t.Fatalf("book-4 order = %d, want 4 (maxOrder + 1)", got)
 	}
@@ -564,7 +530,5 @@ func TestCollectionUpdateRereadsInTx(t *testing.T) {
 
 	// Deleting the collection before tx runs returns 404 from re-read inside tx.
 	r.exec(`DELETE FROM collections WHERE id='col'`)
-	if w := r.do("owner", "PATCH", "/api/collections/col", `{"name":"Gone"}`); w.Code != 404 {
-		t.Fatalf("patch deleted: %d, want 404", w.Code)
-	}
+	testassert.RequireStatus(t, r.do("owner", "PATCH", "/api/collections/col", `{"name":"Gone"}`), 404, "patch deleted")
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"monstrobook/internal/auth"
+	"monstrobook/internal/testassert"
 )
 
 func TestUpdateMediaPersistsPresentFieldsAndLeavesAbsentFieldsUntouched(t *testing.T) {
@@ -12,9 +13,7 @@ func TestUpdateMediaPersistsPresentFieldsAndLeavesAbsentFieldsUntouched(t *testi
 	body := `{"metadata":{"title":"The Changed Book","subtitle":"Sub","publishedYear":"2030","description":"<script>bad()</script><p>Safe</p>","narrators":["N"],"explicit":true,
 		"authors":[{"name":"Ada Author"},{"name":"New Author"}],"series":[{"name":"First Series","sequence":"2"},{"name":"Another Series","sequence":"1"}]},"tags":["new","tag"]}`
 	rec := r.do(rootUser, "PATCH", "/api/items/i1/media", body)
-	if rec.Code != 200 {
-		t.Fatalf("%d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, rec, 200)
 	result := decode[struct {
 		Updated     bool
 		LibraryItem map[string]any
@@ -95,22 +94,16 @@ func TestUpdateMediaRejections(t *testing.T) {
 		{"wrong type", rootUser, "i1", `{"metadata":{"title":true}}`, 400},
 		{"invalid cron", rootUser, "ip", `{"autoDownloadSchedule":"nope"}`, 400},
 	} {
-		if rec := r.do(tc.user, "PATCH", "/api/items/"+tc.path+"/media", tc.body); rec.Code != tc.want {
-			t.Errorf("%s: %d %q, want %d", tc.name, rec.Code, rec.Body, tc.want)
-		}
+		testassert.CheckStatus(t, r.do(tc.user, "PATCH", "/api/items/"+tc.path+"/media", tc.body), tc.want, "%s", tc.name)
 	}
-	if rec := r.do(nil, "PATCH", "/api/items/i1/media", `{}`); rec.Code != 401 {
-		t.Errorf("no user: %d", rec.Code)
-	}
+	testassert.CheckStatus(t, r.do(nil, "PATCH", "/api/items/i1/media", `{}`), 401, "no user")
 }
 
 func TestUpdateMediaPodcastReschedulesOnlyWhenTheScheduleChanged(t *testing.T) {
 	r := newRig(t)
 	patch := func(body string) {
 		t.Helper()
-		if rec := r.do(rootUser, "PATCH", "/api/items/ip/media", body); rec.Code != 200 {
-			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
-		}
+		testassert.RequireStatus(t, r.do(rootUser, "PATCH", "/api/items/ip/media", body), 200, "%s", body)
 	}
 	patch(`{"metadata":{"title":"The Cast","author":"Me","type":"serial","genres":["News"]},"tags":["x"],"maxEpisodesToKeep":5,"maxNewEpisodesToDownload":2}`)
 	if len(r.scheduled) != 0 {
@@ -155,16 +148,14 @@ func TestBatchUpdateValidation(t *testing.T) {
 		{"library not accessible", `[{"id":"i1","mediaPayload":{}}]`, podUser, 403},
 		{"mistyped payload", `[{"id":"i1","mediaPayload":{"tags":"x"}}]`, rootUser, 400},
 	} {
-		if rec := r.do(tc.user, "POST", "/api/items/batch/update", tc.body); rec.Code != tc.want {
-			t.Errorf("%s: %d %q, want %d", tc.name, rec.Code, rec.Body, tc.want)
-		}
+		testassert.CheckStatus(t, r.do(tc.user, "POST", "/api/items/batch/update", tc.body), tc.want, "%s", tc.name)
 	}
 	// A user who cannot see one of the items gets 403 for the whole batch.
 	r.exec(`UPDATE books SET explicit=1 WHERE id='b2'`)
 	clean := user("u9", "user", `{"accessAllLibraries":true,"accessAllTags":true,"update":true}`)
-	if rec := r.do(clean, "POST", "/api/items/batch/update", `[{"id":"i1","mediaPayload":{}},{"id":"i2","mediaPayload":{}}]`); rec.Code != 403 {
-		t.Errorf("explicit item: %d", rec.Code)
-	}
+	testassert.CheckStatus(t,
+		r.do(clean, "POST", "/api/items/batch/update", `[{"id":"i1","mediaPayload":{}},{"id":"i2","mediaPayload":{}}]`),
+		403, "explicit item")
 }
 
 func TestBatchUpdateCountsOnlyRealChanges(t *testing.T) {
@@ -203,9 +194,7 @@ func TestBatchUpdateSweepsOnceForTheWholeBatch(t *testing.T) {
 	rec := r.do(rootUser, "POST", "/api/items/batch/update", `[
 		{"id":"i1","mediaPayload":{"metadata":{"series":[{"name":"Moved","sequence":"1"}]}}},
 		{"id":"i2","mediaPayload":{"metadata":{"series":[{"name":"moved","sequence":"2"}]}}}]`)
-	if rec.Code != 200 {
-		t.Fatalf("%d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, rec, 200)
 	if got := r.values(`SELECT name FROM series`); got != "Moved" {
 		t.Errorf("series = %s", got)
 	}
@@ -245,9 +234,7 @@ func TestBatchGet(t *testing.T) {
 		{"only unknown ids", `{"libraryItemIds":["missing"]}`, rootUser, 200},
 		{"one item the user cannot see", `{"libraryItemIds":["ip","i1"]}`, podUser, 403},
 	} {
-		if rec := r.do(tc.user, "POST", "/api/items/batch/get", tc.body); rec.Code != tc.want {
-			t.Errorf("%s: %d, want %d", tc.name, rec.Code, tc.want)
-		}
+		testassert.CheckStatus(t, r.do(tc.user, "POST", "/api/items/batch/get", tc.body), tc.want, "%s", tc.name)
 	}
 }
 
@@ -270,9 +257,7 @@ func TestUpdateMediaTextFieldsSetAndClear(t *testing.T) {
 			patch := func(value string) (updated bool) {
 				t.Helper()
 				rec := r.do(rootUser, "PATCH", "/api/items/"+f.item+"/media", `{"metadata":{"`+f.key+`":`+value+`}}`)
-				if rec.Code != 200 {
-					t.Fatalf("%s: %d %s", value, rec.Code, rec.Body)
-				}
+				testassert.RequireStatus(t, rec, 200, "%s", value)
 				return decode[struct{ Updated bool }](t, rec).Updated
 			}
 			stored := func() string {

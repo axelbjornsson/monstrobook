@@ -53,9 +53,7 @@ func TestHandlerMapsErrors(t *testing.T) {
 			handler := Handler(func(w http.ResponseWriter, r *http.Request) error { return tc.err })
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest("GET", "/api/x?token=hunter2", nil))
-			if rec.Code != tc.status {
-				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
-			}
+			testassert.RequireStatus(t, rec, tc.status)
 			if rec.Body.String() != tc.body {
 				t.Fatalf("body = %q, want %q", rec.Body.String(), tc.body)
 			}

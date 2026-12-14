@@ -19,15 +19,11 @@ func TestUploadRejectsEmptySanitizedTitleAndWritesAtomically(t *testing.T) {
 
 	for _, badTitle := range []string{"..", ".", "CON", "???"} {
 		fields := map[string]string{"title": badTitle, "library": audiobooks, "folder": abFolder}
-		if w := e.do(listenerID, true, upload(t, fields, "track.mp3")); w.Code != 400 {
-			t.Errorf("title %q: status %d %s, want 400", badTitle, w.Code, w.Body)
-		}
+		testassert.CheckStatus(t, e.do(listenerID, true, upload(t, fields, "track.mp3")), 400, "title %q", badTitle)
 	}
 
 	fields := map[string]string{"title": "Atomic Book", "library": audiobooks, "folder": abFolder}
-	if w := e.do(listenerID, true, upload(t, fields, "track.mp3")); w.Code != 200 {
-		t.Fatalf("valid upload: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, e.do(listenerID, true, upload(t, fields, "track.mp3")), 200, "valid upload")
 	bookDir := filepath.Join(root, "Atomic Book")
 	entries, err := os.ReadDir(bookDir)
 	testassert.NoError(t, err)

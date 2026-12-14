@@ -380,9 +380,7 @@ func (r *rig) admin(method, path, body string) *httptest.ResponseRecorder {
 func TestRoutes(t *testing.T) {
 	r := newRig(t)
 	r.write("A/Book/a.mp3", "aaa")
-	if w := r.admin("POST", "/api/libraries/nope/scan", ""); w.Code != http.StatusNotFound {
-		t.Fatalf("unknown library = %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.admin("POST", "/api/libraries/nope/scan", ""), http.StatusNotFound, "unknown library")
 	if w := r.admin("POST", "/api/libraries/lib-1/scan", ""); w.Code != http.StatusOK || w.Body.String() != "OK" {
 		t.Fatalf("library scan = %d %q", w.Code, w.Body.String())
 	}
@@ -397,22 +395,18 @@ func TestRoutes(t *testing.T) {
 	if w := r.admin("POST", "/api/items/"+id+"/scan", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "UPTODATE") {
 		t.Fatalf("item scan = %d %q", w.Code, w.Body.String())
 	}
-	if w := r.admin("POST", "/api/items/nope/scan", ""); w.Code != http.StatusNotFound {
-		t.Fatalf("unknown item = %d", w.Code)
-	}
-	if w := r.admin("POST", "/api/items/batch/scan", `{"libraryItemIds":[]}`); w.Code != http.StatusBadRequest {
-		t.Fatalf("empty batch = %d", w.Code)
-	}
-	if w := r.admin("POST", "/api/items/batch/scan", `{"libraryItemIds":["`+id+`"]}`); w.Code != http.StatusOK {
-		t.Fatalf("batch = %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.admin("POST", "/api/items/nope/scan", ""), http.StatusNotFound, "unknown item")
+	testassert.RequireStatus(t,
+		r.admin("POST", "/api/items/batch/scan", `{"libraryItemIds":[]}`),
+		http.StatusBadRequest, "empty batch")
+	testassert.RequireStatus(t,
+		r.admin("POST", "/api/items/batch/scan", `{"libraryItemIds":["`+id+`"]}`),
+		http.StatusOK, "batch")
 	plain := httptest.NewRecorder()
 	mux := http.NewServeMux()
 	r.s.Routes(mux)
 	mux.ServeHTTP(plain, httptest.NewRequest("POST", "/api/libraries/lib-1/scan", nil))
-	if plain.Code != http.StatusForbidden {
-		t.Fatalf("unauthenticated = %d", plain.Code)
-	}
+	testassert.RequireStatus(t, plain, http.StatusForbidden, "unauthenticated")
 }
 
 // gatedFFprobe holds every ffprobe call until release.
@@ -639,17 +633,17 @@ func TestScanRoutesRejectInvalidJSON(t *testing.T) {
 	r := newRig(t)
 	r.write("A/Book/a.mp3", "aaa")
 
-	if w := r.adminWithHeader("POST", "/api/libraries/lib-1/scan", "{invalid json", "application/json"); w.Code != http.StatusBadRequest {
-		t.Fatalf("library scan bad json = %d, want 400", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.adminWithHeader("POST", "/api/libraries/lib-1/scan", "{invalid json", "application/json"),
+		http.StatusBadRequest, "library scan bad json")
 	time.Sleep(100 * time.Millisecond)
 	if r.running() || r.count(`SELECT COUNT(*) FROM libraryItems`) != 0 {
 		t.Fatal("invalid JSON library scan triggered a background scan")
 	}
 
-	if w := r.adminWithHeader("POST", "/api/libraries/lib-1/scan", "", "application/json"); w.Code != http.StatusOK {
-		t.Fatalf("library scan empty json body = %d, want 200", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.adminWithHeader("POST", "/api/libraries/lib-1/scan", "", "application/json"),
+		http.StatusOK, "library scan empty json body")
 	deadline := time.Now().Add(10 * time.Second)
 	for r.count(`SELECT COUNT(*) FROM libraryItems`) == 0 || r.running() {
 		if time.Now().After(deadline) {
@@ -659,12 +653,12 @@ func TestScanRoutesRejectInvalidJSON(t *testing.T) {
 	}
 	id := r.item("A/Book").ID
 
-	if w := r.adminWithHeader("POST", "/api/items/"+id+"/scan", "{invalid json", "application/json"); w.Code != http.StatusBadRequest {
-		t.Fatalf("item scan bad json = %d, want 400", w.Code)
-	}
-	if w := r.adminWithHeader("POST", "/api/items/"+id+"/scan", "{}", "application/json"); w.Code != http.StatusOK {
-		t.Fatalf("item scan empty object = %d, want 200", w.Code)
-	}
+	testassert.RequireStatus(t,
+		r.adminWithHeader("POST", "/api/items/"+id+"/scan", "{invalid json", "application/json"),
+		http.StatusBadRequest, "item scan bad json")
+	testassert.RequireStatus(t,
+		r.adminWithHeader("POST", "/api/items/"+id+"/scan", "{}", "application/json"),
+		http.StatusOK, "item scan empty object")
 }
 
 func fakeFFmpeg(t *testing.T, script string) {
@@ -895,9 +889,7 @@ func TestCloseDrainsBackgroundRouteScan(t *testing.T) {
 	r.write("A/Book/a.mp3", "aaa")
 	started, release := gatedFFprobe(t)
 
-	if w := r.admin("POST", "/api/libraries/lib-1/scan", ""); w.Code != http.StatusOK {
-		t.Fatalf("library scan = %d", w.Code)
-	}
+	testassert.RequireStatus(t, r.admin("POST", "/api/libraries/lib-1/scan", ""), http.StatusOK, "library scan")
 	started()
 
 	closed := make(chan struct{})
@@ -1539,9 +1531,7 @@ func TestScanMetadataJSONExplicitAbridgedMultiSeriesAndRescanItemUpdated(t *test
 
 	r.take()
 	w := r.admin("POST", "/api/items/"+it.ID+"/scan", "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("POST scan = %d %s", w.Code, w.Body.String())
-	}
+	testassert.RequireStatus(t, w, http.StatusOK, "POST scan")
 	var resp map[string]string
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp["result"] != "UPDATED" {
 		t.Fatalf("scan response = %s, want result=UPDATED", w.Body.String())

@@ -80,9 +80,7 @@ func send(h http.Handler, method, path, body string, header map[string]string, c
 func loginTokens(t *testing.T, mux http.Handler) (access, refresh string) {
 	t.Helper()
 	w := send(mux, "POST", "/login", `{"username":"trial-listener","password":"shelf"}`, map[string]string{"x-return-tokens": "true"})
-	if w.Code != 200 {
-		t.Fatalf("login = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "login")
 	var body struct {
 		User struct{ AccessToken, RefreshToken string }
 	}
@@ -122,38 +120,36 @@ func TestLoginAnswerAndCookie(t *testing.T) {
 		t.Fatalf("cookie = %+v", cookie)
 	}
 	for _, bad := range []string{`{"username":"trial-listener","password":"nope"}`, `{"username":"nobody","password":"x"}`, `{"username":"","password":""}`, `{`} {
-		if w := send(mux, "POST", "/login", bad, nil); w.Code != 401 {
-			t.Fatalf("login %s = %d, want 401", bad, w.Code)
-		}
+		testassert.RequireStatus(t, send(mux, "POST", "/login", bad, nil), 401, "login %s", bad)
 	}
 }
 
 func TestLoginRefusedForInactiveAndPasswordlessUsers(t *testing.T) {
 	_, d, mux := newService(t, nil)
 	mustExec(t, d, `UPDATE users SET isActive = 0 WHERE id = ?`, listenerID)
-	if w := send(mux, "POST", "/login", `{"username":"trial-listener","password":"shelf"}`, nil); w.Code != 401 {
-		t.Fatalf("inactive = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		send(mux, "POST", "/login", `{"username":"trial-listener","password":"shelf"}`, nil),
+		401, "inactive")
 	mustExec(t, d, `UPDATE users SET isActive = 1, pash = NULL WHERE id = ?`, listenerID)
-	if w := send(mux, "POST", "/login", `{"username":"trial-listener","password":""}`, nil); w.Code != 401 {
-		t.Fatalf("passwordless = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		send(mux, "POST", "/login", `{"username":"trial-listener","password":""}`, nil),
+		401, "passwordless")
 	mustExec(t, d, `UPDATE users SET pash = '' WHERE type = 'root'`)
-	if w := send(mux, "POST", "/login", `{"username":"trial-root","password":""}`, nil); w.Code != 200 {
-		t.Fatalf("root without a password = %d", w.Code)
-	}
-	if w := send(mux, "POST", "/login", `{"username":"trial-root","password":"x"}`, nil); w.Code != 401 {
-		t.Fatalf("root with a password it does not have = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		send(mux, "POST", "/login", `{"username":"trial-root","password":""}`, nil),
+		200, "root without a password")
+	testassert.RequireStatus(t,
+		send(mux, "POST", "/login", `{"username":"trial-root","password":"x"}`, nil),
+		401, "root with a password it does not have")
 }
 
 func TestLocalLoginDisabled(t *testing.T) {
 	_, _, mux := newService(t, func(_ *config.Config, d *db.DB) {
 		mustExec(t, d, `UPDATE settings SET value = json_patch(value, '{"authActiveAuthMethods":["openid"],"authOpenIDIssuerURL":"http://i","authOpenIDAuthorizationURL":"http://i/a","authOpenIDTokenURL":"http://i/t","authOpenIDUserInfoURL":"http://i/u","authOpenIDJwksURL":"http://i/j","authOpenIDClientID":"c","authOpenIDClientSecret":"s"}') WHERE key = 'server-settings'`)
 	})
-	if w := send(mux, "POST", "/login", `{"username":"trial-listener","password":"shelf"}`, nil); w.Code != 401 {
-		t.Fatalf("login with local auth off = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		send(mux, "POST", "/login", `{"username":"trial-listener","password":"shelf"}`, nil),
+		401, "login with local auth off")
 }
 
 func TestRefreshRotationConvergesAndGraceTokenWorks(t *testing.T) {
@@ -190,9 +186,7 @@ func TestRefreshRotationConvergesAndGraceTokenWorks(t *testing.T) {
 	}
 	// After the grace period the old token is dead.
 	mustExec(t, d, `UPDATE sessions SET lastRefreshTokenExpiresAt = '2020-01-01 00:00:00.000 +00:00'`)
-	if w := refreshWith(mux, old); w.Code != 401 {
-		t.Fatalf("expired grace token = %d", w.Code)
-	}
+	testassert.RequireStatus(t, refreshWith(mux, old), 401, "expired grace token")
 }
 
 func TestRefreshFailsClosed(t *testing.T) {
@@ -206,9 +200,7 @@ func TestRefreshFailsClosed(t *testing.T) {
 		"expired token":  refreshWith(mux, expired),
 		"unknown (live)": refreshWith(mux, mustRefreshToken(t, s, "no-such-user")),
 	} {
-		if w.Code != 401 {
-			t.Errorf("%s = %d, want 401", name, w.Code)
-		}
+		testassert.CheckStatus(t, w, 401, "%s", name)
 	}
 	mustExec(t, d, `UPDATE sessions SET expiresAt = '2020-01-01 00:00:00.000 +00:00'`)
 	if w := refreshWith(mux, refresh); w.Code != 401 || count(t, d, `SELECT COUNT(*) FROM sessions`) != 0 {
@@ -216,9 +208,7 @@ func TestRefreshFailsClosed(t *testing.T) {
 	}
 	_, refresh = loginTokens(t, mux)
 	mustExec(t, d, `UPDATE users SET isActive = 0 WHERE id = ?`, listenerID)
-	if w := refreshWith(mux, refresh); w.Code != 401 {
-		t.Fatalf("inactive user = %d", w.Code)
-	}
+	testassert.RequireStatus(t, refreshWith(mux, refresh), 401, "inactive user")
 }
 
 func mustRefreshToken(t *testing.T, s *Service, userID string) string {
@@ -236,16 +226,12 @@ func TestLogoutRevokesTheSession(t *testing.T) {
 	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"redirect_url":null}` || count(t, d, `SELECT COUNT(*) FROM sessions`) != 1 {
 		t.Fatalf("logout = %d %s", w.Code, w.Body)
 	}
-	if w := refreshWith(mux, first); w.Code != 401 {
-		t.Fatalf("revoked token refreshed: %d", w.Code)
-	}
+	testassert.RequireStatus(t, refreshWith(mux, first), 401, "revoked token refreshed")
 	send(mux, "POST", "/logout?allDevices=1", "", nil, &http.Cookie{Name: "refresh_token", Value: second})
 	if n := count(t, d, `SELECT COUNT(*) FROM sessions`); n != 0 {
 		t.Fatalf("allDevices left %d sessions", n)
 	}
-	if w := send(mux, "POST", "/logout", "", nil); w.Code != 200 {
-		t.Fatalf("logout without a session = %d", w.Code)
-	}
+	testassert.RequireStatus(t, send(mux, "POST", "/logout", "", nil), 200, "logout without a session")
 }
 
 func TestAuthenticate(t *testing.T) {
@@ -282,9 +268,7 @@ func TestAuthenticate(t *testing.T) {
 			t.Error("no principal in the context")
 		}
 	}))
-	if w := send(handler, "GET", "/x", "", nil); w.Code != 401 {
-		t.Fatalf("middleware without a token = %d", w.Code)
-	}
+	testassert.RequireStatus(t, send(handler, "GET", "/x", "", nil), 401, "middleware without a token")
 }
 
 func TestAPIKeyLifecycle(t *testing.T) {
@@ -334,12 +318,10 @@ func TestInitCreatesOneRoot(t *testing.T) {
 	if w := send(mux, "POST", "/init", body, nil); w.Code != 200 || count(t, d, `SELECT COUNT(*) FROM users WHERE type = 'root' AND username = 'boss'`) != 1 {
 		t.Fatalf("init = %d", w.Code)
 	}
-	if w := send(mux, "POST", "/login", `{"username":"boss","password":"pw"}`, nil); w.Code != 200 {
-		t.Fatalf("login as the new root = %d", w.Code)
-	}
-	if w := send(mux, "POST", "/init", body, nil); w.Code != 500 {
-		t.Fatalf("second init = %d, want 500", w.Code)
-	}
+	testassert.RequireStatus(t,
+		send(mux, "POST", "/login", `{"username":"boss","password":"pw"}`, nil),
+		200, "login as the new root")
+	testassert.RequireStatus(t, send(mux, "POST", "/init", body, nil), 500, "second init")
 }
 
 func TestChangePasswordAndInvalidateSessions(t *testing.T) {
@@ -354,9 +336,9 @@ func TestChangePasswordAndInvalidateSessions(t *testing.T) {
 		t.Fatal("a non-root user may not have an empty password")
 	}
 	testassert.NoError(t, s.ChangePassword(ctx, listenerID, "shelf", "new-shelf"))
-	if w := send(mux, "POST", "/login", `{"username":"trial-listener","password":"new-shelf"}`, nil); w.Code != 200 {
-		t.Fatalf("login with the new password = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		send(mux, "POST", "/login", `{"username":"trial-listener","password":"new-shelf"}`, nil),
+		200, "login with the new password")
 	mustExec(t, d, `DELETE FROM sessions WHERE refreshToken NOT IN (?) AND userId = ?`, current, listenerID)
 	access, refresh, err := s.InvalidateUserSessions(ctx, listenerID, current)
 	if err != nil || access == "" || refresh == "" || refresh == current || count(t, d, `SELECT COUNT(*) FROM sessions`) != 1 {
@@ -568,27 +550,19 @@ func TestLogoutRevokesGraceToken(t *testing.T) {
 	_, d, mux := newService(t, nil)
 	_, oldToken := loginTokens(t, mux)
 	w := refreshWith(mux, oldToken)
-	if w.Code != 200 {
-		t.Fatalf("refresh = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "refresh")
 	var body struct{ User struct{ RefreshToken string } }
 	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	newToken := body.User.RefreshToken
 
 	// Single-device logout using the grace token must delete the session.
 	out := send(mux, "POST", "/logout", "", map[string]string{"x-refresh-token": oldToken})
-	if out.Code != 200 {
-		t.Fatalf("logout = %d %s", out.Code, out.Body)
-	}
+	testassert.RequireStatus(t, out, 200, "logout")
 	if n := count(t, d, `SELECT COUNT(*) FROM sessions`); n != 0 {
 		t.Fatalf("sessions left = %d, want 0", n)
 	}
-	if r := refreshWith(mux, newToken); r.Code != 401 {
-		t.Fatalf("new token refreshed after grace logout = %d, want 401", r.Code)
-	}
-	if r := refreshWith(mux, oldToken); r.Code != 401 {
-		t.Fatalf("grace token refreshed after grace logout = %d, want 401", r.Code)
-	}
+	testassert.RequireStatus(t, refreshWith(mux, newToken), 401, "new token refreshed after grace logout")
+	testassert.RequireStatus(t, refreshWith(mux, oldToken), 401, "grace token refreshed after grace logout")
 }
 
 func TestInvalidateUserSessionsExpiryAndRotateWithoutGrace(t *testing.T) {
@@ -608,9 +582,7 @@ func TestInvalidateUserSessionsExpiryAndRotateWithoutGrace(t *testing.T) {
 	t.Run("expired grace token is deleted and returns empty tokens", func(t *testing.T) {
 		s, d, mux := newService(t, nil)
 		_, old := loginTokens(t, mux)
-		if w := refreshWith(mux, old); w.Code != 200 {
-			t.Fatalf("refresh = %d", w.Code)
-		}
+		testassert.RequireStatus(t, refreshWith(mux, old), 200, "refresh")
 		mustExec(t, d, `UPDATE sessions SET lastRefreshTokenExpiresAt = '2020-01-01 00:00:00.000 +00:00'`)
 		access, refresh, err := s.InvalidateUserSessions(t.Context(), listenerID, old)
 		if err != nil || access != "" || refresh != "" {
@@ -624,9 +596,7 @@ func TestInvalidateUserSessionsExpiryAndRotateWithoutGrace(t *testing.T) {
 	t.Run("unexpired grace token rotates without grace", func(t *testing.T) {
 		s, d, mux := newService(t, nil)
 		_, old := loginTokens(t, mux)
-		if w := refreshWith(mux, old); w.Code != 200 {
-			t.Fatalf("refresh = %d", w.Code)
-		}
+		testassert.RequireStatus(t, refreshWith(mux, old), 200, "refresh")
 		_, other := loginTokens(t, mux)
 		access, refresh, err := s.InvalidateUserSessions(t.Context(), listenerID, old)
 		if err != nil || access == "" || refresh == "" || refresh == old || refresh == other {
@@ -664,9 +634,7 @@ func TestRefreshReturns401WhenSessionConcurrentlyLoggedOut(t *testing.T) {
 	for range 10 {
 		_, tok := loginTokens(t, mux)
 		w := refreshWith(mux, tok)
-		if w.Code != 200 {
-			t.Fatalf("setup refresh = %d", w.Code)
-		}
+		testassert.RequireStatus(t, w, 200, "setup refresh")
 		var body struct{ User struct{ RefreshToken string } }
 		_ = json.Unmarshal(w.Body.Bytes(), &body)
 		curTok := body.User.RefreshToken

@@ -91,9 +91,7 @@ func (e *env) share(slug string, downloadable bool) {
 	e.t.Helper()
 	body := `{"slug":"` + slug + `","expiresAt":0,"mediaItemType":"book","mediaItemId":"` + bookMid + `","isDownloadable":` + map[bool]string{true: "true", false: "false"}[downloadable] + `}`
 	e.exec(`DELETE FROM mediaItemShares`)
-	if w := e.do(rootID, "POST", "/api/share/mediaitem", body, nil); w.Code != 201 {
-		e.t.Fatalf("create share: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(e.t, e.do(rootID, "POST", "/api/share/mediaitem", body, nil), 201, "create share")
 }
 
 func (e *env) closed() (n int) {
@@ -108,15 +106,11 @@ func (e *env) closed() (n int) {
 func TestFeedOpenListPublicRefresh(t *testing.T) {
 	e := newEnv(t)
 	body := `{"serverAddress":"https://abs.example","slug":"mid","metadataDetails":{"ownerName":"Owner","preventIndexing":false}}`
-	if w := e.do(listener, "POST", "/api/feeds/item/"+itemMid+"/open", body, nil); w.Code != 403 {
-		t.Fatalf("non-admin open = %d", w.Code)
-	}
-	if w := e.do(rootID, "POST", "/api/feeds/item/"+itemMid+"/open", body, nil); w.Code != 200 {
-		t.Fatalf("open = %d %s", w.Code, w.Body)
-	}
-	if w := e.do(rootID, "POST", "/api/feeds/item/"+itemMid+"/open", body, nil); w.Code != 400 {
-		t.Fatalf("duplicate slug = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		e.do(listener, "POST", "/api/feeds/item/"+itemMid+"/open", body, nil),
+		403, "non-admin open")
+	testassert.RequireStatus(t, e.do(rootID, "POST", "/api/feeds/item/"+itemMid+"/open", body, nil), 200, "open")
+	testassert.RequireStatus(t, e.do(rootID, "POST", "/api/feeds/item/"+itemMid+"/open", body, nil), 400, "duplicate slug")
 	if w := e.do(rootID, "GET", "/api/feeds", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"slug":"mid"`) {
 		t.Fatalf("list = %d %s", w.Code, w.Body)
 	}
@@ -129,9 +123,7 @@ func TestFeedOpenListPublicRefresh(t *testing.T) {
 	if w := e.do("", "GET", "/feed/mid/item/"+episode+"/media.flac", "", nil); w.Code != 200 || w.Body.String() != "audio-data" {
 		t.Fatalf("media = %d %q", w.Code, w.Body)
 	}
-	if w := e.do("", "GET", "/feed/mid/item/nope/media.flac", "", nil); w.Code != 404 {
-		t.Fatalf("unknown episode = %d", w.Code)
-	}
+	testassert.RequireStatus(t, e.do("", "GET", "/feed/mid/item/nope/media.flac", "", nil), 404, "unknown episode")
 	// A changed book refreshes the feed and its episode keeps its id.
 	later := db.FromMillis(time.Now().Add(time.Hour).UnixMilli())
 	e.exec(`UPDATE books SET title = 'Renamed', updatedAt = ? WHERE id = ?`, later, bookMid)
@@ -170,12 +162,12 @@ func TestShareSessionProgressTrackDownload(t *testing.T) {
 	if got.PlaybackSession.CurrentTime != 4 {
 		t.Fatalf("session %s", w.Body)
 	}
-	if w := e.do("", "PATCH", "/public/share/pub/progress", `{"currentTime":999}`, cookie); w.Code != 204 {
-		t.Fatalf("progress = %d", w.Code)
-	}
-	if w := e.do("", "PATCH", "/public/share/pub/progress", `{"currentTime":1}`, nil); w.Code != 404 {
-		t.Fatalf("progress without cookie = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		e.do("", "PATCH", "/public/share/pub/progress", `{"currentTime":999}`, cookie),
+		204, "progress")
+	testassert.RequireStatus(t,
+		e.do("", "PATCH", "/public/share/pub/progress", `{"currentTime":1}`, nil),
+		404, "progress without cookie")
 	again := e.do("", "GET", "/public/share/pub", "", cookie)
 	if !strings.Contains(again.Body.String(), `"currentTime":30`) { // clamped to the 30 s duration
 		t.Fatalf("clamped session %s", again.Body)
@@ -185,14 +177,12 @@ func TestShareSessionProgressTrackDownload(t *testing.T) {
 			t.Fatalf("%s = %d %q", path, w.Code, w.Body)
 		}
 	}
-	if w := e.do("", "GET", "/public/share/pub/track/9", "", cookie); w.Code != 404 {
-		t.Fatalf("unknown track = %d", w.Code)
-	}
+	testassert.RequireStatus(t, e.do("", "GET", "/public/share/pub/track/9", "", cookie), 404, "unknown track")
 	e.share("nodl", false)
 	cookie = e.do("", "GET", "/public/share/nodl", "", nil).Result().Cookies()[0]
-	if w := e.do("", "GET", "/public/share/nodl/download", "", cookie); w.Code != 403 {
-		t.Fatalf("download of a non-downloadable share = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		e.do("", "GET", "/public/share/nodl/download", "", cookie),
+		403, "download of a non-downloadable share")
 }
 
 func TestShareExpiryClosesOnceOnEveryRoute(t *testing.T) {
@@ -204,9 +194,9 @@ func TestShareExpiryClosesOnceOnEveryRoute(t *testing.T) {
 		cookie := e.do("", "GET", "/public/share/soon", "", nil).Result().Cookies()[0]
 		e.exec(`UPDATE mediaItemShares SET expiresAt = ?`, db.FromMillis(time.Now().Add(-time.Minute).UnixMilli()))
 		for range 2 {
-			if w := e.do("", tc.method, "/public/share/soon"+tc.path, tc.body, cookie); w.Code != 404 {
-				t.Fatalf("%s: expired = %d", tc.path, w.Code)
-			}
+			testassert.RequireStatus(t,
+				e.do("", tc.method, "/public/share/soon"+tc.path, tc.body, cookie),
+				404, "%s: expired", tc.path)
 		}
 		if e.count("mediaItemShares") != 0 || e.closed() != 1 {
 			t.Fatalf("%s: shares left %d, share_closed %d", tc.path, e.count("mediaItemShares"), e.closed())
@@ -220,16 +210,14 @@ func TestShareDeleteClosesSessions(t *testing.T) {
 	cookie := e.do("", "GET", "/public/share/gone", "", nil).Result().Cookies()[0]
 	var id string
 	_ = e.d.Get(t.Context(), &id, `SELECT id FROM mediaItemShares`)
-	if w := e.do(listener, "DELETE", "/api/share/mediaitem/"+id, "", nil); w.Code != 403 {
-		t.Fatalf("non-admin delete = %d", w.Code)
-	}
+	testassert.RequireStatus(t, e.do(listener, "DELETE", "/api/share/mediaitem/"+id, "", nil), 403, "non-admin delete")
 	if w := e.do(rootID, "DELETE", "/api/share/mediaitem/"+id, "", nil); w.Code != 204 || e.closed() != 1 {
 		t.Fatalf("delete = %d, closed %d", w.Code, e.closed())
 	}
 	e.share("gone", true)
-	if w := e.do("", "GET", "/public/share/gone/download", "", cookie); w.Code != 404 {
-		t.Fatalf("old session on a re-created share = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		e.do("", "GET", "/public/share/gone/download", "", cookie),
+		404, "old session on a re-created share")
 }
 
 func TestShareCreateValidationAndDates(t *testing.T) {
@@ -246,9 +234,7 @@ func TestShareCreateValidationAndDates(t *testing.T) {
 		`{"slug":"a","expiresAt":4102444800000,"mediaItemType":"book","mediaItemId":"` + bookMid + `"}`:                409, // already shared
 		`{"slug":"past","expiresAt":1000,"mediaItemType":"book","mediaItemId":"54374ca2-e3c2-4121-93eb-4b0d806b241f"}`: 201,
 	} {
-		if w := create(body); w.Code != want {
-			t.Errorf("%s = %d, want %d (%s)", body, w.Code, want, w.Body)
-		}
+		testassert.CheckStatus(t, create(body), want, "%s", body)
 	}
 	if e.count("mediaItemShares") != 2 { // the fixture's two; the expired one is never stored
 		t.Fatalf("shares = %d", e.count("mediaItemShares"))
@@ -275,9 +261,7 @@ func TestSharePlaybackSessionIDIsSeparateFromCookie(t *testing.T) {
 	cookie := &http.Cookie{Name: sessionCookie, Value: cookieVal}
 
 	w := e.do("", "GET", "/public/share/sess-id", "", cookie)
-	if w.Code != 200 {
-		t.Fatalf("get = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200, "get")
 	var got struct {
 		PlaybackSession struct {
 			ID         string `json:"id"`
@@ -377,9 +361,7 @@ func TestCreateSharePurgesExpiredConflictAndDropsSessions(t *testing.T) {
 	// Expire the share in DB, then re-create a share for the same item and slug.
 	e.exec(`UPDATE mediaItemShares SET expiresAt = ? WHERE slug = 'exp-slug'`, db.FromMillis(time.Now().Add(-time.Minute).UnixMilli()))
 	body := `{"slug":"exp-slug","expiresAt":0,"mediaItemType":"book","mediaItemId":"` + bookMid + `","isDownloadable":false}`
-	if w := e.do(rootID, "POST", "/api/share/mediaitem", body, nil); w.Code != 201 {
-		t.Fatalf("re-creating expired share = %d %s, want 201", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, e.do(rootID, "POST", "/api/share/mediaitem", body, nil), 201, "re-creating expired share")
 	if e.closed() != 1 {
 		t.Fatalf("share_closed = %d, want 1", e.closed())
 	}
@@ -395,15 +377,11 @@ func TestCreateSharePurgesExpiredConflictAndDropsSessions(t *testing.T) {
 	// Rollback check: if another live conflict fails the transaction, the expired share is NOT purged or announced closed.
 	otherBook := "54374ca2-e3c2-4121-93eb-4b0d806b241f"
 	liveBody := `{"slug":"live-slug","expiresAt":0,"mediaItemType":"book","mediaItemId":"` + otherBook + `","isDownloadable":false}`
-	if w := e.do(rootID, "POST", "/api/share/mediaitem", liveBody, nil); w.Code != 201 {
-		t.Fatalf("create live share = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, e.do(rootID, "POST", "/api/share/mediaitem", liveBody, nil), 201, "create live share")
 	e.exec(`UPDATE mediaItemShares SET expiresAt = ? WHERE slug = 'exp-slug'`, db.FromMillis(time.Now().Add(-time.Minute).UnixMilli()))
 	closedBefore := e.closed()
 	conflictBody := `{"slug":"live-slug","expiresAt":0,"mediaItemType":"book","mediaItemId":"` + bookMid + `","isDownloadable":false}`
-	if w := e.do(rootID, "POST", "/api/share/mediaitem", conflictBody, nil); w.Code != 409 {
-		t.Fatalf("live slug conflict = %d, want 409", w.Code)
-	}
+	testassert.RequireStatus(t, e.do(rootID, "POST", "/api/share/mediaitem", conflictBody, nil), 409, "live slug conflict")
 	if e.closed() != closedBefore {
 		t.Fatalf("rolled-back createShare emitted share_closed")
 	}
@@ -414,12 +392,10 @@ func TestCreateSharePurgesExpiredConflictAndDropsSessions(t *testing.T) {
 
 func TestDeleteShareAndCloseFeedTransactions(t *testing.T) {
 	e := newEnv(t)
-	if w := e.do(rootID, "DELETE", "/api/share/mediaitem/missing-id", "", nil); w.Code != 404 {
-		t.Fatalf("delete missing share = %d, want 404", w.Code)
-	}
-	if w := e.do(rootID, "POST", "/api/feeds/missing-id/close", "", nil); w.Code != 404 {
-		t.Fatalf("close missing feed = %d, want 404", w.Code)
-	}
+	testassert.RequireStatus(t,
+		e.do(rootID, "DELETE", "/api/share/mediaitem/missing-id", "", nil),
+		404, "delete missing share")
+	testassert.RequireStatus(t, e.do(rootID, "POST", "/api/feeds/missing-id/close", "", nil), 404, "close missing feed")
 	if e.closed() != 0 {
 		t.Fatalf("share_closed = %d, want 0", e.closed())
 	}
@@ -429,9 +405,9 @@ func TestDeleteShareAndCloseFeedTransactions(t *testing.T) {
 	_ = e.d.Get(t.Context(), &shareID, `SELECT id FROM mediaItemShares WHERE slug = 'tx-share'`)
 	_ = e.do("", "GET", "/public/share/tx-share", "", nil)
 	e.exec(`CREATE TRIGGER fail_share_del BEFORE DELETE ON mediaItemShares BEGIN SELECT RAISE(ABORT, 'fail'); END;`)
-	if w := e.do(rootID, "DELETE", "/api/share/mediaitem/"+shareID, "", nil); w.Code != 500 {
-		t.Fatalf("delete share with trigger = %d, want 500", w.Code)
-	}
+	testassert.RequireStatus(t,
+		e.do(rootID, "DELETE", "/api/share/mediaitem/"+shareID, "", nil),
+		500, "delete share with trigger")
 	if e.closed() != 0 || len(e.h.OpenSessions()) != 1 {
 		t.Fatalf("failed deleteShare emitted share_closed or dropped session")
 	}
@@ -441,24 +417,20 @@ func TestDeleteShareAndCloseFeedTransactions(t *testing.T) {
 	}
 
 	feedBody := `{"serverAddress":"https://abs.example","slug":"tx-feed","metadataDetails":{"ownerName":"Owner","preventIndexing":false}}`
-	if w := e.do(rootID, "POST", "/api/feeds/item/"+itemMid+"/open", feedBody, nil); w.Code != 200 {
-		t.Fatalf("open feed = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, e.do(rootID, "POST", "/api/feeds/item/"+itemMid+"/open", feedBody, nil), 200, "open feed")
 	var feedID string
 	_ = e.d.Get(t.Context(), &feedID, `SELECT id FROM feeds WHERE slug = 'tx-feed'`)
 	e.exec(`CREATE TRIGGER fail_feed_del BEFORE DELETE ON feeds BEGIN SELECT RAISE(ABORT, 'fail'); END;`)
-	if w := e.do(rootID, "POST", "/api/feeds/"+feedID+"/close", "", nil); w.Code != 500 {
-		t.Fatalf("close feed with trigger = %d, want 500", w.Code)
-	}
+	testassert.RequireStatus(t,
+		e.do(rootID, "POST", "/api/feeds/"+feedID+"/close", "", nil),
+		500, "close feed with trigger")
 	for _, ev := range e.events {
 		if ev.name == "rss_feed_closed" {
 			t.Fatalf("failed closeFeed emitted rss_feed_closed")
 		}
 	}
 	e.exec(`DROP TRIGGER fail_feed_del;`)
-	if w := e.do(rootID, "POST", "/api/feeds/"+feedID+"/close", "", nil); w.Code != 200 {
-		t.Fatalf("close feed = %d", w.Code)
-	}
+	testassert.RequireStatus(t, e.do(rootID, "POST", "/api/feeds/"+feedID+"/close", "", nil), 200, "close feed")
 	var feedClosed int
 	for _, ev := range e.events {
 		if ev.name == "rss_feed_closed" {
@@ -473,19 +445,19 @@ func TestDeleteShareAndCloseFeedTransactions(t *testing.T) {
 func TestShareProgressRejectsCrossShareCookieAndOpenSessions(t *testing.T) {
 	e := newEnv(t)
 	e.exec(`DELETE FROM mediaItemShares`)
-	if w := e.do(rootID, "POST", "/api/share/mediaitem", `{"slug":"share-a","expiresAt":0,"mediaItemType":"book","mediaItemId":"`+bookMid+`"}`, nil); w.Code != 201 {
-		t.Fatalf("create share-a = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		e.do(rootID, "POST", "/api/share/mediaitem", `{"slug":"share-a","expiresAt":0,"mediaItemType":"book","mediaItemId":"`+bookMid+`"}`, nil),
+		201, "create share-a")
 	otherBook := "54374ca2-e3c2-4121-93eb-4b0d806b241f"
-	if w := e.do(rootID, "POST", "/api/share/mediaitem", `{"slug":"share-b","expiresAt":0,"mediaItemType":"book","mediaItemId":"`+otherBook+`"}`, nil); w.Code != 201 {
-		t.Fatalf("create share-b = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		e.do(rootID, "POST", "/api/share/mediaitem", `{"slug":"share-b","expiresAt":0,"mediaItemType":"book","mediaItemId":"`+otherBook+`"}`, nil),
+		201, "create share-b")
 	cookieA := e.do("", "GET", "/public/share/share-a?t=5", "", nil).Result().Cookies()[0]
 
 	// Using share A's cookie against share B's progress endpoint must fail 404 and leave A untouched.
-	if w := e.do("", "PATCH", "/public/share/share-b/progress", `{"currentTime":20}`, cookieA); w.Code != 404 {
-		t.Fatalf("cross-share progress = %d, want 404", w.Code)
-	}
+	testassert.RequireStatus(t,
+		e.do("", "PATCH", "/public/share/share-b/progress", `{"currentTime":20}`, cookieA),
+		404, "cross-share progress")
 	open := e.h.OpenSessions()
 	if len(open) != 1 {
 		t.Fatalf("OpenSessions len = %d, want 1", len(open))

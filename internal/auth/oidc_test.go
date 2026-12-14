@@ -196,9 +196,9 @@ func TestOIDCMobileFlow(t *testing.T) {
 	if redirect.Code != http.StatusFound || redirect.Header().Get("Location") != "audiobookshelf://oauth?code=good-code&state=app-state" {
 		t.Fatalf("mobile redirect = %d %q", redirect.Code, redirect.Header().Get("Location"))
 	}
-	if again := send(mux, "GET", "/auth/openid/mobile-redirect?code=good-code&state=app-state", "", nil); again.Code != 400 {
-		t.Fatalf("mobile redirect replay = %d", again.Code)
-	}
+	testassert.RequireStatus(t,
+		send(mux, "GET", "/auth/openid/mobile-redirect?code=good-code&state=app-state", "", nil),
+		400, "mobile redirect replay")
 	cb := send(mux, "GET", "/auth/openid/callback?code=good-code&state=app-state&code_verifier="+verifier, "", nil, &http.Cookie{Name: "auth_method", Value: "openid-mobile"})
 	var body struct {
 		User struct{ Username, AccessToken, RefreshToken string }
@@ -221,9 +221,7 @@ func TestOIDCMobileFlow(t *testing.T) {
 		"/auth/openid/mobile-redirect?state=unknown&code=c":   400,
 		"/auth/openid/callback?state=missing&code_verifier=v": 400,
 	} {
-		if w := send(mux, "GET", path, "", nil); w.Code != want {
-			t.Errorf("%s = %d, want %d", path, w.Code, want)
-		}
+		testassert.CheckStatus(t, send(mux, "GET", path, "", nil), want, "%s", path)
 	}
 	if w := send(mux, "GET", "/auth/openid/callback?state=missing", "", nil); w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "No%20sign-in%20session") {
 		t.Fatalf("web callback without a session = %d %q", w.Code, w.Header().Get("Location"))
@@ -236,9 +234,7 @@ func startMobileFlow(t *testing.T, mux http.Handler, p *idp) (state, verifier st
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	w := send(mux, "GET", "/auth/openid?response_type=code&redirect_uri=audiobookshelf%3A%2F%2Foauth&state=mob-state&code_challenge="+challenge+"&code_challenge_method=S256", "", nil)
-	if w.Code != http.StatusFound {
-		t.Fatalf("mobile start = %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, http.StatusFound, "mobile start")
 	location, _ := url.Parse(w.Header().Get("Location"))
 	query := location.Query()
 	p.nonce, p.challenge = query.Get("nonce"), challenge
@@ -510,17 +506,15 @@ func TestOIDCLogoutURLAndDiscovery(t *testing.T) {
 
 	// Discovery: admins only; fetches the provider's document.
 	access, _ := loginTokens(t, mux)
-	if w := send(mux, "GET", "/auth/openid/config?issuer="+p.URL, "", map[string]string{"Authorization": "Bearer " + access}); w.Code != 403 {
-		t.Fatalf("non-admin discovery = %d", w.Code)
-	}
-	if w := send(mux, "GET", "/auth/openid/config?issuer="+p.URL, "", nil); w.Code != 401 {
-		t.Fatalf("anonymous discovery = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		send(mux, "GET", "/auth/openid/config?issuer="+p.URL, "", map[string]string{"Authorization": "Bearer " + access}),
+		403, "non-admin discovery")
+	testassert.RequireStatus(t, send(mux, "GET", "/auth/openid/config?issuer="+p.URL, "", nil), 401, "anonymous discovery")
 	root, _ := s.userByUsername(t.Context(), "trial-root")
 	token, _ := s.sessionToken(typeAccess, root.ID, "trial-root", time.Hour)
-	if w := send(mux, "GET", "/auth/openid/config", "", map[string]string{"Authorization": "Bearer " + token}); w.Code != 400 {
-		t.Fatalf("missing issuer = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		send(mux, "GET", "/auth/openid/config", "", map[string]string{"Authorization": "Bearer " + token}),
+		400, "missing issuer")
 	if w := send(mux, "GET", "/auth/openid/config?issuer="+p.URL, "", map[string]string{"Authorization": "Bearer " + token}); w.Code != 400 {
 		t.Fatalf("issuer without a discovery document = %d", w.Code) // the fake provider has none
 	}
@@ -709,13 +703,9 @@ func TestOIDCMobileStateCollisionRejectedAndTTLAligned(t *testing.T) {
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	first := send(mux, "GET", "/auth/openid?response_type=code&redirect_uri=audiobookshelf%3A%2F%2Foauth&state=shared-state&code_challenge="+challenge+"&code_challenge_method=S256", "", nil)
-	if first.Code != http.StatusFound {
-		t.Fatalf("first mobile start = %d", first.Code)
-	}
+	testassert.RequireStatus(t, first, http.StatusFound, "first mobile start")
 	dup := send(mux, "GET", "/auth/openid?response_type=code&redirect_uri=https%3A%2F%2Fevil.example%2Fcb&state=shared-state&code_challenge=other&code_challenge_method=S256", "", nil)
-	if dup.Code != http.StatusBadRequest {
-		t.Fatalf("duplicate mobile state = %d, want 400", dup.Code)
-	}
+	testassert.RequireStatus(t, dup, http.StatusBadRequest, "duplicate mobile state")
 	redirect := send(mux, "GET", "/auth/openid/mobile-redirect?code=good-code&state=shared-state", "", nil)
 	if redirect.Code != http.StatusFound || redirect.Header().Get("Location") != "audiobookshelf://oauth?code=good-code&state=shared-state" {
 		t.Fatalf("original mobile redirect = %d %q", redirect.Code, redirect.Header().Get("Location"))
@@ -723,17 +713,13 @@ func TestOIDCMobileStateCollisionRejectedAndTTLAligned(t *testing.T) {
 
 	// Even after mobile-redirect takes the s.mobile entry, s.web still holds shared-state until callback.
 	dupAfterRedirect := send(mux, "GET", "/auth/openid?response_type=code&redirect_uri=https%3A%2F%2Fevil.example%2Fcb&state=shared-state&code_challenge=other&code_challenge_method=S256", "", nil)
-	if dupAfterRedirect.Code != http.StatusBadRequest {
-		t.Fatalf("duplicate state while web flow still pending = %d, want 400", dupAfterRedirect.Code)
-	}
+	testassert.RequireStatus(t, dupAfterRedirect, http.StatusBadRequest, "duplicate state while web flow still pending")
 
 	// Mobile cannot collide with a pending web flow's state either.
 	webQuery, webCookies := startWeb(t, mux, p)
 	webState := webQuery.Get("state")
 	collideWeb := send(mux, "GET", "/auth/openid?response_type=code&redirect_uri=audiobookshelf%3A%2F%2Foauth&state="+url.QueryEscape(webState)+"&code_challenge="+challenge+"&code_challenge_method=S256", "", nil)
-	if collideWeb.Code != http.StatusBadRequest {
-		t.Fatalf("mobile collision with web state = %d, want 400", collideWeb.Code)
-	}
+	testassert.RequireStatus(t, collideWeb, http.StatusBadRequest, "mobile collision with web state")
 	if _, ok := s.mobile.take(webState); ok {
 		t.Fatal("failed mobile start left dangling s.mobile entry")
 	}

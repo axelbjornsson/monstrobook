@@ -260,9 +260,7 @@ func TestSocketPathsLegacyAndPrefixed(t *testing.T) {
 	}
 	response := httptest.NewRecorder()
 	srv.hub.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/elsewhere", nil))
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("unknown path status = %d, want 404", response.Code)
-	}
+	testassert.RequireStatus(t, response, http.StatusNotFound, "unknown path")
 }
 
 // Socket authentication (SocketAuthority.js authenticateSocket): only a valid,

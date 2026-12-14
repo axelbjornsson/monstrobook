@@ -207,8 +207,6 @@ func TestAdminMiddleware(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		Admin(next).ServeHTTP(w, r)
-		if w.Code != tc.want {
-			t.Errorf("%s: status %d, want %d", tc.name, w.Code, tc.want)
-		}
+		testassert.CheckStatus(t, w, tc.want, "%s", tc.name)
 	}
 }

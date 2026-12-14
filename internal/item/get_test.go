@@ -3,6 +3,8 @@ package item
 import (
 	"net/http"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 func TestGetFullAndExpanded(t *testing.T) {
@@ -40,9 +42,7 @@ func TestGetStatuses(t *testing.T) {
 			t.Errorf("%s: %d %q %v", id, rec.Code, rec.Body, rec.Header())
 		}
 	}
-	if rec := r.do(podUser, "GET", "/api/items/i1", ""); rec.Code != http.StatusForbidden {
-		t.Errorf("other library: %d", rec.Code)
-	}
+	testassert.CheckStatus(t, r.do(podUser, "GET", "/api/items/i1", ""), http.StatusForbidden, "other library")
 }
 
 func TestGetEnforcesExplicitAndTagPermissions(t *testing.T) {
@@ -56,9 +56,9 @@ func TestGetEnforcesExplicitAndTagPermissions(t *testing.T) {
 		{"non-overlapping tag denied", `{"accessAllLibraries":true,"accessExplicitContent":true,"itemTagsSelected":["tag-a"]}`, http.StatusForbidden},
 		{"matching tag and explicit allowed", `{"accessAllLibraries":true,"accessExplicitContent":true,"itemTagsSelected":["tag-x"]}`, http.StatusOK},
 	} {
-		if rec := r.do(user("u9", "user", tc.permissions), "GET", "/api/items/i1", ""); rec.Code != tc.want {
-			t.Errorf("%s: %d, want %d", tc.name, rec.Code, tc.want)
-		}
+		testassert.CheckStatus(t,
+			r.do(user("u9", "user", tc.permissions), "GET", "/api/items/i1", ""),
+			tc.want, "%s", tc.name)
 	}
 }
 
@@ -96,9 +96,7 @@ func TestGetIncludes(t *testing.T) {
 			u = adminUser
 		}
 		rec := r.do(u, "GET", "/api/items/"+id+"?expanded=1&include="+query, "")
-		if rec.Code != 200 {
-			t.Fatalf("%s %s: %d", id, query, rec.Code)
-		}
+		testassert.RequireStatus(t, rec, 200, "%s %s", id, query)
 		return decode[map[string]any](t, rec)
 	}
 	i1 := get("root", "i1", "progress,rssfeed,share")

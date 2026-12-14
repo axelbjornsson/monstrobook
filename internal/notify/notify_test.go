@@ -67,9 +67,7 @@ func (e *env) admin(method, path, body string) *httptest.ResponseRecorder {
 
 func (e *env) create(body string) settings.Notification {
 	e.t.Helper()
-	if w := e.admin("POST", "/api/notifications", body); w.Code != 200 {
-		e.t.Fatalf("create %s: %d %s", body, w.Code, w.Body)
-	}
+	testassert.RequireStatus(e.t, e.admin("POST", "/api/notifications", body), 200, "create %s", body)
 	all := e.current().Notifications
 	return all[len(all)-1]
 }
@@ -140,9 +138,9 @@ func TestSettingsDefaultsAndPatch(t *testing.T) {
 	if c := e.current(); c.AppriseAPIURL != nil || c.MaxFailedAttempts != 5 || c.MaxNotificationQueue != 20 {
 		t.Fatalf("after empty PATCH: %+v", c)
 	}
-	if w := e.admin("PATCH", "/api/notifications", `{"maxFailedAttempts":"many"}`); w.Code != http.StatusBadRequest {
-		t.Errorf("wrong type: %d, want 400", w.Code)
-	}
+	testassert.CheckStatus(t,
+		e.admin("PATCH", "/api/notifications", `{"maxFailedAttempts":"many"}`),
+		http.StatusBadRequest, "wrong type")
 }
 
 func TestCreateUpdateDelete(t *testing.T) {
@@ -158,9 +156,9 @@ func TestCreateUpdateDelete(t *testing.T) {
 		}
 	}
 	// PATCH uses the route id and changes only the present keys; null clears.
-	if w := e.admin("PATCH", "/api/notifications/"+created.ID, `{"bodyTemplate":"B","libraryId":"lib-1","enabled":true}`); w.Code != 200 {
-		t.Fatalf("PATCH: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		e.admin("PATCH", "/api/notifications/"+created.ID, `{"bodyTemplate":"B","libraryId":"lib-1","enabled":true}`),
+		200, "PATCH")
 	if n := e.current().Notifications[0]; n.TitleTemplate != "Original" || n.BodyTemplate != "B" || n.LibraryID == nil || *n.LibraryID != "lib-1" || !n.Enabled {
 		t.Fatalf("updated: %+v", n)
 	}
@@ -168,12 +166,8 @@ func TestCreateUpdateDelete(t *testing.T) {
 	if e.current().Notifications[0].LibraryID != nil {
 		t.Error("libraryId null did not clear it")
 	}
-	if w := e.admin("PATCH", "/api/notifications/missing", `{}`); w.Code != 404 {
-		t.Errorf("PATCH missing: %d", w.Code)
-	}
-	if w := e.admin("PATCH", "/api/notifications/missing", ""); w.Code != 404 {
-		t.Errorf("PATCH missing empty body: %d", w.Code)
-	}
+	testassert.CheckStatus(t, e.admin("PATCH", "/api/notifications/missing", `{}`), 404, "PATCH missing")
+	testassert.CheckStatus(t, e.admin("PATCH", "/api/notifications/missing", ""), 404, "PATCH missing empty body")
 	if w := e.admin("DELETE", "/api/notifications/missing", ""); w.Code != 404 || w.Body.String() != "Not Found" {
 		t.Fatalf("DELETE missing: %d %q", w.Code, w.Body)
 	}
@@ -204,9 +198,9 @@ func TestRoutesRejectNonAdmin(t *testing.T) {
 		{"GET", "/api/notificationdata"}, {"GET", "/api/notifications/test"}, {"GET", "/api/notifications/x/test"},
 		{"DELETE", "/api/notifications/x"}, {"PATCH", "/api/notifications/x"},
 	} {
-		if w := e.serve("user", route.method, route.path, `{}`); w.Code != http.StatusForbidden {
-			t.Errorf("%s %s as user: %d, want 403", route.method, route.path, w.Code)
-		}
+		testassert.CheckStatus(t,
+			e.serve("user", route.method, route.path, `{}`),
+			http.StatusForbidden, "%s %s as user", route.method, route.path)
 	}
 }
 
@@ -305,9 +299,7 @@ func TestTestNotificationRoute(t *testing.T) {
 func TestTestNotificationPreconditions(t *testing.T) {
 	e := newEnv(t, "")
 	n := e.create(`{"eventName":"onTest","urls":["d://t"]}`)
-	if w := e.admin("GET", "/api/notifications/missing/test", ""); w.Code != 404 {
-		t.Errorf("missing id: %d", w.Code)
-	}
+	testassert.CheckStatus(t, e.admin("GET", "/api/notifications/missing/test", ""), 404, "missing id")
 	if w := e.admin("GET", "/api/notifications/"+n.ID+"/test", ""); w.Code != 400 || w.Body.String() != "Apprise is not configured" {
 		t.Errorf("unconfigured: %d %q", w.Code, w.Body)
 	}

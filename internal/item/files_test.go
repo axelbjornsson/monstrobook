@@ -68,31 +68,25 @@ func TestServeFileHonoursRangeLibraryAndPermissions(t *testing.T) {
 	if tag := rec.Header().Get("ETag"); tag == "" || r.request(readerUser, "GET", "/api/items/i1/file/audio-1", "", "", "If-None-Match", tag).Code != http.StatusNotModified {
 		t.Fatalf("a matching If-None-Match must answer 304, ETag %q", tag)
 	}
-	if rec := r.request(readerUser, "GET", "/api/items/i1/file/nope", "", ""); rec.Code != 404 {
-		t.Fatalf("unknown inode: %d", rec.Code)
-	}
-	if rec := r.request(otherLibUser, "GET", "/api/items/i1/file/audio-1", "", ""); rec.Code != 403 {
-		t.Fatalf("other library: %d", rec.Code)
-	}
+	testassert.RequireStatus(t, r.request(readerUser, "GET", "/api/items/i1/file/nope", "", ""), 404, "unknown inode")
+	testassert.RequireStatus(t, r.request(otherLibUser, "GET", "/api/items/i1/file/audio-1", "", ""), 403, "other library")
 	// A file outside the library folders is never served.
 	outside := filepath.Join(t.TempDir(), "secret.mp3")
 	mustWrite(t, outside, "secret")
 	r.exec(`UPDATE libraryItems SET libraryFiles=? WHERE id='i1'`, "["+libraryFileJSON("escape", outside)+"]")
-	if rec := r.request(rootUser, "GET", "/api/items/i1/file/escape", "", ""); rec.Code != 404 {
-		t.Fatalf("outside file: %d %q", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, r.request(rootUser, "GET", "/api/items/i1/file/escape", "", ""), 404, "outside file")
 	_ = book
 }
 
 func TestDownloadFileNeedsDownloadAfterFindingFile(t *testing.T) {
 	r := newRig(t)
 	r.mount()
-	if rec := r.request(noRightsUser, "GET", "/api/items/i1/file/nope/download", "", ""); rec.Code != 404 {
-		t.Fatalf("unknown file before permission: %d", rec.Code)
-	}
-	if rec := r.request(noRightsUser, "GET", "/api/items/i1/file/audio-1/download", "", ""); rec.Code != 403 {
-		t.Fatalf("no download permission: %d", rec.Code)
-	}
+	testassert.RequireStatus(t,
+		r.request(noRightsUser, "GET", "/api/items/i1/file/nope/download", "", ""),
+		404, "unknown file before permission")
+	testassert.RequireStatus(t,
+		r.request(noRightsUser, "GET", "/api/items/i1/file/audio-1/download", "", ""),
+		403, "no download permission")
 	rec := r.request(uploaderUser, "GET", "/api/items/i1/file/audio-1/download", "", "")
 	if rec.Code != 200 || rec.Body.String() != "0123456789" || rec.Header().Get("Content-Disposition") != `attachment; filename=01.mp3` {
 		t.Fatalf("download: %d %v %q", rec.Code, rec.Header(), rec.Body)
@@ -119,16 +113,12 @@ func TestDownloadItemStreamsAZipOfTheFolder(t *testing.T) {
 	if got := strings.Join(names, ","); got != "01.mp3,notes/a.txt" {
 		t.Fatalf("entries %s", got)
 	}
-	if rec := r.request(noRightsUser, "GET", "/api/items/i1/download", "", ""); rec.Code != 403 {
-		t.Fatalf("no download permission: %d", rec.Code)
-	}
-	if rec := r.request(otherLibUser, "GET", "/api/items/i1/download", "", ""); rec.Code != 403 {
-		t.Fatalf("other library: %d", rec.Code)
-	}
+	testassert.RequireStatus(t,
+		r.request(noRightsUser, "GET", "/api/items/i1/download", "", ""),
+		403, "no download permission")
+	testassert.RequireStatus(t, r.request(otherLibUser, "GET", "/api/items/i1/download", "", ""), 403, "other library")
 	testassert.NoError(t, os.RemoveAll(book))
-	if rec := r.request(uploaderUser, "GET", "/api/items/i1/download", "", ""); rec.Code != 404 {
-		t.Fatalf("missing folder: %d", rec.Code)
-	}
+	testassert.RequireStatus(t, r.request(uploaderUser, "GET", "/api/items/i1/download", "", ""), 404, "missing folder")
 }
 
 func TestCoverRawIsPublicAndCached(t *testing.T) {
@@ -145,19 +135,15 @@ func TestCoverRawIsPublicAndCached(t *testing.T) {
 	if rec := r.do(nil, "GET", "/api/items/i1/cover?raw=1", ""); rec.Header().Get("Cache-Control") != "public, max-age=0" {
 		t.Fatalf("Cache-Control %q", rec.Header().Get("Cache-Control"))
 	}
-	if rec := r.do(nil, "GET", "/api/items/i1/cover?format=gif", ""); rec.Code != 400 {
-		t.Fatalf("unsupported format: %d", rec.Code)
-	}
-	if rec := r.do(nil, "GET", "/api/items/i2/cover?raw=1", ""); rec.Code != 404 {
-		t.Fatalf("item without cover: %d", rec.Code)
-	}
+	testassert.RequireStatus(t, r.do(nil, "GET", "/api/items/i1/cover?format=gif", ""), 400, "unsupported format")
+	testassert.RequireStatus(t, r.do(nil, "GET", "/api/items/i2/cover?raw=1", ""), 404, "item without cover")
 	r.exec(`UPDATE books SET coverPath='/etc/hosts' WHERE id='b1'`)
-	if rec := r.do(nil, "GET", "/api/items/i1/cover?raw=1", ""); rec.Code != 404 {
-		t.Fatalf("cover outside library and metadata: %d", rec.Code)
-	}
-	if rec := r.do(nil, "GET", "/api/items/i1/cover", ""); rec.Code != 404 {
-		t.Fatalf("resized cover outside library and metadata: %d", rec.Code)
-	}
+	testassert.RequireStatus(t,
+		r.do(nil, "GET", "/api/items/i1/cover?raw=1", ""),
+		404, "cover outside library and metadata")
+	testassert.RequireStatus(t,
+		r.do(nil, "GET", "/api/items/i1/cover", ""),
+		404, "resized cover outside library and metadata")
 }
 
 func coverForm(t *testing.T, filename, content string) (string, string) {
@@ -281,21 +267,15 @@ func TestChooseCoverCopiesALibraryImage(t *testing.T) {
 		t.Errorf("a stored copy is not a library file: %d", rec.Code)
 	}
 	// Removing the cover keeps the file and announces once.
-	if rec := r.request(rootUser, "DELETE", "/api/items/i1/cover", "", ""); rec.Code != 200 {
-		t.Fatalf("remove: %d", rec.Code)
-	}
-	if rec := r.request(rootUser, "DELETE", "/api/items/i1/cover", "", ""); rec.Code != 200 {
-		t.Fatalf("remove again: %d", rec.Code)
-	}
+	testassert.RequireStatus(t, r.request(rootUser, "DELETE", "/api/items/i1/cover", "", ""), 200, "remove")
+	testassert.RequireStatus(t, r.request(rootUser, "DELETE", "/api/items/i1/cover", "", ""), 200, "remove again")
 	if _, err := os.Stat(stored); err != nil {
 		t.Errorf("remove deleted the file: %v", err)
 	}
 	if got, names := r.values(`SELECT COALESCE(coverPath,'') FROM books WHERE id='b1'`), r.takeEventNames(); got != "" || names != "item_updated" {
 		t.Errorf("coverPath %q events %q", got, names)
 	}
-	if rec := r.request(readerUser, "DELETE", "/api/items/i1/cover", "", ""); rec.Code != 403 {
-		t.Errorf("read only remove: %d", rec.Code)
-	}
+	testassert.CheckStatus(t, r.request(readerUser, "DELETE", "/api/items/i1/cover", "", ""), 403, "read only remove")
 }
 
 func TestChapters(t *testing.T) {
@@ -334,9 +314,7 @@ func TestChapters(t *testing.T) {
 		"malformed":     {rootUser, "i1", `{`, 400},
 		"empty list ok": {rootUser, "i1", `{"chapters":[]}`, 200},
 	} {
-		if rec := post(c.user, c.id, c.body); rec.Code != c.status {
-			t.Errorf("%s: %d %q", name, rec.Code, rec.Body)
-		}
+		testassert.CheckStatus(t, post(c.user, c.id, c.body), c.status, "%s", name)
 	}
 	if got := r.values(`SELECT chapters FROM books WHERE id='b1'`); got != `[]` {
 		t.Errorf("an empty list clears the chapters, stored %s", got)
@@ -361,9 +339,7 @@ func TestTracksReplaceAndOrderTheAudioFiles(t *testing.T) {
 		"unknown ino": {rootUser, "i1", `{"orderedFileData":[{"ino":"nope"}]}`, 400},
 		"malformed":   {rootUser, "i1", `[`, 400},
 	} {
-		if rec := patch(c.user, c.id, c.body); rec.Code != c.status {
-			t.Errorf("%s: %d %q", name, rec.Code, rec.Body)
-		}
+		testassert.CheckStatus(t, patch(c.user, c.id, c.body), c.status, "%s", name)
 	}
 	rec := patch(rootUser, "i1", `{"orderedFileData":[{"ino":"audio-1","exclude":true}]}`)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"libraryFiles"`) {
@@ -400,9 +376,7 @@ func TestEbookStatusTogglesThePrimaryEbook(t *testing.T) {
 	patch := func(u *auth.Principal, target string) *httptest.ResponseRecorder {
 		return r.request(u, "PATCH", target, "", "")
 	}
-	if rec := patch(rootUser, "/api/items/i1/ebook/ebook-1/status"); rec.Code != 200 {
-		t.Fatalf("status: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, patch(rootUser, "/api/items/i1/ebook/ebook-1/status"), 200)
 	if got := r.values(`SELECT json_extract(ebookFile,'$.ino')||'/'||json_extract(ebookFile,'$.ebookFormat')||'/'||COALESCE(json_extract(ebookFile,'$.isSupplementary'),'none') FROM books WHERE id='b1'`); got != "ebook-1/epub/none" {
 		t.Errorf("ebookFile %s", got)
 	}
@@ -429,28 +403,22 @@ func TestEbookStatusTogglesThePrimaryEbook(t *testing.T) {
 		"podcast":       {rootUser, "/api/items/ip/ebook/ebook-1/status", 400},
 		"unknown item":  {rootUser, "/api/items/zz/ebook/ebook-1/status", 404},
 	} {
-		if rec := patch(c.user, c.target); rec.Code != c.status {
-			t.Errorf("%s: %d %q", name, rec.Code, rec.Body)
-		}
+		testassert.CheckStatus(t, patch(c.user, c.target), c.status, "%s", name)
 	}
 	// The ebook routes serve the files.
 	if rec := r.request(readerUser, "GET", "/api/items/i1/ebook/ebook-1", "", ""); rec.Code != 200 || rec.Body.String() != "epub" {
 		t.Errorf("ebook by id: %d %q", rec.Code, rec.Body)
 	}
-	if rec := r.request(readerUser, "GET", "/api/items/i1/ebook/audio-1", "", ""); rec.Code != 400 {
-		t.Errorf("an audio inode is not an ebook: %d", rec.Code)
-	}
-	if rec := r.request(readerUser, "GET", "/api/items/i1/ebook", "", ""); rec.Code != 404 {
-		t.Errorf("no primary ebook: %d", rec.Code)
-	}
+	testassert.CheckStatus(t,
+		r.request(readerUser, "GET", "/api/items/i1/ebook/audio-1", "", ""),
+		400, "an audio inode is not an ebook")
+	testassert.CheckStatus(t, r.request(readerUser, "GET", "/api/items/i1/ebook", "", ""), 404, "no primary ebook")
 }
 
 func TestMetadataObjectIsAdminOnlyAndBuildsAudioTags(t *testing.T) {
 	r := newRig(t)
 	rec := r.request(adminUser, "GET", "/api/items/i1/metadata-object", "", "")
-	if rec.Code != 200 {
-		t.Fatalf("metadata object: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, rec, 200, "metadata object")
 	got := decode[map[string]string](t, rec)
 	want := map[string]string{"title": "The Book", "artist": "Ada Author", "album_artist": "Ada Author", "album": "The Book", "date": "2024", "genre": "fiction",
 		"composer": "Reader", "comment": "<p>A story</p>", "description": "<p>A story</p>", "grouping": "First Series #1", "TRACKTOTAL": "1"}
@@ -467,9 +435,9 @@ func TestMetadataObjectIsAdminOnlyAndBuildsAudioTags(t *testing.T) {
 		id     string
 		status int
 	}{"reader": {readerUser, "i1", 403}, "unknown": {adminUser, "zz", 404}, "no audio": {adminUser, "i2", 400}, "podcast": {adminUser, "ip", 400}} {
-		if rec := r.request(c.user, "GET", "/api/items/"+c.id+"/metadata-object", "", ""); rec.Code != c.status {
-			t.Errorf("%s: %d", name, rec.Code)
-		}
+		testassert.CheckStatus(t,
+			r.request(c.user, "GET", "/api/items/"+c.id+"/metadata-object", "", ""),
+			c.status, "%s", name)
 	}
 	book := r.mount()
 	coverPath := filepath.Join(book, "cover.jpg")
@@ -488,9 +456,9 @@ func TestMetadataObjectIsAdminOnlyAndBuildsAudioTags(t *testing.T) {
 		"existing file listener":   {readerUser, "i1", "audio-1", 403},
 		"non-audio file as admin":  {adminUser, "i1", "cover-1", 404},
 	} {
-		if rec := r.request(c.user, "GET", "/api/items/"+c.id+"/ffprobe/"+c.ino, "", ""); rec.Code != c.status {
-			t.Errorf("ffprobe %s: %d, want %d", name, rec.Code, c.status)
-		}
+		testassert.CheckStatus(t,
+			r.request(c.user, "GET", "/api/items/"+c.id+"/ffprobe/"+c.ino, "", ""),
+			c.status, "ffprobe %s", name)
 	}
 }
 
@@ -506,16 +474,12 @@ func TestDeleteFileRemovesItFromTheItemAndMarksAnEmptyBookMissing(t *testing.T) 
 		id, ino string
 		status  int
 	}{"read only": {readerUser, "i1", "audio-1", 403}, "unknown item": {rootUser, "zz", "audio-1", 404}, "unknown file": {rootUser, "i1", "nope", 404}, "other library": {otherLibUser, "i1", "audio-1", 403}} {
-		if rec := del(c.user, c.id, c.ino); rec.Code != c.status {
-			t.Errorf("%s: %d", name, rec.Code)
-		}
+		testassert.CheckStatus(t, del(c.user, c.id, c.ino), c.status, "%s", name)
 	}
 	if _, err := os.Stat(audio); err != nil {
 		t.Fatalf("a refused delete removed the file: %v", err)
 	}
-	if rec := del(rootUser, "i1", "audio-1"); rec.Code != 200 {
-		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, del(rootUser, "i1", "audio-1"), 200, "delete")
 	if _, err := os.Stat(audio); !os.IsNotExist(err) {
 		t.Errorf("file still exists: %v", err)
 	}
@@ -535,9 +499,7 @@ func TestDeleteFileOfAnEpisodeRemovesTheEpisode(t *testing.T) {
 	r.exec(`INSERT INTO libraryFolders(id,path,libraryId,createdAt,updatedAt) VALUES('fp',?,'lp',?,?)`, dir, ts, ts)
 	r.exec(`UPDATE libraryItems SET libraryFiles=? WHERE id='ip'`, "["+libraryFileJSON("ep-audio", audio)+"]")
 	r.exec(`UPDATE podcastEpisodes SET audioFile=replace(audioFile,'/nonexistent/podcasts/episode.mp3',?) WHERE id='e1'`, audio)
-	if rec := r.request(podUser, "DELETE", "/api/items/ip/file/ep-audio", "", ""); rec.Code != 200 {
-		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t, r.request(podUser, "DELETE", "/api/items/ip/file/ep-audio", "", ""), 200, "delete")
 	if got := r.values(`SELECT count(*) FROM podcastEpisodes WHERE podcastId='p1'`); got != "0" {
 		t.Errorf("episodes left: %s", got)
 	}
@@ -573,30 +535,28 @@ func TestContentPermissionsAndSingleFileDownloadBoundary(t *testing.T) {
 			{"PATCH", "/api/items/i1/media", `{"metadata":{"title":"Blocked"}}`},
 			{"DELETE", "/api/items/i1", ""},
 		} {
-			if rec := r.request(u, req.method, req.path, "application/json", req.body); rec.Code != 403 {
-				t.Errorf("%s %s as %s: %d, want 403", req.method, req.path, u.ID, rec.Code)
-			}
+			testassert.CheckStatus(t,
+				r.request(u, req.method, req.path, "application/json", req.body),
+				403, "%s %s as %s", req.method, req.path, u.ID)
 		}
 	}
-	if rec := r.request(allowed, "GET", "/api/items/i1/download", "", ""); rec.Code != 200 {
-		t.Fatalf("allowed download: %d", rec.Code)
-	}
+	testassert.RequireStatus(t, r.request(allowed, "GET", "/api/items/i1/download", "", ""), 200, "allowed download")
 
 	// Single-file download outside library folder must fail with 404.
 	outside := filepath.Join(t.TempDir(), "secret.mp3")
 	mustWrite(t, outside, "secret")
 	r.exec(`UPDATE libraryItems SET path=?, relPath='secret.mp3' WHERE id='i1'`, outside)
-	if rec := r.request(allowed, "GET", "/api/items/i1/download", "", ""); rec.Code != 404 {
-		t.Fatalf("single file download outside library: %d %q", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t,
+		r.request(allowed, "GET", "/api/items/i1/download", "", ""),
+		404, "single file download outside library")
 
 	// Directory download outside library folder must fail with 404.
 	outsideDir := t.TempDir()
 	mustWrite(t, filepath.Join(outsideDir, "secret.txt"), "secret")
 	r.exec(`UPDATE libraryItems SET isFile=0, path=?, relPath='outside' WHERE id='i1'`, outsideDir)
-	if rec := r.request(allowed, "GET", "/api/items/i1/download", "", ""); rec.Code != 404 {
-		t.Fatalf("directory download outside library: %d %q", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t,
+		r.request(allowed, "GET", "/api/items/i1/download", "", ""),
+		404, "directory download outside library")
 
 	// Directory download inside library folder must skip symlinks.
 	inLibDir := filepath.Join(dir, "book-dir")
@@ -604,9 +564,7 @@ func TestContentPermissionsAndSingleFileDownloadBoundary(t *testing.T) {
 	testassert.NoError(t, os.Symlink(outside, filepath.Join(inLibDir, "leak.mp3")))
 	r.exec(`UPDATE libraryItems SET isFile=0, path=?, relPath='book-dir' WHERE id='i1'`, inLibDir)
 	rec := r.request(allowed, "GET", "/api/items/i1/download", "", "")
-	if rec.Code != 200 {
-		t.Fatalf("directory download inside library: %d", rec.Code)
-	}
+	testassert.RequireStatus(t, rec, 200, "directory download inside library")
 	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
 	if err != nil {
 		t.Fatalf("zip decode: %v", err)
@@ -622,9 +580,7 @@ func TestCoverWriteAtomicityAndBoundaryFixes(t *testing.T) {
 		r.exec(`INSERT INTO libraryItems(id,ino,path,relPath,mediaId,mediaType,isFile,isMissing,isInvalid,size,libraryFiles,extraData,title,titleIgnorePrefix,libraryId,createdAt,updatedAt) VALUES('ibad','9','/nonexistent/bad','bad','m1','other',0,0,0,1,'[]','{}','Bad','Bad','l1',?,?)`, ts, ts)
 		ctype, body := coverForm(t, "new.jpg", "\xff\xd8\xffnew-cover")
 		rec := r.request(uploaderUser, "POST", "/api/items/ibad/cover", ctype, body)
-		if rec.Code != 400 {
-			t.Fatalf("status = %d %s, want 400", rec.Code, rec.Body)
-		}
+		testassert.RequireStatus(t, rec, 400)
 		if _, err := os.Stat(filepath.Join(r.metaDir, "ibad")); !os.IsNotExist(err) {
 			t.Fatalf("created cover dir for unsupported mediaType: %v", err)
 		}
@@ -642,9 +598,7 @@ func TestCoverWriteAtomicityAndBoundaryFixes(t *testing.T) {
 
 		ctype, body := coverForm(t, "new.jpg", "\xff\xd8\xffnew-cover")
 		rec := r.request(uploaderUser, "POST", "/api/items/i1/cover", ctype, body)
-		if rec.Code != 500 {
-			t.Fatalf("status = %d %s, want 500", rec.Code, rec.Body)
-		}
+		testassert.RequireStatus(t, rec, 500)
 		if _, err := os.Stat(oldCover); err != nil {
 			t.Errorf("old cover deleted despite DB failure: %v", err)
 		}
@@ -695,9 +649,9 @@ func TestDeleteFileClearsCoverAndInvalidatesFilters(t *testing.T) {
 	if _, err := r.filters.Get(t.Context(), r.d, "l1", "book"); err != nil {
 		t.Fatal(err)
 	}
-	if rec := r.request(rootUser, "DELETE", "/api/items/i1/file/cov-1", "", ""); rec.Code != 200 {
-		t.Fatalf("delete book cover file: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t,
+		r.request(rootUser, "DELETE", "/api/items/i1/file/cov-1", "", ""),
+		200, "delete book cover file")
 	if got := r.values(`SELECT COALESCE(coverPath,'') FROM books WHERE id='b1'`); got != "" {
 		t.Errorf("book coverPath = %q, want empty", got)
 	}
@@ -705,9 +659,9 @@ func TestDeleteFileClearsCoverAndInvalidatesFilters(t *testing.T) {
 		t.Errorf("book cover cache survived: %v", err)
 	}
 	// Deleting the remaining audio file makes the book missing; filter cache must be invalidated.
-	if rec := r.request(rootUser, "DELETE", "/api/items/i1/file/audio-1", "", ""); rec.Code != 200 {
-		t.Fatalf("delete audio file: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t,
+		r.request(rootUser, "DELETE", "/api/items/i1/file/audio-1", "", ""),
+		200, "delete audio file")
 	fd, err := r.filters.Get(t.Context(), r.d, "l1", "book")
 	testassert.NoError(t, err)
 	if fd.NumIssues != 1 {
@@ -722,9 +676,9 @@ func TestDeleteFileClearsCoverAndInvalidatesFilters(t *testing.T) {
 	r.exec(`INSERT INTO libraryFolders(id,path,libraryId,createdAt,updatedAt) VALUES('fp',?,'lp',?,?)`, podDir, ts, ts)
 	r.exec(`UPDATE podcasts SET coverPath=? WHERE id='p1'`, podCover)
 	r.exec(`UPDATE libraryItems SET libraryFiles=? WHERE id='ip'`, "["+libraryFileJSON("pod-cov", podCover)+"]")
-	if rec := r.request(podUser, "DELETE", "/api/items/ip/file/pod-cov", "", ""); rec.Code != 200 {
-		t.Fatalf("delete podcast cover file: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t,
+		r.request(podUser, "DELETE", "/api/items/ip/file/pod-cov", "", ""),
+		200, "delete podcast cover file")
 	if got := r.values(`SELECT COALESCE(coverPath,'') FROM podcasts WHERE id='p1'`); got != "" {
 		t.Errorf("podcast coverPath = %q, want empty", got)
 	}
@@ -744,9 +698,9 @@ func TestUpdateEbookStatusInvalidatesFilters(t *testing.T) {
 	if fdBefore.NumIssues != 1 {
 		t.Fatalf("NumIssues before = %d, want 1", fdBefore.NumIssues)
 	}
-	if rec := r.request(rootUser, "PATCH", "/api/items/i1/ebook/eb1/status", "", ""); rec.Code != 200 {
-		t.Fatalf("updateEbookStatus: %d %s", rec.Code, rec.Body)
-	}
+	testassert.RequireStatus(t,
+		r.request(rootUser, "PATCH", "/api/items/i1/ebook/eb1/status", "", ""),
+		200, "updateEbookStatus")
 	fdAfter, err := r.filters.Get(t.Context(), r.d, "l1", "book")
 	testassert.NoError(t, err)
 	if fdAfter.NumIssues != 0 {
@@ -771,9 +725,7 @@ func TestDeleteFileRecalculatesSizeDurationNumEpisodesAndAllowsNonEpisodePodcast
 		r.exec(`UPDATE libraryItems SET path=?, size=26, libraryFiles=? WHERE id='i1'`, bookDir, "["+lf1+","+lf2+"]")
 		r.exec(`UPDATE books SET duration=19.75, audioFiles=? WHERE id='b1'`, "["+af1+","+af2+"]")
 
-		if rec := r.request(rootUser, "DELETE", "/api/items/i1/file/a1", "", ""); rec.Code != 200 {
-			t.Fatalf("delete book audio: %d %s", rec.Code, rec.Body)
-		}
+		testassert.RequireStatus(t, r.request(rootUser, "DELETE", "/api/items/i1/file/a1", "", ""), 200, "delete book audio")
 		if got := r.values(`SELECT size FROM libraryItems WHERE id='i1'`); got != "16" {
 			t.Errorf("libraryItems.size = %s, want 16", got)
 		}
@@ -806,12 +758,10 @@ func TestDeleteFileRecalculatesSizeDurationNumEpisodesAndAllowsNonEpisodePodcast
 		]`, ep1, ep2, notes, meta)
 		r.exec(`UPDATE libraryItems SET path=?, size=23, libraryFiles=? WHERE id='ip'`, podDir, files)
 
-		if rec := r.request(podUser, "DELETE", "/api/items/ip/file/txt-1", "", ""); rec.Code != 200 {
-			t.Fatalf("delete notes.txt: %d %s", rec.Code, rec.Body)
-		}
-		if rec := r.request(podUser, "DELETE", "/api/items/ip/file/meta-1", "", ""); rec.Code != 200 {
-			t.Fatalf("delete metadata.json: %d %s", rec.Code, rec.Body)
-		}
+		testassert.RequireStatus(t, r.request(podUser, "DELETE", "/api/items/ip/file/txt-1", "", ""), 200, "delete notes.txt")
+		testassert.RequireStatus(t,
+			r.request(podUser, "DELETE", "/api/items/ip/file/meta-1", "", ""),
+			200, "delete metadata.json")
 		if _, err := os.Stat(notes); !os.IsNotExist(err) {
 			t.Errorf("notes.txt still exists: %v", err)
 		}
@@ -825,9 +775,7 @@ func TestDeleteFileRecalculatesSizeDurationNumEpisodesAndAllowsNonEpisodePodcast
 			t.Errorf("podcasts.numEpisodes after non-episode deletes = %s, want 2", got)
 		}
 
-		if rec := r.request(podUser, "DELETE", "/api/items/ip/file/ep-audio", "", ""); rec.Code != 200 {
-			t.Fatalf("delete ep1: %d %s", rec.Code, rec.Body)
-		}
+		testassert.RequireStatus(t, r.request(podUser, "DELETE", "/api/items/ip/file/ep-audio", "", ""), 200, "delete ep1")
 		if got := r.values(`SELECT size FROM libraryItems WHERE id='ip'`); got != "7" {
 			t.Errorf("libraryItems.size after episode delete = %s, want 7", got)
 		}

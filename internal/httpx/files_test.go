@@ -47,9 +47,7 @@ func TestServeFile(t *testing.T) {
 		first := serve(handler(path), httptest.NewRequest("GET", "/", nil))
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set("If-None-Match", first.Header().Get("ETag"))
-		if rec := serve(handler(path), r); rec.Code != 304 {
-			t.Fatalf("status = %d", rec.Code)
-		}
+		testassert.RequireStatus(t, serve(handler(path), r), 304)
 	})
 	for name, missing := range map[string]string{
 		"missing":   filepath.Join(t.TempDir(), "nope.mp3"),

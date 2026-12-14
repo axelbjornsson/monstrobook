@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 func TestImageDownloadIsBounded(t *testing.T) {
@@ -49,9 +51,7 @@ func TestImageDownloadIsBounded(t *testing.T) {
 	if len(r.take()) != 0 {
 		t.Fatal("refused downloads emitted events")
 	}
-	if w := post("/exact.jpg"); w.Code != 200 {
-		t.Fatalf("image of exactly the cap: %d %.100s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, post("/exact.jpg"), 200, "image of exactly the cap")
 	if info, err := os.Stat(dest); err != nil || info.Size() != maxImageBytes {
 		t.Fatalf("saved file: %v %v", info, err)
 	}

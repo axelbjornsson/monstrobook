@@ -109,9 +109,7 @@ func TestProviderOutputs(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := hn.do("user", http.MethodGet, c.path, "")
-			if w.Code != http.StatusOK {
-				t.Fatalf("status = %d: %s", w.Code, w.Body)
-			}
+			testassert.RequireStatus(t, w, http.StatusOK)
 			var want any
 			testassert.NoError(t, json.Unmarshal([]byte(c.want), &want))
 			if got := decode(t, w); !reflect.DeepEqual(want, got) {
@@ -155,9 +153,9 @@ func TestCustomProviderCRUDPermissionsAndFallback(t *testing.T) {
 	if _, err := hn.h.d.Exec(context.Background(), `DELETE FROM customMetadataProviders`); err != nil {
 		t.Fatal(err)
 	}
-	if w := hn.do("user", "GET", "/api/custom-metadata-providers", ""); w.Code != http.StatusForbidden {
-		t.Fatalf("user list status = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		hn.do("user", "GET", "/api/custom-metadata-providers", ""),
+		http.StatusForbidden, "user list")
 	for body, want := range map[string]string{
 		`{"name":"P","mediaType":"book","url":"not a url"}`:    "Invalid url",
 		`{"name":"P","mediaType":"book"}`:                      "Invalid request body",
@@ -168,9 +166,7 @@ func TestCustomProviderCRUDPermissionsAndFallback(t *testing.T) {
 		}
 	}
 	created := hn.do("root", "POST", "/api/custom-metadata-providers", `{"name":"Archive","mediaType":"book","url":"https://provider.test","authHeaderValue":"Bearer token","extraData":{"x":1}}`)
-	if created.Code != 200 {
-		t.Fatalf("create = %d %s", created.Code, created.Body)
-	}
+	testassert.RequireStatus(t, created, 200, "create")
 	provider := decode(t, created).(map[string]any)["provider"].(map[string]any)
 	id, _ := provider["id"].(string)
 	if id == "" || provider["url"] != "https://provider.test/" || provider["extraData"] == nil {
@@ -183,9 +179,9 @@ func TestCustomProviderCRUDPermissionsAndFallback(t *testing.T) {
 	if len(listed) != 1 || listed[0].(map[string]any)["authHeaderValue"] != "Bearer token" {
 		t.Fatalf("list = %v", listed)
 	}
-	if w := hn.do("admin", "DELETE", "/api/custom-metadata-providers/missing", ""); w.Code != 404 {
-		t.Fatalf("delete missing = %d", w.Code)
-	}
+	testassert.RequireStatus(t,
+		hn.do("admin", "DELETE", "/api/custom-metadata-providers/missing", ""),
+		404, "delete missing")
 	if w := hn.do("admin", "DELETE", "/api/custom-metadata-providers/"+id, ""); w.Code != 200 || w.Body.String() != "OK" {
 		t.Fatalf("delete = %d %q", w.Code, w.Body)
 	}
@@ -644,9 +640,7 @@ func TestSearchBooksRouteFuzzyAndDuration(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := hn.do("user", http.MethodGet, tc.path, "")
-			if w.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d: %s", w.Code, tc.wantStatus, w.Body)
-			}
+			testassert.RequireStatus(t, w, tc.wantStatus)
 			tc.check(t, w.Body.Bytes())
 		})
 	}

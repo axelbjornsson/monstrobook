@@ -182,9 +182,9 @@ func TestRetentionMaxSizeAndFailure(t *testing.T) {
 	e := newEnv(t, nil)
 	e.setServer(func(s *settings.Server) { s.BackupsToKeep = 1 })
 	for _, id := range []string{"old1", "old2"} {
-		if w := e.do(true, upload(t, id+".audiobookshelf", zipOf(t, [2]string{"absdatabase.sqlite", "x"}, [2]string{"details", id + "\nsqlite\n1000\n2.37.2"}))); w.Code != 200 {
-			t.Fatalf("upload %s: %d %s", id, w.Code, w.Body)
-		}
+		testassert.RequireStatus(t,
+			e.do(true, upload(t, id+".audiobookshelf", zipOf(t, [2]string{"absdatabase.sqlite", "x"}, [2]string{"details", id + "\nsqlite\n1000\n2.37.2"}))),
+			200, "upload %s", id)
 	}
 	if _, err := e.h.Create(t.Context()); err != nil {
 		t.Fatal(err)
@@ -222,15 +222,13 @@ func TestRoutesAdminOnlyAndMissingBackup(t *testing.T) {
 	e := newEnv(t, nil)
 	for _, route := range []string{"GET /api/backups", "POST /api/backups", "POST /api/backups/upload", "PATCH /api/backups/path", "GET /api/backups/x/download", "GET /api/backups/x/apply", "DELETE /api/backups/x"} {
 		method, path, _ := strings.Cut(route, " ")
-		if w := e.do(false, httptest.NewRequest(method, path, strings.NewReader("{}"))); w.Code != 403 {
-			t.Errorf("%s as user: %d, want 403", route, w.Code)
-		}
+		testassert.CheckStatus(t,
+			e.do(false, httptest.NewRequest(method, path, strings.NewReader("{}"))),
+			403, "%s as user", route)
 	}
 	for _, route := range []string{"GET /api/backups/x/download", "GET /api/backups/x/apply", "DELETE /api/backups/x"} {
 		method, path, _ := strings.Cut(route, " ")
-		if w := e.do(true, httptest.NewRequest(method, path, nil)); w.Code != 404 {
-			t.Errorf("%s: %d, want 404", route, w.Code)
-		}
+		testassert.CheckStatus(t, e.do(true, httptest.NewRequest(method, path, nil)), 404, "%s", route)
 	}
 }
 
@@ -247,9 +245,7 @@ func TestUploadRejections(t *testing.T) {
 		"no database":     {"x.audiobookshelf", zipOf(t, [2]string{"details", "a\nb\nc\nd"}), 400},
 		"good":            {"../../up.audiobookshelf", good, 200},
 	} {
-		if w := e.do(true, upload(t, c.file, c.data)); w.Code != c.status {
-			t.Errorf("%s: %d %s, want %d", name, w.Code, strings.TrimSpace(w.Body.String()), c.status)
-		}
+		testassert.CheckStatus(t, e.do(true, upload(t, c.file, c.data)), c.status, "%s", name)
 	}
 	entries, _ := os.ReadDir(e.dir)
 	if len(entries) != 1 || entries[0].Name() != "up.audiobookshelf" {
@@ -260,9 +256,7 @@ func TestUploadRejections(t *testing.T) {
 	}
 	badJSON := httptest.NewRequest("POST", "/api/backups/upload", strings.NewReader("{bad"))
 	badJSON.Header.Set("Content-Type", "application/json")
-	if w := e.do(true, badJSON); w.Code != 400 {
-		t.Fatalf("non-multipart upload: %d, want 400", w.Code)
-	}
+	testassert.RequireStatus(t, e.do(true, badJSON), 400, "non-multipart upload")
 }
 
 func TestUpdatePathAndSettingsFollowing(t *testing.T) {
@@ -279,9 +273,9 @@ func TestUpdatePathAndSettingsFollowing(t *testing.T) {
 		t.Fatalf("same path answered %q", w.Body)
 	}
 	for _, body := range []string{`{"path":" "}`, `x`, `{"path":"/dev/null/x"}`} {
-		if w := e.do(true, httptest.NewRequest("PATCH", "/api/backups/path", strings.NewReader(body))); w.Code != 400 {
-			t.Errorf("%s: %d, want 400", body, w.Code)
-		}
+		testassert.CheckStatus(t,
+			e.do(true, httptest.NewRequest("PATCH", "/api/backups/path", strings.NewReader(body))),
+			400, "%s", body)
 	}
 	// A schedule change restarts the cron; an invalid one leaves automatic backups off.
 	e.setServer(func(s *settings.Server) { s.BackupSchedule = "*/5 * * * *" })
@@ -306,13 +300,9 @@ func TestApplyStagesAndRejectsHostileArchives(t *testing.T) {
 		"traversal":  hostile("traversal", "metadata-items/../../escape", "x"),
 		"symlink":    hostile("symlink", "metadata-authors/a/link", "->/etc/passwd"),
 	} {
-		if w := e.do(true, upload(t, id+".audiobookshelf", data)); w.Code != 200 {
-			t.Fatalf("upload %s: %d", id, w.Code)
-		}
+		testassert.RequireStatus(t, e.do(true, upload(t, id+".audiobookshelf", data)), 200, "upload %s", id)
 	}
-	if w := e.do(true, httptest.NewRequest("GET", "/api/backups/fixture-id/apply", nil)); w.Code != 200 {
-		t.Fatalf("apply: %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, e.do(true, httptest.NewRequest("GET", "/api/backups/fixture-id/apply", nil)), 200, "apply")
 	if !reflect.DeepEqual(e.staged, []string{"true item metadata author metadata"}) || !reflect.DeepEqual(e.emitted, []string{"* backup_applied"}) {
 		t.Fatalf("staged %v, events %v", e.staged, e.emitted)
 	}
@@ -320,9 +310,7 @@ func TestApplyStagesAndRejectsHostileArchives(t *testing.T) {
 		t.Errorf("extracted database left behind: %v", leftovers)
 	}
 	for _, id := range []string{"traversal", "symlink"} {
-		if w := e.do(true, httptest.NewRequest("GET", "/api/backups/"+id+"/apply", nil)); w.Code != 400 {
-			t.Errorf("%s: %d %s, want 400", id, w.Code, w.Body)
-		}
+		testassert.CheckStatus(t, e.do(true, httptest.NewRequest("GET", "/api/backups/"+id+"/apply", nil)), 400, "%s", id)
 	}
 	if len(e.staged) != 1 {
 		t.Errorf("a hostile archive reached the restore hook: %v", e.staged)
@@ -333,9 +321,9 @@ func TestApplyRejectsZipBombsAndOversizedDetails(t *testing.T) {
 	e := newEnv(t, nil)
 	// Oversized details entry (> 1 MiB) is rejected by readBackup.
 	bigDetails := zipOf(t, [2]string{"absdatabase.sqlite", "x"}, [2]string{"details", strings.Repeat("a", (1<<20)+10)})
-	if w := e.do(true, upload(t, "big-details.audiobookshelf", bigDetails)); w.Code != 400 {
-		t.Fatalf("oversized details upload = %d %s, want 400", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t,
+		e.do(true, upload(t, "big-details.audiobookshelf", bigDetails)),
+		400, "oversized details upload")
 
 	// Extraction limit enforced against actual decompressed bytes across metadata and DB.
 	e.h.maxExtractBytes = 64
@@ -344,23 +332,19 @@ func TestApplyRejectsZipBombsAndOversizedDetails(t *testing.T) {
 		[2]string{"metadata-items/book1/metadata.json", strings.Repeat("m", 100)},
 		[2]string{"details", "bomb-meta\nsqlite\n1000\n2.37.2"},
 	)
-	if w := e.do(true, upload(t, "bomb-meta.audiobookshelf", oversizedMeta)); w.Code != 200 {
-		t.Fatalf("upload bomb-meta = %d %s", w.Code, w.Body)
-	}
-	if w := e.do(true, httptest.NewRequest("GET", "/api/backups/bomb-meta/apply", nil)); w.Code != 400 {
-		t.Fatalf("apply bomb-meta = %d %s, want 400", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, e.do(true, upload(t, "bomb-meta.audiobookshelf", oversizedMeta)), 200, "upload bomb-meta")
+	testassert.RequireStatus(t,
+		e.do(true, httptest.NewRequest("GET", "/api/backups/bomb-meta/apply", nil)),
+		400, "apply bomb-meta")
 
 	oversizedDB := zipOf(t,
 		[2]string{"absdatabase.sqlite", strings.Repeat("d", 100)},
 		[2]string{"details", "bomb-db\nsqlite\n1000\n2.37.2"},
 	)
-	if w := e.do(true, upload(t, "bomb-db.audiobookshelf", oversizedDB)); w.Code != 200 {
-		t.Fatalf("upload bomb-db = %d %s", w.Code, w.Body)
-	}
-	if w := e.do(true, httptest.NewRequest("GET", "/api/backups/bomb-db/apply", nil)); w.Code != 400 {
-		t.Fatalf("apply bomb-db = %d %s, want 400", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, e.do(true, upload(t, "bomb-db.audiobookshelf", oversizedDB)), 200, "upload bomb-db")
+	testassert.RequireStatus(t,
+		e.do(true, httptest.NewRequest("GET", "/api/backups/bomb-db/apply", nil)),
+		400, "apply bomb-db")
 }
 
 func TestClosePreventsConfigureRestartAndCreateSerializes(t *testing.T) {
@@ -493,9 +477,7 @@ func TestUpdatePathOverrideAndRevertWithEnv(t *testing.T) {
 	getLocation := func() (string, bool) {
 		t.Helper()
 		w := doAdmin("GET", "/api/backups", "")
-		if w.Code != 200 {
-			t.Fatalf("GET /api/backups: %d %s", w.Code, w.Body.String())
-		}
+		testassert.RequireStatus(t, w, 200, "GET /api/backups")
 		var out struct {
 			BackupLocation   string `json:"backupLocation"`
 			BackupPathEnvSet bool   `json:"backupPathEnvSet"`
@@ -508,16 +490,16 @@ func TestUpdatePathOverrideAndRevertWithEnv(t *testing.T) {
 		t.Fatalf("initial GET /api/backups = (%q, %v), want (%q, true)", loc, envSet, envPath)
 	}
 
-	if w := doAdmin("PATCH", "/api/backups/path", `{"path":"`+moved+`"}`); w.Code != 200 {
-		t.Fatalf("override PATCH /api/backups/path: %d %s", w.Code, w.Body.String())
-	}
+	testassert.RequireStatus(t,
+		doAdmin("PATCH", "/api/backups/path", `{"path":"`+moved+`"}`),
+		200, "override PATCH /api/backups/path")
 	if loc, envSet := getLocation(); loc != moved || !envSet {
 		t.Fatalf("overridden GET /api/backups = (%q, %v), want (%q, true)", loc, envSet, moved)
 	}
 
-	if w := doAdmin("PATCH", "/api/backups/path", `{"path":"`+envPath+`"}`); w.Code != 200 {
-		t.Fatalf("revert PATCH /api/backups/path: %d %s", w.Code, w.Body.String())
-	}
+	testassert.RequireStatus(t,
+		doAdmin("PATCH", "/api/backups/path", `{"path":"`+envPath+`"}`),
+		200, "revert PATCH /api/backups/path")
 	if loc, envSet := getLocation(); loc != envPath || !envSet {
 		t.Fatalf("reverted GET /api/backups = (%q, %v), want (%q, true)", loc, envSet, envPath)
 	}

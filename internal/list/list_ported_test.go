@@ -45,9 +45,7 @@ func TestPortedBatchMutationResponses(t *testing.T) {
 		r := newRig(t)
 		r.seedMixed()
 		w := r.do("owner", "POST", "/api/playlists/list-read/batch/add", `{"items":[{"libraryItemId":"item-2"}]}`)
-		if w.Code != 200 {
-			t.Fatalf("status %d %s", w.Code, w.Body)
-		}
+		testassert.RequireStatus(t, w, 200)
 		body := decode(t, w)
 		for _, field := range []string{"id", "name", "libraryId", "userId", "description", "lastUpdate", "createdAt", "items"} {
 			if _, has := body[field]; !has {
@@ -84,9 +82,7 @@ func TestPortedBatchMutationResponses(t *testing.T) {
 		r := newRig(t)
 		r.seedMixed()
 		w := r.doAs(principal("owner", true, false, false), "POST", "/api/collections/collection-read/batch/add", `{"books":["item-2"]}`)
-		if w.Code != 200 {
-			t.Fatalf("status %d %s", w.Code, w.Body)
-		}
+		testassert.RequireStatus(t, w, 200)
 		body := decode(t, w)
 		for _, field := range []string{"id", "libraryId", "name", "description", "books", "lastUpdate", "createdAt"} {
 			if _, has := body[field]; !has {
@@ -124,9 +120,7 @@ func TestPortedWritesPersistAndEmit(t *testing.T) {
 		}
 		request := func(method, path, body string) {
 			t.Helper()
-			if w := r.do("owner", method, path, body); w.Code != 200 {
-				t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
-			}
+			testassert.RequireStatus(t, r.do("owner", method, path, body), 200, "%s %s", method, path)
 		}
 		request("PATCH", "/api/playlists/list-read", `{"name":"Updated Queue","description":"Notes","items":[{"libraryItemId":"item-podcast","episodeId":"episode-1"},{"libraryItemId":"item-1"}]}`)
 		var row struct{ Name, Description string }
@@ -162,16 +156,16 @@ func TestPortedWritesPersistAndEmit(t *testing.T) {
 	t.Run("collection", func(t *testing.T) {
 		r := newRig(t)
 		r.seedMixed()
-		if w := r.do("owner", "PATCH", "/api/collections/collection-read", `{"name":"Updated Reading","description":"Notes"}`); w.Code != 200 {
-			t.Fatalf("patch: %d %s", w.Code, w.Body)
-		}
+		testassert.RequireStatus(t,
+			r.do("owner", "PATCH", "/api/collections/collection-read", `{"name":"Updated Reading","description":"Notes"}`),
+			200, "patch")
 		var row struct{ Name, Description string }
 		if err := r.db.Get(t.Context(), &row, `SELECT name AS Name, description AS Description FROM collections WHERE id='collection-read'`); err != nil || row.Name != "Updated Reading" || row.Description != "Notes" {
 			t.Fatalf("persisted metadata = %+v, err %v", row, err)
 		}
-		if w := r.do("owner", "DELETE", "/api/collections/collection-read/book/item-2", ""); w.Code != 200 {
-			t.Fatalf("remove: %d %s", w.Code, w.Body)
-		}
+		testassert.RequireStatus(t,
+			r.do("owner", "DELETE", "/api/collections/collection-read/book/item-2", ""),
+			200, "remove")
 		var rows []struct {
 			BookID string `db:"bookId"`
 			Order  int    `db:"order"`
@@ -197,9 +191,7 @@ func TestPortedReadValuesAndPermissions(t *testing.T) {
 	get := func(user *auth.Principal, path string, status int) map[string]any {
 		t.Helper()
 		w := r.doAs(user, "GET", path, "")
-		if w.Code != status {
-			t.Fatalf("GET %s: %d %s, want %d", path, w.Code, w.Body, status)
-		}
+		testassert.RequireStatus(t, w, status, "GET %s", path)
 		if status != 200 {
 			return nil
 		}
@@ -308,9 +300,7 @@ func TestPortedCreatePlaylistFromCollection(t *testing.T) {
 	r := newRig(t)
 	r.collection("c1", "book-2", "book-1")
 	w := r.do("owner", "POST", "/api/playlists/collection/c1", `{}`)
-	if w.Code != 200 {
-		t.Fatalf("status %d %s", w.Code, w.Body)
-	}
+	testassert.RequireStatus(t, w, 200)
 	body := decode(t, w)
 	items := body["items"].([]any)
 	if len(items) != 2 {
@@ -349,9 +339,7 @@ func TestPortedPlaylistListsSortByLocaleCompare(t *testing.T) {
 		{"/api/libraries/library-1/playlists", "results"},
 	} {
 		w := r.do("owner", "GET", tc.path, "")
-		if w.Code != 200 {
-			t.Fatalf("GET %s: %d %s", tc.path, w.Code, w.Body)
-		}
+		testassert.RequireStatus(t, w, 200, "GET %s", tc.path)
 		var got []string
 		for _, p := range decode(t, w)[tc.key].([]any) {
 			got = append(got, p.(map[string]any)["name"].(string))
@@ -371,15 +359,13 @@ func TestPortedErrorStatuses(t *testing.T) {
 		}
 	}
 	r.playlist("p1")
-	if w := r.do("owner", "POST", "/api/playlists/p1/batch/add", `{"items":[{"libraryItemId":"missing"}]}`); w.Code != 400 {
-		t.Errorf("batch add of a missing library item: %d %s, want 400", w.Code, w.Body)
-	}
-	if w := r.do("owner", "POST", "/api/collections", `{"name":"","libraryId":"library-1","books":["item-1"]}`); w.Code != 400 {
-		t.Errorf("empty collection name: %d %s, want 400", w.Code, w.Body)
-	}
+	testassert.CheckStatus(t,
+		r.do("owner", "POST", "/api/playlists/p1/batch/add", `{"items":[{"libraryItemId":"missing"}]}`),
+		400, "batch add of a missing library item")
+	testassert.CheckStatus(t,
+		r.do("owner", "POST", "/api/collections", `{"name":"","libraryId":"library-1","books":["item-1"]}`),
+		400, "empty collection name")
 	for _, path := range []string{"/api/playlists/p1/add", "/api/playlists/p1/batch/item"} {
-		if w := r.do("owner", "POST", path, `{"items":[]}`); w.Code != 404 {
-			t.Errorf("POST %s: %d, want 404 (unknown route)", path, w.Code)
-		}
+		testassert.CheckStatus(t, r.do("owner", "POST", path, `{"items":[]}`), 404, "POST %s", path)
 	}
 }

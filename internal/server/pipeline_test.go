@@ -91,9 +91,7 @@ func TestAPIRequiresAuthAndUnknownRoutesAre404(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := serve(manager, c.method, c.path, c.token)
-			if w.Code != c.status {
-				t.Fatalf("status=%d body=%q, want %d", w.Code, w.Body.String(), c.status)
-			}
+			testassert.RequireStatus(t, w, c.status)
 			if c.status == 401 && w.Body.String() != "Unauthorized" {
 				t.Fatalf("401 body=%q", w.Body.String())
 			}
@@ -335,9 +333,7 @@ func TestAccessLineLevels(t *testing.T) {
 func TestCloseStopsServingAndIsIdempotent(t *testing.T) {
 	manager, _ := newPipelineManager(t)
 	manager.Close()
-	if w := serve(manager, "GET", "/ping", ""); w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status after Close = %d", w.Code)
-	}
+	testassert.RequireStatus(t, serve(manager, "GET", "/ping", ""), http.StatusServiceUnavailable, "status after Close")
 	manager.Close()
 }
 
@@ -377,23 +373,17 @@ func TestValidateJSONBodyMiddleware(t *testing.T) {
 
 	t.Run("empty body passes through", func(t *testing.T) {
 		w := post("/api/no-such-route", token, "application/json", "   ")
-		if w.Code != http.StatusNotFound {
-			t.Fatalf("status=%d body=%q, want 404 from router", w.Code, w.Body.String())
-		}
+		testassert.RequireStatus(t, w, http.StatusNotFound)
 	})
 
 	t.Run("non-json content type passes through", func(t *testing.T) {
 		w := post("/api/no-such-route", "", "text/plain", "{invalid json")
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status=%d body=%q, want 401 from auth middleware", w.Code, w.Body.String())
-		}
+		testassert.RequireStatus(t, w, http.StatusUnauthorized)
 	})
 
 	t.Run("oversized json body returns 413", func(t *testing.T) {
 		huge := `{"x":"` + strings.Repeat("a", maxJSONBodyBytes+1) + `"}`
 		w := post("/api/libraries", "", "application/json", huge)
-		if w.Code != http.StatusRequestEntityTooLarge {
-			t.Fatalf("status=%d body=%q, want 413", w.Code, w.Body.String())
-		}
+		testassert.RequireStatus(t, w, http.StatusRequestEntityTooLarge)
 	})
 }

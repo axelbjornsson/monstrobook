@@ -36,9 +36,7 @@ func TestClientHandlerFallbackAndOverride(t *testing.T) {
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
-		if rec.Code != tc.want {
-			t.Fatalf("GET %s: status %d, want %d", tc.path, rec.Code, tc.want)
-		}
+		testassert.RequireStatus(t, rec, tc.want, "GET %s", tc.path)
 		if tc.body != "" && rec.Body.String() != tc.body {
 			t.Fatalf("GET %s: body %q, want %q", tc.path, rec.Body.String(), tc.body)
 		}
@@ -57,7 +55,5 @@ func TestClientHandlerFallbackAndOverride(t *testing.T) {
 	webui.FS = nil
 	rec = httptest.NewRecorder()
 	clientHandler("").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("empty clientHandler: status %d, want 404", rec.Code)
-	}
+	testassert.RequireStatus(t, rec, http.StatusNotFound, "empty clientHandler")
 }
