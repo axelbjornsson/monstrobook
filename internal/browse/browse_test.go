@@ -621,6 +621,17 @@ func TestCollapseSubseriesFilteredPage(t *testing.T) {
 	}
 }
 
+// A series of another library yields nothing on this library's page.
+func TestSubseriesPageScopedToLibrary(t *testing.T) {
+	r, root := subseriesRig(t), users()["root"]
+	s := seeder{t, r.d}
+	s.ins("libraries", "id", "lib-other", "name", "Other", "displayOrder", 1, "mediaType", "book", "provider", "google", "settings", "{}", "extraData", "{}", "createdAt", old, "updatedAt", old)
+	code, body := r.do(root, "GET", "/api/libraries/lib-other/items?collapseseries=1&filter=series."+b64("mega"), "")
+	if code != 200 || !strings.Contains(string(body), `"total":0`) {
+		t.Errorf("foreign series: %d %s", code, body)
+	}
+}
+
 // Collapsing series on the plain page hides all but the first book of a series.
 func TestCollapseSeriesHidesLaterBooks(t *testing.T) {
 	r, root := newRig(t), users()["root"]

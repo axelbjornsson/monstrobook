@@ -1236,3 +1236,24 @@ func TestRegisterPostCommitWarningKeepsAudioFile(t *testing.T) {
 		t.Fatalf("committed audio file missing: %v", err)
 	}
 }
+
+// The reused DP rows give the same similarity as fresh ones, whatever ran before.
+func TestSubstringSimilarityReusesRows(t *testing.T) {
+	var rows [2][]int
+	long := normalizeSearch("a very long episode title about something")
+	needle := normalizeSearch("episode title")
+	substringSimilarity(needle, long, &rows)
+	for _, tc := range []struct {
+		hay  string
+		want float64
+	}{{"episode title", 1}, {"ep", 1 - 11.0/13}, {"", 0}, {"xx episode titl", 1 - 1.0/13}} {
+		var fresh [2][]int
+		got := substringSimilarity(needle, normalizeSearch(tc.hay), &rows)
+		if want := substringSimilarity(needle, normalizeSearch(tc.hay), &fresh); got != want {
+			t.Errorf("%q: reused %v, fresh %v", tc.hay, got, want)
+		}
+		if got < tc.want-1e-9 || got > tc.want+1e-9 {
+			t.Errorf("%q: %v, want %v", tc.hay, got, tc.want)
+		}
+	}
+}

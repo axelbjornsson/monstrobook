@@ -18,6 +18,11 @@ rewrite (`git log 7051b3e5..HEAD`).
   bodies up to 10 MiB before auth and routing).
 - CORS is ported from upstream, so mobile cover and ebook loads work.
 - The web client fallback serves `index.html` for any extension-less GET.
+- Recent podcast episodes clamp `limit` and `page` to 2147483647 so their
+  product cannot overflow into a negative SQL OFFSET.
+- A series filter with `collapseseries=1` only lists books of the requested
+  library.
+- The podcast episode search truncates `title` to 1000 characters.
 
 ## Auth
 

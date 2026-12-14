@@ -3,6 +3,7 @@ package podcast
 import (
 	"database/sql"
 	"errors"
+	"math"
 	"net/http"
 
 	"monstrobook/internal/auth"
@@ -28,7 +29,8 @@ func (h *Handler) openLibrary(r *http.Request) (library db.Library, limit, page 
 	if limit < 0 || page < 0 {
 		return library, 0, 0, httpx.BadRequest("Invalid request. limit and page must be positive integers")
 	}
-	return library, limit, page, nil
+	// Clamped so limit*page cannot overflow.
+	return library, min(limit, math.MaxInt32), min(page, math.MaxInt32), nil
 }
 
 // libraryDownloads answers GET /api/libraries/{id}/episode-downloads: the

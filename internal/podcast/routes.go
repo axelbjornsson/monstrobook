@@ -105,9 +105,14 @@ func (h *Handler) searchEpisode(w http.ResponseWriter, r *http.Request, it *item
 	if parsed, err := h.fetchFeed(r.Context(), feedURL); err == nil {
 		matches = []match{}
 		needle := normalizeSearch(title)
+		needle = needle[:min(len(needle), maxSearchRunes)]
+		var rows [2][]int // DP scratch shared by every episode
 		for _, ep := range parsed.Episodes {
-			byTitle := substringSimilarity(needle, normalizeSearch(ep.Title))
-			bySubtitle := substringSimilarity(needle, normalizeSearch(ep.Subtitle))
+			if err := r.Context().Err(); err != nil {
+				return err
+			}
+			byTitle := substringSimilarity(needle, normalizeSearch(ep.Title), &rows)
+			bySubtitle := substringSimilarity(needle, normalizeSearch(ep.Subtitle), &rows)
 			if byTitle > .6 || bySubtitle > .6 {
 				matches = append(matches, match{ep, byTitle*.7 + bySubtitle*.3})
 			}
@@ -175,6 +180,9 @@ func validateOptionalJSON(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// maxSearchRunes bounds the ?title= needle (as metadata's maxQueryRunes).
+const maxSearchRunes = 1000
+
 func normalizeSearch(s string) []rune {
 	var out []rune
 	for _, r := range norm.NFD.String(strings.ToLower(strings.TrimSpace(s))) {
@@ -187,12 +195,16 @@ func normalizeSearch(s string) []rune {
 
 // substringSimilarity returns 1 - minEdit(needle, any substring of haystack)/len(needle)
 // to match Fuse.js's substring-aware fuzzy search (podcastUtils.js:439).
-func substringSimilarity(needle, haystack []rune) float64 {
+// rows holds the two DP rows, reused (and grown) across calls.
+func substringSimilarity(needle, haystack []rune, rows *[2][]int) float64 {
 	if len(needle) == 0 || len(haystack) == 0 {
 		return 0
 	}
-	prev := make([]int, len(haystack)+1)
-	curr := make([]int, len(haystack)+1)
+	for k := range rows {
+		rows[k] = slices.Grow(rows[k][:0], len(haystack)+1)[:len(haystack)+1]
+	}
+	prev, curr := rows[0], rows[1]
+	clear(prev)
 	for i, rn := range needle {
 		curr[0] = i + 1
 		for j, rh := range haystack {
