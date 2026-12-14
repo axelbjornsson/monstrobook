@@ -16,7 +16,8 @@ rewrite (`git log 7051b3e5..HEAD`).
 - The request pipeline is one middleware chain: recover, security headers,
   CORS, base path, clean path, `validateJSONBody` (validates non-empty JSON
   bodies up to 10 MiB before auth and routing).
-- CORS is ported from upstream, so mobile cover and ebook loads work.
+- CORS is ported from upstream, so mobile cover and ebook loads work, and sets
+  `Vary: Origin` when reflecting an allowed `Origin`.
 - The web client fallback serves `index.html` for any extension-less GET.
 - Recent podcast episodes clamp `limit` and `page` to 2147483647 so their
   product cannot overflow into a negative SQL OFFSET.
