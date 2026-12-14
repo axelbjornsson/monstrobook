@@ -120,7 +120,7 @@ func Run(ctx context.Context, args ...string) error {
 // RunWithStdin runs ffmpeg with stdin connected and the given arguments. On
 // failure the error carries what ffmpeg wrote to stderr.
 func RunWithStdin(ctx context.Context, stdin io.Reader, args ...string) error {
-	_, err := runStarted(ctx, nil, stdin, binary("FFMPEG_PATH", "ffmpeg"), append([]string{"-hide_banner", "-loglevel", "error"}, args...))
+	_, err := runStarted(ctx, nil, stdin, false, binary("FFMPEG_PATH", "ffmpeg"), append([]string{"-hide_banner", "-loglevel", "error"}, args...))
 	return err
 }
 
@@ -128,21 +128,28 @@ func RunWithStdin(ctx context.Context, stdin io.Reader, args ...string) error {
 // successfully. The callback runs synchronously before waiting for completion.
 // It shares Run's command configuration and error handling.
 func RunStarted(ctx context.Context, onStarted func(), args ...string) error {
-	_, err := runStarted(ctx, onStarted, nil, binary("FFMPEG_PATH", "ffmpeg"), append([]string{"-hide_banner", "-loglevel", "error"}, args...))
+	_, err := runStarted(ctx, onStarted, nil, false, binary("FFMPEG_PATH", "ffmpeg"), append([]string{"-hide_banner", "-loglevel", "error"}, args...))
 	return err
 }
 
 func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
-	return runStarted(ctx, nil, nil, bin, args)
+	return runStarted(ctx, nil, nil, true, bin, args)
 }
 
-func runStarted(ctx context.Context, onStarted func(), stdin io.Reader, bin string, args []string) ([]byte, error) {
-	var stdout, stderr bytes.Buffer
+// runStarted runs bin. Stdout is returned only when captureStdout is set
+// (ffprobe); otherwise it is discarded. Stderr is kept as a bounded tail for
+// the error.
+func runStarted(ctx context.Context, onStarted func(), stdin io.Reader, captureStdout bool, bin string, args []string) ([]byte, error) {
+	var stdout bytes.Buffer
+	stderr := &tailBuffer{max: stderrTailBytes}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	// WaitDelay bounds pipe draining after cancellation or direct-child exit;
 	// it does not impose a runtime limit on a command that is still running.
 	cmd.WaitDelay = commandWaitDelay
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, &stdout, &stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, io.Discard, stderr
+	if captureStdout {
+		cmd.Stdout = &stdout
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, commandError(err, stderr.String())
 	}
@@ -157,6 +164,29 @@ func runStarted(ctx context.Context, onStarted func(), stdin io.Reader, bin stri
 	}
 	return stdout.Bytes(), nil
 }
+
+const stderrTailBytes = 4096
+
+// tailBuffer keeps only the last max bytes written to it.
+type tailBuffer struct {
+	buf []byte
+	max int
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if len(p) >= t.max {
+		t.buf = append(t.buf[:0], p[len(p)-t.max:]...)
+		return n, nil
+	}
+	if over := len(t.buf) + len(p) - t.max; over > 0 {
+		t.buf = append(t.buf[:0], t.buf[over:]...)
+	}
+	t.buf = append(t.buf, p...)
+	return n, nil
+}
+
+func (t *tailBuffer) String() string { return string(t.buf) }
 
 func commandError(err error, stderr string) error {
 	if msg := strings.TrimSpace(stderr); msg != "" {
@@ -257,8 +287,14 @@ func ResizeImage(ctx context.Context, input, output string, width, height int) e
 }
 
 func runResizeImage(ctx context.Context, input, output string, width, height int) error {
-	if !forceExternalMedia() && resizeImageNative(input, output, width, height) {
-		return nil
+	if !forceExternalMedia() {
+		ok, err := resizeImageNative(input, output, width, height)
+		if err != nil {
+			return err // a decompression bomb is refused, not handed to ffmpeg
+		}
+		if ok {
+			return nil
+		}
 	}
 	select {
 	case resizeSem <- struct{}{}:

@@ -1,6 +1,11 @@
 package media
 
 import (
+	"bytes"
+	"context"
+	be "encoding/binary"
+	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -167,7 +172,7 @@ func TestResizeImageNative_RoundTripsAndDimensions(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if ok := resizeImageNative(tc.input, tc.output, tc.width, tc.height); !ok {
+			if ok, err := resizeImageNative(tc.input, tc.output, tc.width, tc.height); err != nil || !ok {
 				t.Fatalf("resizeImageNative(%q, %q, %d, %d) = false, want true", tc.input, tc.output, tc.width, tc.height)
 			}
 			img, format := decodeFile(t, tc.output)
@@ -209,7 +214,7 @@ func TestResizeImageNative_TransparentPNG(t *testing.T) {
 	}
 	writeTestPNG(t, src, img)
 
-	if !resizeImageNative(src, dst, 2, 2) {
+	if ok, err := resizeImageNative(src, dst, 2, 2); err != nil || !ok {
 		t.Fatal("resizeImageNative returned false for transparent PNG")
 	}
 	out, _ := decodeFile(t, dst)
@@ -259,7 +264,7 @@ func TestResizeImageNative_FallbacksReturnFalse(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if ok := resizeImageNative(tc.input, tc.output, tc.width, tc.height); ok {
+			if ok, err := resizeImageNative(tc.input, tc.output, tc.width, tc.height); ok || err != nil {
 				t.Fatalf("resizeImageNative(%q, %q, %d, %d) = true, want false", tc.input, tc.output, tc.width, tc.height)
 			}
 			if _, err := os.Stat(tc.output); err == nil {
@@ -341,5 +346,61 @@ func TestScalePix4_SubImageAndAreaAverage(t *testing.T) {
 		if up[i] != c.R || up[i+1] != c.G || up[i+2] != c.B || up[i+3] != c.A {
 			t.Fatalf("solid upscale pixel %d = %v, want %v", i/4, up[i:i+4], c)
 		}
+	}
+}
+
+func TestResizeImageNative_RejectsOversizedSource(t *testing.T) {
+	dir := t.TempDir()
+	// Header-only PNG declaring 20000x20000 (400 MP) with no pixel data.
+	var b bytes.Buffer
+	b.WriteString("\x89PNG\r\n\x1a\n")
+	ihdr := make([]byte, 13)
+	be.BigEndian.PutUint32(ihdr[0:], 20000)
+	be.BigEndian.PutUint32(ihdr[4:], 20000)
+	ihdr[8], ihdr[9] = 8, 6
+	_ = be.Write(&b, be.BigEndian, uint32(len(ihdr)))
+	chunk := append([]byte("IHDR"), ihdr...)
+	b.Write(chunk)
+	_ = be.Write(&b, be.BigEndian, crc32.ChecksumIEEE(chunk))
+	src := filepath.Join(dir, "bomb.png")
+	if err := os.WriteFile(src, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.png")
+	ok, err := resizeImageNative(src, out, 32, 32)
+	if ok || !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("resizeImageNative = %v, %v; want false, ErrImageTooLarge", ok, err)
+	}
+	if err := ResizeImage(context.Background(), src, filepath.Join(dir, "out.webp"), 32, 32); !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("ResizeImage err = %v, want ErrImageTooLarge", err)
+	}
+	// Extreme-aspect small source (1x50000 = 50k px) scaled to width=4096, height=-1
+	// would produce a 4096x204800000 destination and must also be rejected for webp.
+	var tall bytes.Buffer
+	tall.WriteString("\x89PNG\r\n\x1a\n")
+	tallIHDR := make([]byte, 13)
+	be.BigEndian.PutUint32(tallIHDR[0:], 1)
+	be.BigEndian.PutUint32(tallIHDR[4:], 50000)
+	tallIHDR[8], tallIHDR[9] = 8, 6
+	_ = be.Write(&tall, be.BigEndian, uint32(len(tallIHDR)))
+	tallChunk := append([]byte("IHDR"), tallIHDR...)
+	tall.Write(tallChunk)
+	_ = be.Write(&tall, be.BigEndian, crc32.ChecksumIEEE(tallChunk))
+	tallSrc := filepath.Join(dir, "tall.png")
+	if err := os.WriteFile(tallSrc, tall.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResizeImage(context.Background(), tallSrc, filepath.Join(dir, "tall.webp"), 4096, -1); !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("ResizeImage oversized dst webp err = %v, want ErrImageTooLarge", err)
+	}
+}
+
+func TestTailBufferKeepsLastBytes(t *testing.T) {
+	tb := &tailBuffer{max: 8}
+	for _, s := range []string{"abc", "defg", "hijklmnopq", "rs"} {
+		_, _ = tb.Write([]byte(s))
+	}
+	if got := tb.String(); got != "lmnopqrs" {
+		t.Fatalf("tail = %q", got)
 	}
 }
