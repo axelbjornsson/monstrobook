@@ -552,6 +552,14 @@ func TestCloseCancelsScheduledBackup(t *testing.T) {
 	if !hasCron {
 		t.Fatal("valid 5-field schedule did not start cron")
 	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := e.h.Create(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Create under a canceled context = %v", err)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(e.dir, "*")); len(leftovers) != 0 {
+		t.Fatalf("canceled backup left files: %v", leftovers)
+	}
 	done := make(chan struct{})
 	go func() { e.h.Close(); close(done) }()
 	select {
@@ -561,14 +569,6 @@ func TestCloseCancelsScheduledBackup(t *testing.T) {
 	}
 	if e.h.ctx.Err() == nil {
 		t.Fatal("Close did not cancel the handler context")
-	}
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := e.h.Create(canceled); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Create under a canceled context = %v", err)
-	}
-	if leftovers, _ := filepath.Glob(filepath.Join(e.dir, "*")); len(leftovers) != 0 {
-		t.Fatalf("canceled backup left files: %v", leftovers)
 	}
 }
 

@@ -1,7 +1,6 @@
 {
   "notes": [
     {
-<<<<<<< HEAD
       "id": "upload-empty-sanitized-title",
       "reason": "MiscController.js writes uploads into the library folder root when title sanitizes to empty (for example '..' or 'CON'). Go returns 400 for an empty sanitized title and skips empty author/series segments.",
       "client_impact": "Uploads with a title that sanitizes to nothing now get 400 instead of landing in the folder root."
