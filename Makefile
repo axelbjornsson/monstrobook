@@ -4,7 +4,7 @@
 ORACLE_NODE_CMD ?= $(shell if [ -n "$$IN_NIX_SHELL" ] || node -v 2>/dev/null | grep -q '^v22\.'; then echo node; elif command -v mise >/dev/null 2>&1; then echo "mise exec node@22 -- node"; else echo node; fi)
 ORACLE_ARGS ?=
 
-.PHONY: build test lint precommit upstream check verify oracle openapi oracle-unit oracle-routes client-audit web-e2e nix-shell nix-verify nix-test
+.PHONY: build test lint precommit install-hooks upstream check verify oracle openapi oracle-unit oracle-routes client-audit web-e2e nix-shell nix-verify nix-test
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o monstrobook ./cmd/monstrobook
@@ -22,6 +22,10 @@ precommit: lint test
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /dev/null ./cmd/monstrobook
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /dev/null ./cmd/monstrobook
 	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /dev/null ./cmd/monstrobook
+
+install-hooks:
+	chmod +x .githooks/pre-push
+	git config core.hooksPath .githooks
 
 upstream:
 	$(ORACLE_NODE_CMD) testmachine/oracle/fetch-upstream.mjs

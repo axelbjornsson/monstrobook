@@ -2,6 +2,17 @@ name: Unified replacement verification
 
 on:
   workflow_call:
+    inputs:
+      run_oracle:
+        description: Run the full Twin-Server Differential Oracle (TS v2.38.0 vs Go)
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      run_oracle:
+        description: Run the full Twin-Server Differential Oracle (TS v2.38.0 vs Go)
+        type: boolean
+        default: true
 
 jobs:
   verify:
@@ -24,23 +35,26 @@ jobs:
             node --test testmachine/scripts/verify-coverage.test.mjs
           '
       - name: Fetch pinned upstream TS v2.38.0
+        if: inputs.run_oracle
         uses: actions/checkout@v4
         with:
           repository: advplyr/audiobookshelf
           ref: 1430c9fc642d586ff91c8d4cbed20aab2c47e473
           path: .oracle-upstream
       - name: Install upstream dependencies
+        if: inputs.run_oracle
         run: |
           nix develop --command bash -euo pipefail -c '
             npm ci --prefix .oracle-upstream
           '
       - name: Twin-Server Differential Oracle (TS v2.38.0 vs Go + bidirectional rollback)
+        if: inputs.run_oracle
         run: |
           nix develop --command bash -euo pipefail -c '
             make ORACLE_NODE_CMD=node ORACLE_ARGS="--min-v8-pct 75 --min-route-pct 95" verify
           '
       - name: Upload oracle artifacts
-        if: always()
+        if: always() && inputs.run_oracle
         uses: actions/upload-artifact@v4
         with:
           name: oracle-verification

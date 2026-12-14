@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Local pre-push gate: runs Go precommit checks, oracle differ unit tests,
+# and the live Twin-Server Differential Oracle (TS v2.38.0 vs Go).
+# Bypass the live oracle in an emergency with SKIP_ORACLE=1 git push.
+
+run_in_env() {
+  if [ -n "${IN_NIX_SHELL:-}" ]; then
+    "$@"
+  elif command -v nix >/dev/null 2>&1; then
+    nix --extra-experimental-features 'nix-command flakes' develop --command "$@"
+  elif [ -x /nix/var/nix/profiles/default/bin/nix ]; then
+    /nix/var/nix/profiles/default/bin/nix --extra-experimental-features 'nix-command flakes' develop --command "$@"
+  else
+    "$@"
+  fi
+}
+
+echo "[pre-push] Running make precommit and make oracle-unit..."
+run_in_env bash -euo pipefail -c 'make precommit && make oracle-unit'
+
+if [ "${SKIP_ORACLE:-0}" = "1" ]; then
+  echo "[pre-push] SKIP_ORACLE=1 set — skipping live Twin-Server Differential Oracle."
+  exit 0
+fi
+
+echo "[pre-push] Ensuring pinned upstream TS v2.38.0 and running Twin-Server Differential Oracle..."
+run_in_env bash -euo pipefail -c 'make upstream && make ORACLE_NODE_CMD=node ORACLE_ARGS="--min-v8-pct 75 --min-route-pct 95" verify'

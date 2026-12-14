@@ -47,6 +47,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || !inputs.restore_latest
     name: Unified replacement verification
     uses: ./.github/workflows/go-backend.yml
+    with:
+      run_oracle: true
 
   release:
     name: Build & publish release binaries
