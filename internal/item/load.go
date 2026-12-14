@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -218,8 +219,8 @@ func loadBookRows(ctx context.Context, d *db.DB, ids []string, minified bool) (m
 	}
 	type minifiedBookRow struct {
 		db.Book
-		NumChapters   arrayCount `db:"numChapters"`
-		RawAudioFiles []byte     `db:"rawAudioFiles"`
+		NumChapters arrayCount `db:"numChapters"`
+		AudioCounts bookCounts `db:"rawAudioFiles"`
 	}
 	rows, err := selectIn[minifiedBookRow](ctx, d, `SELECT `+minifiedBookColumns+` FROM books WHERE id IN (?)`, "", ids)
 	if err != nil {
@@ -228,7 +229,7 @@ func loadBookRows(ctx context.Context, d *db.DB, ids []string, minified bool) (m
 	for i := range rows {
 		row := &rows[i]
 		normalizeBook(&row.Book)
-		c := bookAudioCounts(row.RawAudioFiles)
+		c := row.AudioCounts
 		c.NumChapters = int(row.NumChapters)
 		books[row.ID] = &Book{Book: row.Book, Authors: []Author{}, Series: []SeriesRef{}, minifiedCounts: &c}
 	}
@@ -242,6 +243,43 @@ type minifiedAudioFile struct {
 	} `json:"metadata"`
 }
 
+// Scan decodes the audioFiles JSON column during row scanning so batches never
+// retain all raw JSON blobs in memory at once or copy driver strings to []byte.
+func (c *bookCounts) Scan(src any) error {
+	switch v := src.(type) {
+	case nil:
+		*c = bookCounts{}
+	case string:
+		*c = bookAudioCountsString(v)
+	case []byte:
+		*c = bookAudioCounts(v)
+	default:
+		return fmt.Errorf("unexpected audioFiles type %T", v)
+	}
+	return nil
+}
+
+func bookAudioCountsString(raw string) bookCounts {
+	raw = trimJSONSpace(raw)
+	if len(raw) == 0 || raw == "[]" {
+		return bookCounts{}
+	}
+	// Small single-file audioFiles blobs cost less to copy than allocating a
+	// 512-byte json.Decoder + strings.Reader; larger multi-track blobs stream.
+	if len(raw) <= 1024 {
+		return bookAudioCounts([]byte(raw))
+	}
+	var files []minifiedAudioFile
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if err := dec.Decode(&files); err != nil {
+		return bookCounts{} // malformed audioFiles read as empty, matching db.JSON.Scan
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return bookCounts{}
+	}
+	return summarizeAudioFiles(files)
+}
+
 func bookAudioCounts(raw []byte) bookCounts {
 	raw = trimJSONSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("[]")) {
@@ -251,6 +289,10 @@ func bookAudioCounts(raw []byte) bookCounts {
 	if err := json.Unmarshal(raw, &files); err != nil {
 		return bookCounts{} // malformed audioFiles read as empty, matching db.JSON.Scan
 	}
+	return summarizeAudioFiles(files)
+}
+
+func summarizeAudioFiles(files []minifiedAudioFile) bookCounts {
 	var counts bookCounts
 	counts.NumAudioFiles = len(files)
 	for _, f := range files {
