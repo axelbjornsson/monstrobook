@@ -984,3 +984,108 @@ func TestRateLimiterDoesNotAdvanceOnCancelledOrExpiredContext(t *testing.T) {
 		t.Fatalf("expired deadline advanced limiter.next from %v to %v", before, l.next)
 	}
 }
+
+func TestCoverSearchCloseAndDuplicateRequestID(t *testing.T) {
+	firstStarted := make(chan struct{}, 1)
+	firstCanceled := make(chan struct{}, 1)
+	secondStarted := make(chan struct{}, 1)
+	secondCanceled := make(chan struct{}, 1)
+	var reqNum atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqNum.Add(1)
+		if n == 1 {
+			firstStarted <- struct{}{}
+			<-r.Context().Done()
+			firstCanceled <- struct{}{}
+			return
+		}
+		secondStarted <- struct{}{}
+		<-r.Context().Done()
+		secondCanceled <- struct{}{}
+	}))
+	defer srv.Close()
+
+	hn := newHarness(t)
+	hn.h.svc = newServices(getter{srv.Client()}, Endpoints{Google: srv.URL + "/google"})
+
+	var events []string
+	var mu sync.Mutex
+	reply := func(event string, _ any) {
+		mu.Lock()
+		events = append(events, event)
+		mu.Unlock()
+	}
+
+	hn.h.StartCoverSearch(CoverRequest{RequestID: "dup", Title: "One", Provider: "google"}, reply)
+	<-firstStarted
+	// Starting a second search with the same RequestID cancels the first and keeps the second cancellable.
+	hn.h.StartCoverSearch(CoverRequest{RequestID: "dup", Title: "Two", Provider: "google"}, reply)
+	select {
+	case <-firstCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first search was not canceled when duplicate requestID started")
+	}
+	<-secondStarted
+	// Give the first goroutine time to run forget("dup", oldToken) before canceling the second.
+	time.Sleep(20 * time.Millisecond)
+
+	hn.h.CancelCoverSearch("dup", reply)
+	select {
+	case <-secondCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second search was not canceled; first search forget likely deleted its entry")
+	}
+	mu.Lock()
+	gotCancel := slices.Contains(events, "cover_search_cancelled")
+	mu.Unlock()
+	if !gotCancel {
+		t.Fatalf("expected cover_search_cancelled event, got %v", events)
+	}
+
+	// Start another search and verify Close cancels and waits for it.
+	hn.h.StartCoverSearch(CoverRequest{RequestID: "closing", Title: "Three", Provider: "google"}, reply)
+	<-secondStarted
+	closed := make(chan struct{})
+	go func() {
+		hn.h.Close()
+		close(closed)
+	}()
+	select {
+	case <-secondCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not cancel in-flight cover search")
+	}
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after cover search exited")
+	}
+}
+
+func TestFuzzySearchStopsWhenContextCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Cancel after the first empty response so the fuzzy fallback loops must
+		// stop via ctx.Err() instead of issuing author-validation / fuzzy retries.
+		hits.Add(1)
+		cancel()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer srv.Close()
+
+	hn := newHarness(t)
+	hn.h.svc = newServices(getter{srv.Client()}, Endpoints{
+		Google:   srv.URL + "/google",
+		Audnexus: srv.URL + "/nexus",
+	})
+	got := hn.h.SearchBooks(ctx, BookQuery{Provider: "google", Title: "The Hobbit - Unabridged", Author: "J. R. R. Tolkien", MaxFuzzy: 5})
+	if len(got) != 0 {
+		t.Fatalf("got %d results, want 0", len(got))
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("server received %d requests after cancel on first hit, want 1", hits.Load())
+	}
+}

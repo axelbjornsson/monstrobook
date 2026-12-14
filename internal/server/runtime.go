@@ -84,6 +84,7 @@ func (rt *Runtime) build(getenv func(string) string, restore backup.Restore) (er
 	}
 	filters := filterdata.NewCache()
 	rt.metadata = metadata.New(rt.data, emit)
+	rt.own(rt.metadata.Close)
 	notifier := notify.New(rt.settings, emit)
 	lists := list.New(rt.data, rt.settings, emit)
 	podcasts := podcast.New(rt.data, rt.settings, filters, cfg, emit, notifier.TriggerEvent, lists.AnnouncePlaylists)

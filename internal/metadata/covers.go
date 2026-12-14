@@ -39,37 +39,74 @@ type coverEvent struct {
 	Error     string   `json:"error,omitempty"`
 }
 
+type coverSearchEntry struct {
+	token  uint64
+	cancel context.CancelFunc
+}
+
 // coverSearches are the running socket cover searches by request id. The zero
 // value is ready to use.
 type coverSearches struct {
 	mu      sync.Mutex
-	running map[string]context.CancelFunc
+	closed  bool
+	next    uint64
+	running map[string]coverSearchEntry
+	wg      sync.WaitGroup
 }
 
-func (c *coverSearches) start(requestID string, cancel context.CancelFunc) {
+func (c *coverSearches) start(requestID string, run func(ctx context.Context, token uint64)) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.running == nil {
-		c.running = map[string]context.CancelFunc{}
+	if c.closed {
+		c.mu.Unlock()
+		return
 	}
-	c.running[requestID] = cancel
+	if c.running == nil {
+		c.running = map[string]coverSearchEntry{}
+	}
+	if prev, ok := c.running[requestID]; ok {
+		prev.cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.next++
+	token := c.next
+	c.running[requestID] = coverSearchEntry{token: token, cancel: cancel}
+	c.wg.Add(1)
+	c.mu.Unlock()
+	go func() {
+		defer c.wg.Done()
+		defer cancel()
+		run(ctx, token)
+	}()
 }
 
-func (c *coverSearches) forget(requestID string) {
+func (c *coverSearches) forget(requestID string, token uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.running, requestID)
+	if cur, ok := c.running[requestID]; ok && cur.token == token {
+		delete(c.running, requestID)
+	}
 }
 
 func (c *coverSearches) stop(requestID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	cancel, ok := c.running[requestID]
+	entry, ok := c.running[requestID]
 	if ok {
-		cancel()
+		entry.cancel()
 		delete(c.running, requestID)
 	}
 	return ok
+}
+
+func (c *coverSearches) close() {
+	c.mu.Lock()
+	c.closed = true
+	for id, entry := range c.running {
+		entry.cancel()
+		delete(c.running, id)
+	}
+	c.mu.Unlock()
+	c.wg.Wait()
 }
 
 // StartCoverSearch runs req in the background and returns at once. Each
@@ -77,10 +114,7 @@ func (c *coverSearches) stop(requestID string) bool {
 // sends cover_search_provider_error; cover_search_complete follows when every
 // provider has answered, unless the search was cancelled first.
 func (h *Handler) StartCoverSearch(req CoverRequest, reply func(event string, payload any)) {
-	ctx, cancel := context.WithCancel(context.Background())
-	h.covers.start(req.RequestID, cancel)
-	go func() {
-		defer cancel()
+	h.covers.start(req.RequestID, func(ctx context.Context, token uint64) {
 		var wg sync.WaitGroup
 		for _, provider := range coverProviders(req) {
 			wg.Go(func() {
@@ -88,11 +122,11 @@ func (h *Handler) StartCoverSearch(req CoverRequest, reply func(event string, pa
 			})
 		}
 		wg.Wait()
-		h.covers.forget(req.RequestID)
+		h.covers.forget(req.RequestID, token)
 		if ctx.Err() == nil {
 			reply("cover_search_complete", coverEvent{RequestID: req.RequestID})
 		}
-	}()
+	})
 }
 
 // CancelCoverSearch stops a running cover search. It sends nothing more; the

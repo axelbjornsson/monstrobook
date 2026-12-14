@@ -105,6 +105,9 @@ func New(d *db.DB, emit events.Emitter) *Handler {
 	}
 }
 
+// Close cancels any running background cover searches and waits for them.
+func (h *Handler) Close() { h.covers.close() }
+
 // Routes registers the search routes (any signed-in user) and the custom
 // provider routes (admin only) on mux.
 func (h *Handler) Routes(mux *http.ServeMux) {
