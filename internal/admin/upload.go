@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf16"
-	"unicode/utf8"
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
@@ -146,20 +145,34 @@ func sanitizeUploadName(name string) string {
 		return ""
 	}
 	name = spaceRun.ReplaceAllString(strings.TrimRight(name, ". "), " ")
-	if len(utf16.Encode([]rune(name))) > 255 {
+	if utf16Len(name) > 255 {
 		ext := filepath.Ext(name)
-		extUnits := len(utf16.Encode([]rune(ext)))
-		if extUnits >= 255 {
-			ext = ""
-			extUnits = 0
+		if utf16Len(ext) >= 255 {
+			// An extension that leaves no room for a base is cut with the name.
+			return strings.TrimSpace(cutUTF16(name, 255))
 		}
-		base := strings.TrimSuffix(name, ext)
-		limit := 255 - extUnits
-		for len(base) > 0 && len(utf16.Encode([]rune(base))) > limit {
-			_, size := utf8.DecodeLastRuneInString(base)
-			base = base[:len(base)-size]
-		}
-		name = strings.TrimSpace(base) + ext
+		name = strings.TrimSpace(cutUTF16(strings.TrimSuffix(name, ext), 255-utf16Len(ext))) + ext
 	}
 	return name
+}
+
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// cutUTF16 shortens s on a rune boundary to at most max UTF-16 units in O(max).
+func cutUTF16(s string, max int) string {
+	n := 0
+	for i, r := range s {
+		rl := utf16.RuneLen(r)
+		if n+rl > max {
+			return s[:i]
+		}
+		n += rl
+	}
+	return s
 }

@@ -111,6 +111,8 @@ rewrite (`git log 7051b3e5..HEAD`).
 
 - A settings PATCH value of the wrong type is a 400.
 - An invalid backup cron expression no longer stops the server.
+- An upload whose title sanitizes to nothing (for example `..`) is a 400; an
+  author or series that does is skipped, so files no longer land in the folder root.
 
 ## Notifications
 

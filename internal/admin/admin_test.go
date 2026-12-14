@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/config"
@@ -427,6 +428,39 @@ func TestSanitizeUploadName(t *testing.T) {
 	longExt := "a." + strings.Repeat("b", 260)
 	if got := sanitizeUploadName(longExt); len(got) != 255 {
 		t.Errorf("oversized extension: len=%d, want 255", len(got))
+	}
+	// A 300-unit extension used to loop forever; the result stays within 255 units.
+	for _, in := range []string{"a." + strings.Repeat("b", 300), "." + strings.Repeat("b", 300), "a." + strings.Repeat("é", 300)} {
+		done := make(chan string, 1)
+		go func() { done <- sanitizeUploadName(in) }()
+		select {
+		case got := <-done:
+			if n := utf16Len(got); n == 0 || n > 255 {
+				t.Errorf("%.12q: %d units, want 1..255", in, n)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%.12q: sanitizeUploadName did not terminate", in)
+		}
+	}
+}
+
+func TestUploadEmptySanitizedSegments(t *testing.T) {
+	e := newEnv(t)
+	root := t.TempDir()
+	e.exec("UPDATE libraryFolders SET path = ? WHERE id = ?", root, abFolder)
+	fields := map[string]string{"title": "Title", "author": "..", "series": "CON", "library": audiobooks, "folder": abFolder}
+	if w := e.do(listenerID, true, upload(t, fields, "a.mp3")); w.Code != 200 {
+		t.Fatalf("status %d", w.Code)
+	}
+	if _, err := os.Stat(filepath.Join(root, "Title", "a.mp3")); err != nil {
+		t.Errorf("empty author and series should be skipped: %v", err)
+	}
+	fields["title"] = ".."
+	if w := e.do(listenerID, true, upload(t, fields, "b.mp3")); w.Code != 400 {
+		t.Errorf("empty title: status %d, want 400", w.Code)
+	}
+	if _, err := os.Stat(filepath.Join(root, "b.mp3")); err == nil {
+		t.Error("file written into the library root")
 	}
 }
 
