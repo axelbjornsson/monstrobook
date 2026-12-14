@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 
 	"monstrobook/internal/testassert"
@@ -63,4 +64,21 @@ func TestPrefixes(t *testing.T) {
 			t.Errorf("display %q -> %q, want %q", in, got, want[1])
 		}
 	}
+}
+
+func TestCollateConcurrent(t *testing.T) {
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 200 {
+				if LocaleCompare("alpha", "Beta") >= 0 {
+					t.Error("LocaleCompare mismatch")
+				}
+				if NaturalBaseCompare("Book 2", "book 10") >= 0 {
+					t.Error("NaturalBaseCompare mismatch")
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

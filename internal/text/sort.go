@@ -25,16 +25,16 @@ import (
 )
 
 // A collate.Collator keeps scratch buffers and is not safe for concurrent
-// use, so every comparison holds mu.
+// use, so each comparison borrows one from a pool instead of serializing on a
+// global mutex.
 var (
-	mu sync.Mutex
-	// variant is `a.localeCompare(b)` with no options: tertiary strength, so
+	// variantPool holds `a.localeCompare(b)` collators: tertiary strength, so
 	// case and accents break ties (lowercase before uppercase).
-	variant = collate.New(language.Und)
-	// naturalBase is `new Intl.Collator(undefined, {numeric: true,
-	// sensitivity: 'base'}).compare`, the comparer of upstream's naturalSort
+	variantPool = sync.Pool{New: func() any { return collate.New(language.Und) }}
+	// naturalBasePool holds `new Intl.Collator(undefined, {numeric: true,
+	// sensitivity: 'base'})` collators, the comparer of upstream's naturalSort
 	// (server/utils/libraryHelpers.js:3-5).
-	naturalBase = collate.New(language.Und, collate.Numeric, collate.Loose)
+	naturalBasePool = sync.Pool{New: func() any { return collate.New(language.Und, collate.Numeric, collate.Loose) }}
 )
 
 // quotes folds the typographic single quotes onto the ASCII apostrophe: ICU
@@ -44,10 +44,10 @@ var quotes = strings.NewReplacer("\u2018", "'", "\u2019", "'")
 
 // LocaleCompare reports -1, 0 or 1 like `a.localeCompare(b)`.
 func LocaleCompare(a, b string) int {
-	mu.Lock()
-	defer mu.Unlock()
+	c, _ := variantPool.Get().(*collate.Collator)
+	defer variantPool.Put(c)
 	fa, fb := quotes.Replace(a), quotes.Replace(b)
-	if r := variant.CompareString(fa, fb); r != 0 || (fa == a && fb == b) {
+	if r := c.CompareString(fa, fb); r != 0 || (fa == a && fb == b) {
 		return r
 	}
 	// Equal apart from the quote variants, which differ at tertiary level.
@@ -58,9 +58,9 @@ func LocaleCompare(a, b string) int {
 // `new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'})`:
 // digit runs compare by value and case and accents are ignored.
 func NaturalBaseCompare(a, b string) int {
-	mu.Lock()
-	defer mu.Unlock()
-	return naturalBase.CompareString(quotes.Replace(a), quotes.Replace(b))
+	c, _ := naturalBasePool.Get().(*collate.Collator)
+	defer naturalBasePool.Put(c)
+	return c.CompareString(quotes.Replace(a), quotes.Replace(b))
 }
 
 // SequenceLess orders series sequences like the comparator of seriesFilters.js
