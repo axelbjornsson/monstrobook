@@ -50,11 +50,12 @@ type batch struct {
 
 // libPending holds the debounced updates and task for a single library.
 type libPending struct {
-	pending []fileUpdate
-	being   map[string]bool // files still being written
-	timer   *time.Timer
-	seq     uint64
-	task    *events.Task
+	pending    []fileUpdate
+	pendingSet map[string]struct{} // O(1) dedup for pending
+	being      map[string]bool     // files still being written
+	timer      *time.Timer
+	seq        uint64
+	task       *events.Task
 }
 
 type fsTimerKey struct {
@@ -218,10 +219,8 @@ func (w *watcher) addUpdate(libraryID, path string) bool {
 	}
 	lp := w.byLib[libraryID]
 	if lp != nil {
-		for _, u := range lp.pending {
-			if u.path == path {
-				return false
-			}
+		if _, dup := lp.pendingSet[path]; dup {
+			return false
 		}
 	}
 	for _, f := range lib.folders {
@@ -233,7 +232,10 @@ func (w *watcher) addUpdate(libraryID, path string) bool {
 			return false
 		}
 		if lp == nil {
-			lp = &libPending{being: map[string]bool{}}
+			lp = &libPending{
+				pendingSet: map[string]struct{}{},
+				being:      map[string]bool{},
+			}
 			w.byLib[libraryID] = lp
 		}
 		w.stopTimer(lp.timer)
@@ -251,6 +253,7 @@ func (w *watcher) addUpdate(libraryID, path string) bool {
 			w.s.emit.TaskStarted(task)
 		}
 		lp.pending = append(lp.pending, fileUpdate{path: path, relPath: rel, folderID: f.id, libraryID: libraryID})
+		lp.pendingSet[path] = struct{}{}
 		return true
 	}
 	return false
@@ -790,8 +793,13 @@ func watchDirs(fsw *fsnotify.Watcher, root, from string) error {
 		if rel, _ := filepath.Rel(root, p); p != root && ignoredPath(rel) {
 			return filepath.SkipDir
 		}
-		if err := fsw.Add(p); err != nil && (p == root || !errors.Is(err, os.ErrNotExist)) {
-			return err
+		if _, err := os.Lstat(filepath.Join(p, ".ignore")); err == nil {
+			return filepath.SkipDir
+		}
+		if err := fsw.Add(p); err != nil {
+			if p == root || !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("[FolderWatcher] watch dir failed", "path", p, "error", err)
+			}
 		}
 		return nil
 	})
