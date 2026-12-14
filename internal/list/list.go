@@ -132,6 +132,35 @@ func (c container[R, V]) list(ctx context.Context, user *auth.Principal, where s
 	return accessibleViews(rows, user, c.libraryID, func(r R) (V, error) { return c.viewOf(ctx, user, r) })
 }
 
+// listPaged filters and optionally sorts the lightweight rows, counts total,
+// slices to the requested page, and builds full views only for that page.
+func (c container[R, V]) listPaged(ctx context.Context, user *auth.Principal, limit, page int, sortRows func([]R), where string, args ...any) ([]V, int, error) {
+	var rows []R
+	if err := c.h.db.Select(ctx, &rows, `SELECT * FROM `+c.table+` `+where, args...); err != nil {
+		return nil, 0, err
+	}
+	accessible := make([]R, 0, len(rows))
+	for _, r := range rows {
+		if user.CanAccessLibrary(c.libraryID(r)) {
+			accessible = append(accessible, r)
+		}
+	}
+	if sortRows != nil {
+		sortRows(accessible)
+	}
+	total := len(accessible)
+	paged := pageOf(accessible, limit, page)
+	views := make([]V, 0, len(paged))
+	for _, r := range paged {
+		view, err := c.viewOf(ctx, user, r)
+		if err != nil {
+			return nil, 0, err
+		}
+		views = append(views, view)
+	}
+	return views, total, nil
+}
+
 func (c container[R, V]) finish(w http.ResponseWriter, r *http.Request, user *auth.Principal, id, event string, adjust func(context.Context, *V)) error {
 	var row R
 	if err := c.h.db.Get(r.Context(), &row, `SELECT * FROM `+c.table+` WHERE id=?`, id); err != nil {

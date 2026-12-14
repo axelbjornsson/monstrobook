@@ -209,7 +209,10 @@ func (h *Handler) libraryPlaylists(w http.ResponseWriter, r *http.Request, user 
 	if err != nil {
 		return err
 	}
-	views, err := h.userPlaylists(r.Context(), user, libraryID)
+	sortByName := func(rows []db.Playlist) {
+		slices.SortStableFunc(rows, func(a, b db.Playlist) int { return text.LocaleCompare(db.Val(a.Name), db.Val(b.Name)) })
+	}
+	views, total, err := h.playlistSpec().listPaged(r.Context(), user, limit, page, sortByName, `WHERE userId=? AND libraryId=?`, user.ID, libraryID)
 	if err != nil {
 		return err
 	}
@@ -218,7 +221,7 @@ func (h *Handler) libraryPlaylists(w http.ResponseWriter, r *http.Request, user 
 		Total   int            `json:"total"`
 		Limit   int            `json:"limit"`
 		Page    int            `json:"page"`
-	}{pageOf(views, limit, page), len(views), limit, page})
+	}{views, total, limit, page})
 }
 
 func (h *Handler) getPlaylist(w http.ResponseWriter, r *http.Request, user *auth.Principal) error {
