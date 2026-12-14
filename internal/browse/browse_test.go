@@ -187,8 +187,8 @@ func TestFiltersSelectExactlyTheMatchingItems(t *testing.T) {
 			t.Errorf("filter %s: status %d, want %d", filter, got, status)
 		}
 	}
-	if got := r.status(root, "GET", "/api/libraries/l1/items?sort=bogus", ""); got != 400 {
-		t.Errorf("unknown book sort: status %d, want 400", got)
+	if got := r.status(root, "GET", "/api/libraries/l1/items?sort=bogus", ""); got != 200 {
+		t.Errorf("unknown book sort: status %d, want 200", got)
 	}
 }
 
@@ -219,6 +219,8 @@ func TestSortsOrderItemsByTheirKey(t *testing.T) {
 		{"authorNameLF asc", "sort=media.metadata.authorNameLF&desc=0", false, []string{"i6", "i3", "i5", "i1", "i2", "i4"}},
 		// Series filter without sort orders by sequence ASC NULLS LAST; with non-sequence sort it breaks ties by sequence.
 		{"series filter default sequence", "filter=series." + b64("s2"), false, []string{"i4", "i5", "i3"}},
+		// An unknown key (Absorb sends media.metadata.series.sequence) adds no order of its own, as upstream.
+		{"series filter unknown sort", "sort=media.metadata.series.sequence&filter=series." + b64("s2") + "&limit=100&page=0&collapseseries=0", false, []string{"i4", "i5", "i3"}},
 		{"page", "sort=addedAt&limit=2&page=1", false, []string{"i3", "i4"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

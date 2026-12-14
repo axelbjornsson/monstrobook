@@ -235,8 +235,9 @@ func seriesFilterID(filter string) (string, bool) {
 	return id, id != "no-series"
 }
 
-// orderSQL is the ORDER BY clause of a sort key. A book library answers 400
-// for an unknown key; a podcast library adds no ORDER BY for one. Filtering by
+// orderSQL is the ORDER BY clause of a sort key. An unknown key adds no ORDER
+// BY, as upstream's getOrder returns [] for it (clients such as Absorb send
+// sort=media.metadata.series.sequence). Filtering by
 // a specific series adds a secondary ascending sort by sequence
 // (libraryItemsBookFilters.js:504-507).
 func orderSQL(sortBy, filter string, desc, ignorePrefix, podcast bool, user *auth.Principal) (string, []any, error) {
@@ -248,9 +249,6 @@ func orderSQL(sortBy, filter string, desc, ignorePrefix, podcast bool, user *aut
 	var args []any
 	if sortBy != "" {
 		def, ok := sortDefs[sortBy]
-		if !ok && !podcast {
-			return "", nil, httpx.BadRequest("unsupported sort field")
-		}
 		if ok && !(podcast && def.bookOnly) {
 			expr := def.expr
 			switch {
