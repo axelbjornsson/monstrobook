@@ -549,3 +549,53 @@ func TestSocketEmitReportsWhetherTheConnectionIsOpen(t *testing.T) {
 		t.Fatal("Emit after close reported success")
 	}
 }
+
+func TestOversizedFrameClosesConnection(t *testing.T) {
+	srv := testServer(t)
+	ws, _ := connect(t, srv.url)
+	// The server may reset the connection while the frame is still being written.
+	_ = websocket.Message.Send(ws, "42[\"x\",\""+strings.Repeat("a", maxPayload+1)+"\"]")
+	expectClosed(t, ws)
+}
+
+// A demoted administrator stops receiving the live log stream. The log sink
+// re-enters the hub through EmitSocket, so the removal must not hold h.mu.
+func TestDemotedAdminLosesLogListener(t *testing.T) {
+	srv := testServer(t)
+	ws, id := connect(t, srv.url)
+	login(t, ws, "tok-admin")
+	srv.backend.removeLogListener = func(socketID string) {
+		srv.hub.EmitSocket(socketID, "log", 1) // would deadlock if h.mu were held
+		srv.disconnects <- socketID
+	}
+	if _, err := srv.backend.d.Exec(context.Background(), `UPDATE users SET type='user' WHERE id='admin-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.hub.Refresh(context.Background(), "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+	srv.waitDisconnect(t, id)
+}
+
+func TestReauthAsNonAdminRemovesLogListener(t *testing.T) {
+	srv := testServer(t)
+	ws, id := connect(t, srv.url)
+	login(t, ws, "tok-admin")
+	login(t, ws, "tok-alice")
+	srv.waitDisconnect(t, id)
+}
+
+func TestEmitSocketSkipsRevokedClients(t *testing.T) {
+	srv := testServer(t)
+	ws, id := connect(t, srv.url)
+	login(t, ws, "tok-alice")
+	srv.hub.mu.Lock()
+	srv.hub.clients[id].state = clientRevoked
+	srv.hub.mu.Unlock()
+	if srv.hub.EmitSocket(id, "log", 1) {
+		t.Fatal("EmitSocket delivered to a revoked client")
+	}
+	if _, ok := srv.hub.userFor(id); ok {
+		t.Fatal("userFor returned a revoked client")
+	}
+}

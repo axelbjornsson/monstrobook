@@ -135,6 +135,11 @@ func (h *Hub) handleAuth(s *Socket, raw any) {
 	if !attached {
 		return
 	}
+	// A live log stream belongs to the admin who requested it. The sink
+	// re-enters h.mu through EmitSocket, so remove it only after unlocking.
+	if previous != nil && previous.IsAdmin() && (!user.IsAdmin() || previous.ID != user.ID) {
+		backend.RemoveLogListener(s.ID())
+	}
 	// SocketAuthority.js:336-345
 	if previous != nil {
 		if previous.ID == user.ID {

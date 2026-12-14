@@ -366,8 +366,9 @@ func (h *Hub) ResetAuth() {
 func (h *Hub) EmitSocket(socketID, event string, payload any) bool {
 	h.mu.RLock()
 	client := h.clients[socketID]
+	revoked := client != nil && client.state == clientRevoked
 	h.mu.RUnlock()
-	if client == nil || client.socket == nil {
+	if client == nil || client.socket == nil || revoked {
 		return false
 	}
 	return client.socket.Emit(event, payload)
