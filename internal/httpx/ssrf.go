@@ -38,7 +38,7 @@ func (p filterPolicy) exempt(host string) bool {
 		return true
 	}
 	for _, allowed := range p.whitelist {
-		if allowed == host {
+		if strings.EqualFold(allowed, host) {
 			return true
 		}
 	}
@@ -86,6 +86,10 @@ func NewSafeClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		ResponseHeaderTimeout: 30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConns:          100,
+		ExpectContinueTimeout: 1 * time.Second,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil {
@@ -114,6 +118,8 @@ func NewSafeClient() *http.Client {
 		},
 	}
 	if policy.proxy {
+		// EXP_PROXY_SUPPORT=1 already disables the SSRF filter, so honouring
+		// standard HTTP(S)_PROXY environment variables cannot bypass it.
 		transport.Proxy = http.ProxyFromEnvironment
 	}
 	return &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {

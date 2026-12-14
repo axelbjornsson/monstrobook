@@ -54,6 +54,7 @@ rewrite (`git log 7051b3e5..HEAD`).
 - Remote cover and author images are rejected when the `Content-Type` is SVG,
   including `image/svg+xml; charset=utf-8` and other casings.
 - Custom metadata providers go through the SSRF guard.
+- `EXP_PROXY_SUPPORT=1` honours `HTTP_PROXY`/`HTTPS_PROXY` via `http.ProxyFromEnvironment` on outbound requests, and `SSRF_REQUEST_FILTER_WHITELIST` matches hostnames case-insensitively.
 - One deletion implementation (in `item`) serves item, library, library-issues
   and folder removal.
 
