@@ -112,6 +112,8 @@ rewrite (`git log 7051b3e5..HEAD`).
 
 - A created share always carries `isDownloadable` (upstream omits it when the
   request did not set it).
+- The `share_session_id` cookie sets `Secure` when served over HTTPS or behind
+  `X-Forwarded-Proto: https`.
 - Feed XML is written by `encoding/xml`: empty elements are an open and close
   tag pair (`<atom:link ...></atom:link>`) and a newline follows the XML
   declaration. Same elements, attributes and values.
@@ -131,6 +133,8 @@ rewrite (`git log 7051b3e5..HEAD`).
 - `MaxNotificationQueue` and `NotificationDelay` are persisted in notification
   settings, but notifications are delivered synchronously without queueing or
   artificial delay.
+- Notification rules scoped to a `libraryId` fire only for events from that
+  library (including podcast RSS feed failure/disabled events).
 
 ## Realtime
 

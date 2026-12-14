@@ -388,3 +388,31 @@ func TestNotifyBlocksLoopbackSSRF(t *testing.T) {
 		t.Fatal("loopback server was reached despite SSRF filter")
 	}
 }
+
+func TestTriggerEventLibraryScopedRules(t *testing.T) {
+	a := newApprise(t)
+	e := newEnv(t, a.URL)
+	e.create(`{"eventName":"onRSSFeedFailed","libraryId":"lib-a","urls":["d://t"],"titleTemplate":"A","enabled":true}`)
+	e.create(`{"eventName":"onRSSFeedFailed","urls":["d://t"],"titleTemplate":"any","enabled":true}`)
+	titles := func(data map[string]any) (out []string) {
+		a.mu.Lock()
+		a.payloads = nil
+		a.mu.Unlock()
+		if err := e.h.TriggerEvent(context.Background(), "onRSSFeedFailed", data); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range a.received() {
+			out = append(out, p.Title)
+		}
+		return out
+	}
+	if got := titles(map[string]any{"libraryId": "lib-a"}); len(got) != 2 {
+		t.Errorf("library A delivered %v, want both rules", got)
+	}
+	if got := titles(map[string]any{"libraryId": "lib-b"}); len(got) != 1 || got[0] != "any" {
+		t.Errorf("library B delivered %v, want only the unscoped rule", got)
+	}
+	if got := titles(map[string]any{}); len(got) != 2 {
+		t.Errorf("no libraryId delivered %v, want both rules", got)
+	}
+}

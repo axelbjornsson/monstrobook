@@ -1,6 +1,7 @@
 {
   "notes": [
     {
+<<<<<<< HEAD
       "id": "upload-empty-sanitized-title",
       "reason": "MiscController.js writes uploads into the library folder root when title sanitizes to empty (for example '..' or 'CON'). Go returns 400 for an empty sanitized title and skips empty author/series segments.",
       "client_impact": "Uploads with a title that sanitizes to nothing now get 400 instead of landing in the folder root."
@@ -19,6 +20,16 @@
       "id": "username-case-insensitive",
       "reason": "User.js checkUserExistsWithUsername is case-sensitive even though local login matches usernames case-insensitively. Go rejects case-only duplicate usernames on create and update.",
       "client_impact": "Creating or renaming a user to match an existing username in different case now returns 400."
+    },
+    {
+      "id": "notify-library-scope",
+      "reason": "NotificationManager.js ignores the notification libraryId filter when delivering events. Go skips rules scoped to a different libraryId, including podcast RSS feed failure/disabled events.",
+      "client_impact": "Library-scoped notification rules fire only for events from that library."
+    },
+    {
+      "id": "share-session-cookie-secure",
+      "reason": "Upstream sets share_session_id without the Secure attribute even over HTTPS. Go sets Secure when served over TLS or X-Forwarded-Proto: https, matching auth cookies.",
+      "client_impact": "HTTPS share sessions set Secure on share_session_id; plain HTTP is unchanged."
     },
     {
       "id": "unavailable-library-root",

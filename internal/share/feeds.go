@@ -253,8 +253,9 @@ func (h *Handler) writeEpisodes(ctx context.Context, feed db.Feed, src *source, 
 	for i, ep := range src.episodes {
 		row := ep.FeedEpisode
 		row.ID, row.CreatedAt, row.UpdatedAt = "", now, now
-		if kept, ok := byPath[db.Val(ep.FilePath)]; ok {
+		if kept, ok := byPath[db.Val(ep.FilePath)]; ok && db.Val(ep.FilePath) != "" {
 			row.ID, row.CreatedAt, row.UpdatedAt = kept.ID, kept.CreatedAt, kept.UpdatedAt
+			delete(byPath, db.Val(ep.FilePath)) // a second episode with this file gets a new id
 		} else if id, err := ids.New(); err != nil {
 			return nil, fmt.Errorf("new feed episode id: %w", err)
 		} else {

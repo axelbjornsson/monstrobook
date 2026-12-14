@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"monstrobook/internal/httpx"
@@ -40,7 +41,7 @@ func (h *Handler) deliver(ctx context.Context, eventName string, data map[string
 	if err != nil {
 		return err
 	}
-	active := cfg.Active(eventName)
+	active := forLibrary(cfg.Active(eventName), data)
 	if !cfg.IsUseable() || len(active) == 0 {
 		return nil
 	}
@@ -122,5 +123,17 @@ func render(template string, data map[string]any) string {
 		default:
 			return fmt.Sprint(v)
 		}
+	})
+}
+
+// forLibrary drops the rules limited to another library than the event's. A
+// rule without a library, or an event without one, matches.
+func forLibrary(rules []settings.Notification, data map[string]any) []settings.Notification {
+	id, _ := data["libraryId"].(string)
+	if id == "" {
+		return rules
+	}
+	return slices.DeleteFunc(rules, func(n settings.Notification) bool {
+		return n.LibraryID != nil && *n.LibraryID != "" && *n.LibraryID != id
 	})
 }

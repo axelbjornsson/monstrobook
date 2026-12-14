@@ -270,10 +270,11 @@ type feedFailureNote struct {
 	FeedURL   string `json:"feedUrl"`
 	NumFailed int    `json:"numFailed"`
 	Title     string `json:"title"`
+	LibraryID string `json:"libraryId"`
 }
 
 func (n feedFailureNote) toMap() map[string]any {
-	return map[string]any{"feedUrl": n.FeedURL, "numFailed": n.NumFailed, "title": n.Title}
+	return map[string]any{"feedUrl": n.FeedURL, "numFailed": n.NumFailed, "title": n.Title, "libraryId": n.LibraryID}
 }
 
 type notePayload interface {
@@ -298,7 +299,7 @@ func (h *Handler) notifyEpisodeDownloaded(it *item.Item, ep item.Episode) {
 // notifyFeedFailure fires onRSSFeedDisabled or onRSSFeedFailed
 // (NotificationManager.js:81-121, PodcastManager.js:346-351).
 func (h *Handler) notifyFeedFailure(event string, it *item.Item, numFailed int) {
-	h.notifyAsync(event, feedFailureNote{FeedURL: db.Val(it.Podcast.FeedURL), NumFailed: numFailed, Title: cmp.Or(db.Val(it.Podcast.Title), "Unknown Title")})
+	h.notifyAsync(event, feedFailureNote{FeedURL: db.Val(it.Podcast.FeedURL), NumFailed: numFailed, Title: cmp.Or(db.Val(it.Podcast.Title), "Unknown Title"), LibraryID: db.Val(it.LibraryID)})
 }
 
 func (h *Handler) notifyAsync(event string, payload notePayload) {
