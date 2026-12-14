@@ -308,7 +308,13 @@ func (h *Handler) createFromOPML(w http.ResponseWriter, r *http.Request) error {
 func (h *Handler) importOPML(req opmlCreateRequest, folderPath string, task events.Task) {
 	added := 0
 	for _, link := range req.Feeds {
+		if h.ctx.Err() != nil {
+			break
+		}
 		parsed, err := h.fetchFeed(h.ctx, link)
+		if h.ctx.Err() != nil {
+			break
+		}
 		if err != nil || db.Val(parsed.Metadata.Title) == "" {
 			h.opmlFailure(link, `Importing RSS feed "`+link+`"`, "MessageTaskOpmlImportFeedDescription", "Failed to get podcast feed", "MessageTaskOpmlImportFeedFailed")
 			continue
@@ -318,6 +324,9 @@ func (h *Handler) importOPML(req opmlCreateRequest, folderPath string, task even
 		create := createRequest{LibraryID: req.LibraryID, FolderID: req.FolderID, Path: filepath.ToSlash(filepath.Join(folderPath, podcastDirName(title))),
 			Media: &mediaBody{AutoDownloadEpisodes: req.AutoDownloadEpisodes, Metadata: &podcastMetadata{Title: title, Author: db.Val(m.Author), Description: db.Val(m.Description), Genres: m.Categories, FeedURL: db.Val(m.FeedURL), ImageURL: db.Val(m.Image)}}}
 		it, err := h.create(h.ctx, &create)
+		if h.ctx.Err() != nil {
+			break
+		}
 		if err == nil {
 			added++
 			if it.Podcast.AutoDownloadEpisodes {

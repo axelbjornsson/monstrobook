@@ -183,6 +183,10 @@ func (h *Handler) trimOldest(ctx context.Context, it *item.Item, justAdded strin
 		if ep.ID == justAdded || file.Metadata.Path == "" {
 			continue
 		}
+		if !pathInDir(file.Metadata.Path, db.Val(it.Path)) {
+			slog.Warn("podcast: refusing to remove oldest episode file outside item directory", "path", file.Metadata.Path, "itemDir", db.Val(it.Path))
+			continue
+		}
 		if err := h.deleteEpisode(ctx, it, ep.ID, file.Ino); err != nil {
 			return err
 		}
@@ -211,7 +215,11 @@ func (h *Handler) deleteEpisode(ctx context.Context, it *item.Item, episodeID, i
 		if err := h.db.Get(ctx, &stored, `SELECT libraryFiles FROM libraryItems WHERE id=?`, it.ID); err != nil {
 			return err
 		}
-		files := nonNilFiles(slices.DeleteFunc(stored.V, func(f db.LibraryFile) bool { return f.Ino == ino }))
+		files := stored.V
+		if ino != "" { // an empty ino must not match every file whose stat failed at scan time
+			files = slices.DeleteFunc(files, func(f db.LibraryFile) bool { return f.Ino == ino })
+		}
+		files = nonNilFiles(files)
 		var size int64
 		for _, f := range files {
 			size += f.Metadata.Size
