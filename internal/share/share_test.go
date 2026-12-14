@@ -1,6 +1,8 @@
 package share
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +51,7 @@ func newEnv(t *testing.T) *env {
 	parsed[0]["metadata"].(map[string]any)["path"] = e.media
 	patched, _ := json.Marshal(parsed)
 	e.exec(`UPDATE books SET audioFiles = ? WHERE id = ?`, string(patched), bookMid)
+	e.exec(`UPDATE libraryFolders SET path = ? WHERE libraryId = (SELECT libraryId FROM libraryItems WHERE id = ?)`, filepath.Dir(e.media), itemMid)
 	e.exec(`UPDATE libraryItems SET path = ?, isFile = 1, relPath = 'The Middle.flac' WHERE id = ?`, e.media, itemMid)
 	e.h = New(e.d, func(audience, name string, _ any) { e.events = append(e.events, event{audience, name}) }, "")
 	e.h.Routes(e.mux)
@@ -465,5 +468,34 @@ func TestShareProgressRejectsCrossShareCookieAndOpenSessions(t *testing.T) {
 	sess, ok := open[0].(session)
 	if !ok || sess.CurrentTime != 5 {
 		t.Fatalf("OpenSessions[0] = %+v, want CurrentTime=5", open[0])
+	}
+}
+
+func TestShareFolderDownloadStaysInsideTheLibrary(t *testing.T) {
+	e := newEnv(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.flac"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE libraryItems SET path = ?, isFile = 0 WHERE id = ?`, dir, itemMid)
+	e.share("dir", true)
+	cookie := e.do("", "GET", "/public/share/dir", "", nil).Result().Cookies()[0]
+	if w := e.do("", "GET", "/public/share/dir/download", "", cookie); w.Code != 404 {
+		t.Fatalf("folder outside the library = %d", w.Code)
+	}
+	e.exec(`UPDATE libraryFolders SET path = ? WHERE libraryId = (SELECT libraryId FROM libraryItems WHERE id = ?)`, dir, itemMid)
+	w := e.do("", "GET", "/public/share/dir/download", "", cookie)
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if w.Code != 200 || err != nil || len(zr.File) != 1 || zr.File[0].Name != "a.flac" {
+		t.Fatalf("folder inside the library = %d %v", w.Code, err)
+	}
+	// Single-file share outside the library must also be refused.
+	outside := filepath.Join(t.TempDir(), "secret.flac")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE libraryItems SET path = ?, isFile = 1 WHERE id = ?`, outside, itemMid)
+	if w := e.do("", "GET", "/public/share/dir/download", "", cookie); w.Code != 404 {
+		t.Fatalf("single file outside the library = %d, want 404", w.Code)
 	}
 }

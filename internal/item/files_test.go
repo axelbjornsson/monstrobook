@@ -784,3 +784,17 @@ func TestDeleteFileRecalculatesSizeDurationNumEpisodesAndAllowsNonEpisodePodcast
 		}
 	})
 }
+
+// An empty item path or an empty library folder path never stands for the
+// working directory (filepath.Clean("") and filepath.Abs("") both mean it).
+func TestDownloadItemIgnoresEmptyPaths(t *testing.T) {
+	r := newRig(t)
+	r.mount()
+	r.exec(`INSERT INTO libraryFolders (id, path, libraryId, createdAt, updatedAt) SELECT 'empty-root', '', libraryId, createdAt, updatedAt FROM libraryItems WHERE id='i1'`)
+	for _, path := range []any{nil, ""} {
+		r.exec(`UPDATE libraryItems SET isFile=0, path=? WHERE id='i1'`, path)
+		if rec := r.request(uploaderUser, "GET", "/api/items/i1/download", "", ""); rec.Code != 404 {
+			t.Fatalf("path %v: %d, want 404", path, rec.Code)
+		}
+	}
+}

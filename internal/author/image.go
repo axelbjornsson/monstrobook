@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -86,7 +87,7 @@ func (h *Handler) download(ctx context.Context, rawURL, dest string) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("Request failed with status code %d", resp.StatusCode)
 	}
-	if kind := resp.Header.Get("Content-Type"); !strings.HasPrefix(kind, "image/") || kind == "image/svg+xml" {
+	if kind := resp.Header.Get("Content-Type"); !isRasterImage(kind) {
 		return fmt.Errorf("Invalid content type %q", kind)
 	}
 	if resp.ContentLength > maxImageBytes {
@@ -302,4 +303,11 @@ func dimension(raw string) int {
 		return 0
 	}
 	return min(n, maxDimension)
+}
+
+// isRasterImage reports whether a Content-Type is an image/* type other than
+// SVG, ignoring parameters and case ("image/svg+xml; charset=utf-8").
+func isRasterImage(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	return err == nil && strings.HasPrefix(mediaType, "image/") && !strings.HasPrefix(mediaType, "image/svg")
 }

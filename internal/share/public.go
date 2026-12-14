@@ -1,7 +1,6 @@
 package share
 
 import (
-	"archive/zip"
 	"context"
 	"database/sql"
 	"errors"
@@ -255,8 +254,15 @@ func (h *Handler) shareDownload(w http.ResponseWriter, r *http.Request) error {
 	if err := h.db.Get(r.Context(), &row, `SELECT * FROM libraryItems WHERE id = ?`, sess.LibraryItemID); err != nil {
 		return lookupError(err, "load shared library item")
 	}
+	path := db.Val(row.Path)
+	if path == "" || !item.WithinLibrary(r.Context(), h.db, path, db.Val(row.LibraryID)) {
+		return notFound("Item not found")
+	}
 	if row.IsFile {
-		return serveMedia(w, r, db.Val(row.Path), filepath.Base(db.Val(row.RelPath)))
+		return serveMedia(w, r, path, filepath.Base(db.Val(row.RelPath)))
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		return notFound("Item not found")
 	}
 	name := filepath.Base(sess.DisplayTitle)
 	if name == "." || name == string(filepath.Separator) {
@@ -264,9 +270,6 @@ func (h *Handler) shareDownload(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
-	zw := zip.NewWriter(w)
-	if err := zw.AddFS(os.DirFS(db.Val(row.Path))); err != nil {
-		return fmt.Errorf("zip item folder: %w", err)
-	}
-	return zw.Close()
+	item.ZipFolder(w, path)
+	return nil
 }

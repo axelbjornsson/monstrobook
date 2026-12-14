@@ -2,6 +2,7 @@ package library
 
 import (
 	"archive/zip"
+	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -105,6 +106,9 @@ func withinRoots(target string, roots []string) bool {
 }
 
 func resolvePath(path string) (string, error) {
+	if path == "" { // Abs("") is the working directory, never a library path
+		return "", errors.New("empty path")
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
