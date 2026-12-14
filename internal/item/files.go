@@ -316,7 +316,7 @@ func (h *Handler) dropPodcastFile(ctx context.Context, ref itemRef, ino, removed
 // without compression (zipHelpers.js:10-13) and is streamed, so it has no
 // Content-Length. Order: 404, 403 (library, download), 404 for a missing path.
 func (h *Handler) downloadItem(w http.ResponseWriter, r *http.Request, user *auth.Principal) error {
-	it, err := Get(r.Context(), h.db, r.PathValue("id"), Options{})
+	it, err := Get(r.Context(), h.db, r.PathValue("id"), Options{Minified: true})
 	if errors.Is(err, sql.ErrNoRows) {
 		return httpx.NotFound()
 	}

@@ -69,21 +69,23 @@ func (h *Handler) sweepAuthors(ctx context.Context, ids []string) {
 // empty series is removed, announced with series_removed and loses its open
 // RSS feeds, each announced with rss_feed_closed.
 func (h *Handler) sweepSeries(ctx context.Context, ids []string) {
-	for _, id := range h.sweep(ctx, "series", "bookSeries", "seriesId", "", ids, "series_removed") {
-		closed, err := h.closeFeeds(context.WithoutCancel(ctx), id)
-		if err != nil {
-			slog.Error("close feeds of removed series", "series", id, "error", err)
-		}
-		for _, feed := range closed {
-			h.emit.ToAdmins("rss_feed_closed", feed)
-		}
+	removedIDs := h.sweep(ctx, "series", "bookSeries", "seriesId", "", ids, "series_removed")
+	if len(removedIDs) == 0 {
+		return
+	}
+	closed, err := h.closeFeeds(context.WithoutCancel(ctx), removedIDs)
+	if err != nil {
+		slog.Error("close feeds of removed series", "count", len(removedIDs), "error", err)
+	}
+	for _, feed := range closed {
+		h.emit.ToAdmins("rss_feed_closed", feed)
 	}
 }
 
 // sweep deletes the parents in ids that no junction row references (and that
-// pass guard) in ONE statement, so a book linked by a concurrent request
-// between "is it orphaned?" and the delete keeps its parent. Only rows this
-// statement removed are announced and drop their library's filter menus. It runs after the edit
+// pass guard) in chunked statements, so a book linked by a concurrent request
+// between "is it orphaned?" and the delete keeps its parent. Only rows these
+// statements removed are announced and drop their library's filter menus. It runs after the edit
 // committed and ignores the request's cancellation: a client that disconnects
 // must not leave orphans. It returns the removed ids in creation order.
 func (h *Handler) sweep(ctx context.Context, parent, junction, col, guard string, ids []string, event string) []string {
@@ -93,9 +95,14 @@ func (h *Handler) sweep(ctx context.Context, parent, junction, col, guard string
 	}
 	var orphans []orphan
 	query := `DELETE FROM ` + parent + ` WHERE id IN (?) AND ` + guard + `NOT EXISTS(SELECT 1 FROM ` + junction + ` j WHERE j.` + col + `=` + parent + `.id) RETURNING rowid, id, COALESCE(libraryId,'') AS libraryId`
-	if err := h.db.Select(context.WithoutCancel(ctx), &orphans, query, ids); err != nil {
-		slog.Error("remove orphans", "table", parent, "error", err)
-		return nil
+	bgCtx := context.WithoutCancel(ctx)
+	for chunk := range slices.Chunk(ids, 500) {
+		var part []orphan
+		if err := h.db.Select(bgCtx, &part, query, chunk); err != nil {
+			slog.Error("remove orphans", "table", parent, "error", err)
+			continue
+		}
+		orphans = append(orphans, part...)
 	}
 	slices.SortFunc(orphans, func(a, b orphan) int { return cmp.Compare(a.RowID, b.RowID) })
 	out := make([]string, len(orphans))
@@ -114,22 +121,38 @@ func (f feedRow) view() feedView {
 
 const feedColumns = `id, entityType, entityId, feedURL, title, description, preventIndexing, ownerName, ownerEmail`
 
-// closeFeeds deletes every feed of an entity and returns them as the
-// rss_feed_closed payload (RssFeedManager.handleCloseFeed, :355-361).
-func (h *Handler) closeFeeds(ctx context.Context, entityID string) ([]feedView, error) {
-	var rows []feedRow
-	if err := h.db.Select(ctx, &rows, `SELECT `+feedColumns+` FROM feeds WHERE entityId = ? ORDER BY rowid`, entityID); err != nil {
+// closeFeeds deletes every feed of entityIDs and returns them as
+// rss_feed_closed payloads (RssFeedManager.handleCloseFeed, :355-361),
+// grouped in entityIDs order and by rowid within each entity.
+func (h *Handler) closeFeeds(ctx context.Context, entityIDs []string) ([]feedView, error) {
+	unique := uniqueNonEmpty(entityIDs)
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	rows, err := selectIn[feedRow](ctx, h.db, `SELECT `+feedColumns+` FROM feeds WHERE entityId IN (?)`, ` ORDER BY rowid`, unique)
+	if err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	if _, err := h.db.Exec(ctx, `DELETE FROM feeds WHERE entityId = ?`, entityID); err != nil {
+	if err := execIn(ctx, h.db, `DELETE FROM feeds WHERE entityId IN (?)`, unique); err != nil {
 		return nil, err
 	}
-	out := make([]feedView, len(rows))
-	for i, f := range rows {
-		out[i] = f.view()
+	byEntity := make(map[string][]feedView, len(unique))
+	for _, f := range rows {
+		if f.EntityID != nil {
+			byEntity[*f.EntityID] = append(byEntity[*f.EntityID], f.view())
+		}
+	}
+	out := make([]feedView, 0, len(rows))
+	seen := make(map[string]struct{}, len(unique))
+	for _, id := range entityIDs {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, byEntity[id]...)
 	}
 	return out, nil
 }

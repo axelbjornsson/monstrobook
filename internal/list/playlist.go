@@ -172,8 +172,11 @@ func (h *Handler) episodeTotals(ctx context.Context, view *playlistView) {
 	last := &view.Items[len(view.Items)-1]
 	minified, ok := last.LibraryItem.(item.Minified)
 	podcast, isPodcast := minified.Media.(item.PodcastMinified)
+	if !ok || !isPodcast {
+		return
+	}
 	full, err := item.Get(ctx, h.db, last.LibraryItemID, item.Options{Episodes: true})
-	if !ok || !isPodcast || err != nil {
+	if err != nil {
 		return
 	}
 	expanded, _ := full.Expanded(nil).Media.(item.PodcastExpanded)

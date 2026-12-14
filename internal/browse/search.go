@@ -310,7 +310,9 @@ func (h *Handler) searchSeries(ctx context.Context, s library.Scope, pattern str
 		hit := seriesHit{Series: newSeriesView(series, prefixes), Books: []item.Full{}}
 		for _, b := range linked {
 			if b.SeriesID == series.ID {
-				hit.Books = append(hit.Books, books[b.ItemID])
+				if book, ok := books[b.ItemID]; ok {
+					hit.Books = append(hit.Books, book)
+				}
 			}
 		}
 		if len(hit.Books) > 0 {
@@ -341,12 +343,20 @@ func (h *Handler) searchEpisodes(ctx context.Context, s library.Scope, pattern, 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]itemHit, len(loaded))
-	for i, it := range loaded {
+	byID := make(map[string]item.Item, len(loaded))
+	for _, it := range loaded {
+		byID[it.ID] = it
+	}
+	out := make([]itemHit, 0, len(found))
+	for _, f := range found {
+		it, ok := byID[f.ItemID]
+		if !ok || it.Podcast == nil {
+			continue
+		}
 		hit := it.Expanded(prefixes)
 		hit.RecentEpisode = item.JSONNull
 		for _, episode := range it.Podcast.Episodes {
-			if episode.ID == episodeIDs[i] {
+			if episode.ID == f.EpisodeID {
 				hit.RecentEpisode = episode.Expanded(it.ID)
 			}
 		}
@@ -354,7 +364,7 @@ func (h *Handler) searchEpisodes(ctx context.Context, s library.Scope, pattern, 
 			media.Episodes, media.NumEpisodes, media.Size = []item.EpisodeExpanded{}, 0, 0
 			hit.Media = media
 		}
-		out[i] = itemHit{hit}
+		out = append(out, itemHit{hit})
 	}
 	return out, nil
 }

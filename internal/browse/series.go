@@ -255,7 +255,9 @@ func (h *Handler) listEntries(ctx context.Context, user *auth.Principal, withFee
 	for i, row := range rows {
 		out[i] = seriesListEntry{seriesView: newSeriesView(row.Series, prefixes), TotalDuration: row.TotalDuration, Books: []item.Minified{}, RSSFeed: feeds[row.ID]}
 		for _, id := range bookIDs[row.ID] {
-			out[i].Books = append(out[i].Books, minified[id])
+			if book, ok := minified[id]; ok {
+				out[i].Books = append(out[i].Books, book)
+			}
 		}
 	}
 	return out, nil

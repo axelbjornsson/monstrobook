@@ -15,6 +15,7 @@ import (
 
 func (h *Handler) listTaxonomy(w http.ResponseWriter, r *http.Request, kind string) error {
 	values := []string{}
+	seen := map[string]struct{}{}
 	for _, table := range []string{"books", "podcasts"} {
 		var lists []db.JSON[[]string] // a malformed stored list contributes nothing
 		if err := h.db.Select(r.Context(), &lists, "SELECT "+kind+" FROM "+table); err != nil {
@@ -22,7 +23,8 @@ func (h *Handler) listTaxonomy(w http.ResponseWriter, r *http.Request, kind stri
 		}
 		for _, list := range lists {
 			for _, value := range list.V {
-				if !slices.Contains(values, value) {
+				if _, ok := seen[value]; !ok {
+					seen[value] = struct{}{}
 					values = append(values, value)
 				}
 			}

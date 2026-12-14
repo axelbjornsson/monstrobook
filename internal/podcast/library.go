@@ -82,11 +82,20 @@ func (h *Handler) recentEpisodes(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return httpx.Internal("database read failed", err)
 	}
+	if len(refs) == 0 {
+		return httpx.JSON(w, r, struct {
+			Episodes []recentEpisode `json:"episodes"`
+			Limit    int             `json:"limit"`
+			Page     int             `json:"page"`
+		}{[]recentEpisode{}, limit, page})
+	}
 	itemIDs := make([]string, len(refs))
+	episodeIDs := make([]string, len(refs))
 	for i, ref := range refs {
 		itemIDs[i] = ref.ItemID
+		episodeIDs[i] = ref.EpisodeID
 	}
-	loaded, err := item.Load(r.Context(), h.db, itemIDs, item.Options{Episodes: true})
+	loaded, err := item.Load(r.Context(), h.db, itemIDs, item.Options{Episodes: true, EpisodeIDs: episodeIDs})
 	if err != nil {
 		return httpx.Internal("database read failed", err)
 	}

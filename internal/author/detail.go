@@ -52,16 +52,17 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request, user *auth.Princip
 		if err != nil {
 			return httpx.Internal("database read failed", err)
 		}
+		prefixes := h.settings.Server().SortingPrefixes
+		minified := make([]item.Minified, len(items))
+		for i, it := range items {
+			minified[i] = it.Minified(prefixes)
+		}
 		if slices.Contains(include, "series") {
-			groups, err := h.seriesGroups(ctx, items)
+			groups, err := h.seriesGroups(ctx, minified)
 			if err != nil {
 				return httpx.Internal("database read failed", err)
 			}
 			out.Series = &groups
-		}
-		minified := make([]item.Minified, len(items))
-		for i, it := range items {
-			minified[i] = it.Minified(h.settings.Server().SortingPrefixes)
 		}
 		out.LibraryItems = &minified
 	}
@@ -78,44 +79,54 @@ func (h *Handler) visibleItems(ctx context.Context, user *auth.Principal, a db.A
 	if err != nil {
 		return nil, err
 	}
-	return item.Load(ctx, h.db, ids, item.Options{})
+	return item.Load(ctx, h.db, ids, item.Options{Minified: true})
 }
 
 // seriesGroups groups the items into their series (js:49-81): groups keep the
 // order they are first seen, items are copies whose metadata.series names the
 // group, sorted by sequence with the natural comparer.
-func (h *Handler) seriesGroups(ctx context.Context, items []item.Item) ([]seriesGroup, error) {
+func (h *Handler) seriesGroups(ctx context.Context, items []item.Minified) ([]seriesGroup, error) {
+	if len(items) == 0 {
+		return []seriesGroup{}, nil
+	}
 	ids := make([]string, len(items))
 	for i, it := range items {
 		ids[i] = it.ID
 	}
-	var rows []struct {
+	type seriesRow struct {
 		ItemID           string  `db:"itemId"`
 		ID               string  `db:"id"`
 		Name             *string `db:"name"`
 		NameIgnorePrefix *string `db:"nameIgnorePrefix"`
 		Sequence         *string `db:"sequence"`
 	}
-	err := h.db.Select(ctx, &rows, `SELECT li.id AS itemId, s.id, s.name, s.nameIgnorePrefix, bs.sequence FROM libraryItems li JOIN bookSeries bs ON bs.bookId=li.mediaId JOIN series s ON s.id=bs.seriesId WHERE li.id IN (?) ORDER BY bs.createdAt, bs.rowid`, ids)
-	if err != nil {
-		return nil, err
+	var rows []seriesRow
+	for chunk := range slices.Chunk(ids, 500) {
+		var part []seriesRow
+		err := h.db.Select(ctx, &part, `SELECT li.id AS itemId, s.id, s.name, s.nameIgnorePrefix, bs.sequence FROM libraryItems li JOIN bookSeries bs ON bs.bookId=li.mediaId JOIN series s ON s.id=bs.seriesId WHERE li.id IN (?) ORDER BY bs.createdAt, bs.rowid`, chunk)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, part...)
+	}
+	rowsByItem := make(map[string][]seriesRow, len(items))
+	for _, row := range rows {
+		rowsByItem[row.ItemID] = append(rowsByItem[row.ItemID], row)
 	}
 	var groups []*seriesGroup
+	groupIdx := map[string]int{}
 	sequences := map[string][]string{} // series id -> sequence of each item, in group order
-	for _, it := range items {
-		minified := it.Minified(h.settings.Server().SortingPrefixes)
+	for _, minified := range items {
 		book, ok := minified.Media.(item.BookMinified)
 		if !ok {
-			return nil, fmt.Errorf("item %s has no book media", it.ID)
+			return nil, fmt.Errorf("item %s has no book media", minified.ID)
 		}
-		for _, row := range rows {
-			if row.ItemID != it.ID {
-				continue
-			}
-			i := slices.IndexFunc(groups, func(g *seriesGroup) bool { return g.ID == row.ID })
-			if i < 0 {
+		for _, row := range rowsByItem[minified.ID] {
+			i, exists := groupIdx[row.ID]
+			if !exists {
+				i = len(groups)
+				groupIdx[row.ID] = i
 				groups = append(groups, &seriesGroup{ID: row.ID, Name: row.Name})
-				i = len(groups) - 1
 			}
 			copied := minified
 			book.Metadata.Series = seriesRef{row.ID, row.Name, row.NameIgnorePrefix, row.Sequence}
