@@ -76,11 +76,13 @@ func publicAddress(ip netip.Addr) bool {
 // reads the SSRF environment once, so build one per owner, not per request. The
 // public-address rule runs when each connection is dialed, so it covers the
 // first request and every redirect target (a redirect to a new host dials
-// again and is judged on its own host). It follows at most 5 redirects, like
-// axios. With EXP_PROXY_SUPPORT=1 TS sets axios maxRedirects to 0 and re-issues
-// only 301 and 302 responses itself (server/Server.js:89-104), so any other
-// redirect status is the final, failing response. There is no overall timeout:
-// callers bound a request with its context.
+// again and is judged on its own host). It follows at most 10 redirects (Go's
+// standard limit; upstream axios defaults to 5, which fails on podcast feeds
+// with 6+ tracking/CDN hops). With EXP_PROXY_SUPPORT=1 TS sets axios
+// maxRedirects to 0 and re-issues only 301 and 302 responses itself
+// (server/Server.js:89-104), so any other redirect status is the final,
+// failing response. There is no overall timeout: callers bound a request with
+// its context.
 func NewSafeClient() *http.Client {
 	policy := policyFromEnv()
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
@@ -126,8 +128,8 @@ func NewSafeClient() *http.Client {
 		if code := req.Response.StatusCode; policy.proxy && code != http.StatusMovedPermanently && code != http.StatusFound {
 			return http.ErrUseLastResponse
 		}
-		if len(via) > 5 {
-			return errors.New("stopped after 5 redirects")
+		if len(via) > 10 {
+			return errors.New("stopped after 10 redirects")
 		}
 		return nil
 	}}

@@ -39,6 +39,11 @@
       "id": "podcast-episode-delete-size-and-atomicity",
       "reason": "Upstream PodcastController.removeEpisode leaves libraryItems.size stale on episode deletion and emits playlist_updated before updating libraryFiles. Go deletes playlist references, episode rows, and recalculates libraryFiles/size in one atomic transaction before emitting playlist_updated.",
       "client_impact": "Positive — clients immediately observe accurate libraryItem.numFiles and libraryItem.size without waiting for a rescan."
+    },
+    {
+      "id": "httpx-safe-client-max-redirects",
+      "reason": "Upstream axios defaults to maxRedirects: 5, which fails on podcast episode enclosure URLs that chain 6+ analytics/tracking redirects before reaching the audio CDN. Go's httpx.NewSafeClient follows up to 10 redirects while still applying the SSRF public-address check on every hop.",
+      "client_impact": "Positive — podcast episode downloads and RSS/cover fetches with 6-10 redirects succeed instead of failing."
     }
   ],
   "rules": [

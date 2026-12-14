@@ -98,6 +98,7 @@ rewrite (`git log 7051b3e5..HEAD`).
 
 - Episode `publishedAt` is always written in the DATETIME format.
 - Feeds compressed as raw deflate are not decoded.
+- Outbound HTTP requests (`httpx.NewSafeClient`) follow up to 10 redirects (up from upstream `axios`'s default of 5) so podcast episode URLs with 6+ tracking/CDN hops download.
 
 ## Scanner
 

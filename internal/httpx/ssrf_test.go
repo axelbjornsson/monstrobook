@@ -112,7 +112,7 @@ func TestSafeClientBlocksRedirectToLoopback(t *testing.T) {
 	}
 }
 
-func TestSafeClientCapsRedirectsAtFive(t *testing.T) {
+func TestSafeClientCapsRedirectsAtTen(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/done" {
 			_, _ = w.Write([]byte("ok"))
@@ -133,21 +133,21 @@ func TestSafeClientCapsRedirectsAtFive(t *testing.T) {
 
 	client := NewSafeClient()
 
-	// 5 redirects (/hop/4 -> /hop/3 -> /hop/2 -> /hop/1 -> /hop/0 -> /done) succeed.
-	resp, err := client.Get(srv.URL + "/hop/4")
+	// 10 redirects (/hop/9 -> ... -> /hop/0 -> /done) succeed.
+	resp, err := client.Get(srv.URL + "/hop/9")
 	if err != nil {
-		t.Fatalf("5 redirects failed: %v", err)
+		t.Fatalf("10 redirects failed: %v", err)
 	}
 	_ = resp.Body.Close()
 
-	// 6 redirects (/hop/5 -> ... -> /done) hit the 5-redirect cap.
-	resp, err = client.Get(srv.URL + "/hop/5")
+	// 11 redirects (/hop/10 -> ... -> /done) hit the 10-redirect cap.
+	resp, err = client.Get(srv.URL + "/hop/10")
 	if err == nil {
 		_ = resp.Body.Close()
-		t.Fatal("6 redirects succeeded, want 5-redirect cap error")
+		t.Fatal("11 redirects succeeded, want 10-redirect cap error")
 	}
-	if !strings.Contains(err.Error(), "stopped after 5 redirects") {
-		t.Fatalf("unexpected error for 6 redirects: %v", err)
+	if !strings.Contains(err.Error(), "stopped after 10 redirects") {
+		t.Fatalf("unexpected error for 11 redirects: %v", err)
 	}
 }
 
