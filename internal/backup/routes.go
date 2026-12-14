@@ -2,6 +2,7 @@ package backup
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -104,12 +105,18 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return httpx.BadRequest(err.Error())
 	}
+	// Serialize name selection, rename, and index update against concurrent
+	// uploads and Create so two uploads of the same filename cannot collide.
+	h.createMu.Lock()
+	name = h.freeName(dir, name, b.ID)
 	b.Filename, b.FullPath, b.BackupDirPath, b.Path = name, filepath.Join(dir, name), dir, filepath.Join("backups", name)
-	if err = os.Rename(tmp.Name(), b.FullPath); err != nil {
-		return moveFailed(err)
+	err = os.Rename(tmp.Name(), b.FullPath)
+	if err == nil {
+		h.put(b, 0)
 	}
-	for _, old := range h.put(b, 0) {
-		h.removeFile(old)
+	h.createMu.Unlock()
+	if err != nil {
+		return moveFailed(err)
 	}
 	return httpx.JSON(w, r, listReply{h.list()})
 }
@@ -163,4 +170,23 @@ func (h *Handler) updatePath(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	return httpx.Status(w, http.StatusOK)
+}
+
+// freeName returns name, or a numbered variant of it, such that the file in dir
+// is absent or already holds backup id: an upload must not overwrite the
+// archive of another backup.
+func (h *Handler) freeName(dir, name, id string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	base := strings.TrimSuffix(name, extension)
+	for n := 1; ; n++ {
+		path := filepath.Join(dir, name)
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return name
+		}
+		if slices.ContainsFunc(h.backups, func(x Backup) bool { return x.ID == id && x.FullPath == path }) {
+			return name
+		}
+		name = fmt.Sprintf("%s-%d%s", base, n, extension)
+	}
 }

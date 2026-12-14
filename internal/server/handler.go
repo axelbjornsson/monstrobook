@@ -79,6 +79,7 @@ type pingResponse struct {
 }
 
 func ping(w http.ResponseWriter, r *http.Request) error {
+	slog.Info("Received ping") // Server.js:393
 	return httpx.JSON(w, r, pingResponse{Success: true})
 }
 

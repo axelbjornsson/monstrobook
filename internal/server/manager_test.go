@@ -45,6 +45,7 @@ func TestManagerRestoreSwapsRuntimeDatabaseAndMetadata(t *testing.T) {
 	testassert.NoError(t, os.WriteFile(filepath.Join(stagedItems, "state.txt"), []byte("new"), 0644))
 	testassert.NoError(t, os.WriteFile(filepath.Join(stagedAuthors, "state.txt"), []byte("new author"), 0644))
 	testassert.NoError(t, manager.restore(context.Background(), backupDB, stagedItems, stagedAuthors))
+	assertTuned(t, manager.current.Load().data)
 	if manager.current.Load() == oldRuntime {
 		t.Fatal("restore reused the old runtime graph")
 	}
@@ -117,6 +118,7 @@ func TestManagerRestoreFailureRollsBackDatabaseAndMetadata(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("restore error=%v, want staged metadata symlink failure", err)
 	}
+	assertTuned(t, manager.current.Load().data)
 	if got := loginStatus(manager, "stable-user", "shelf-stable"); got != http.StatusOK {
 		t.Fatalf("original credentials after rollback status=%d", got)
 	}
@@ -130,6 +132,23 @@ func TestManagerRestoreFailureRollsBackDatabaseAndMetadata(t *testing.T) {
 	}
 	if body := readFile(t, filepath.Join(cfg.MetadataPath, "authors", "state.txt")); body != "stable author" {
 		t.Fatalf("author metadata after rollback=%q", body)
+	}
+}
+
+// assertTuned fails unless d is in WAL mode and carries the idx_monstro_*
+// indexes, i.e. unless Tune ran on it.
+func assertTuned(t *testing.T, d *db.DB) {
+	t.Helper()
+	var mode string
+	if err := d.Get(context.Background(), &mode, "PRAGMA journal_mode"); err != nil {
+		t.Fatal(err)
+	}
+	var indexes int
+	if err := d.Get(context.Background(), &indexes, "SELECT count(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_monstro_%'"); err != nil {
+		t.Fatal(err)
+	}
+	if mode != "wal" || indexes == 0 {
+		t.Fatalf("database not tuned: journal_mode=%q, idx_monstro indexes=%d", mode, indexes)
 	}
 }
 

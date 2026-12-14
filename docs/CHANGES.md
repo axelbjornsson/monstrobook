@@ -123,6 +123,8 @@ rewrite (`git log 7051b3e5..HEAD`).
 - An invalid backup cron expression no longer stops the server.
 - An upload whose title sanitizes to nothing (for example `..`) is a 400; an
   author or series that does is skipped, so files no longer land in the folder root.
+- Uploading a backup whose filename collides with another backup assigns a
+  numbered filename instead of overwriting it.
 
 ## Notifications
 

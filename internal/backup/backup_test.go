@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/config"
@@ -389,7 +390,7 @@ func TestWriteArchiveStreamingMaxBytes(t *testing.T) {
 	out := filepath.Join(dir, "too-big.audiobookshelf")
 	b := Backup{ID: "too-big", Key: ptr("sqlite"), FullPath: out, CreatedAt: 1000, ServerVersion: version.Server}
 
-	err := writeArchive(b, snapshot, filepath.Join(dir, "items"), filepath.Join(dir, "authors"), 1024)
+	err := writeArchive(t.Context(), b, snapshot, filepath.Join(dir, "items"), filepath.Join(dir, "authors"), 1024)
 	if !errors.Is(err, errBackupTooLarge) {
 		t.Fatalf("writeArchive(maxBytes=1024) = %v, want errBackupTooLarge", err)
 	}
@@ -399,7 +400,7 @@ func TestWriteArchiveStreamingMaxBytes(t *testing.T) {
 
 	okOut := filepath.Join(dir, "unlimited.audiobookshelf")
 	b.FullPath = okOut
-	if err := writeArchive(b, snapshot, filepath.Join(dir, "items"), filepath.Join(dir, "authors"), 0); err != nil {
+	if err := writeArchive(t.Context(), b, snapshot, filepath.Join(dir, "items"), filepath.Join(dir, "authors"), 0); err != nil {
 		t.Fatalf("writeArchive(maxBytes=0) = %v", err)
 	}
 	if _, statErr := os.Stat(okOut); statErr != nil {
@@ -502,5 +503,160 @@ func TestUpdatePathOverrideAndRevertWithEnv(t *testing.T) {
 		200, "revert PATCH /api/backups/path")
 	if loc, envSet := getLocation(); loc != envPath || !envSet {
 		t.Fatalf("reverted GET /api/backups = (%q, %v), want (%q, true)", loc, envSet, envPath)
+	}
+}
+
+func TestConfigureSkipsUnchangedFolderAndSchedule(t *testing.T) {
+	e := newEnv(t, nil)
+	e.setServer(func(s *settings.Server) { s.BackupSchedule = "*/5 * * * *" })
+	e.h.mu.Lock()
+	c := e.h.cron
+	e.h.mu.Unlock()
+	if c == nil {
+		t.Fatal("schedule not started")
+	}
+	// A file that reload would index must stay unindexed while neither the
+	// folder nor the schedule changes.
+	data := zipOf(t, [2]string{"absdatabase.sqlite", "x"}, [2]string{"details", "late\nsqlite\n1000\n2.37.2"})
+	if err := os.WriteFile(filepath.Join(e.dir, "late.audiobookshelf"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.setServer(func(s *settings.Server) { s.BackupsToKeep = 7 })
+	e.h.mu.Lock()
+	same, n := e.h.cron == c, len(e.h.backups)
+	e.h.mu.Unlock()
+	if !same || n != 0 {
+		t.Fatalf("unrelated settings change restarted cron (same=%v) or re-read the folder (%d indexed)", same, n)
+	}
+	// A schedule-only change restarts the cron without re-reading the folder.
+	e.setServer(func(s *settings.Server) { s.BackupSchedule = "*/10 * * * *" })
+	e.h.mu.Lock()
+	changed, n := e.h.cron != c, len(e.h.backups)
+	e.h.mu.Unlock()
+	if !changed || n != 0 {
+		t.Fatalf("schedule change: restarted=%v, indexed=%d", changed, n)
+	}
+	// A folder change re-reads it.
+	e.setServer(func(s *settings.Server) { s.BackupPath = e.dir + "/." })
+	if len(e.h.list()) != 1 {
+		t.Fatalf("folder change did not re-read the folder: %v", e.h.list())
+	}
+}
+
+func TestCloseCancelsScheduledBackup(t *testing.T) {
+	e := newEnv(t, nil)
+	e.setServer(func(s *settings.Server) { s.BackupSchedule = "* * * * *" })
+	e.h.mu.Lock()
+	hasCron := e.h.cron != nil
+	e.h.mu.Unlock()
+	if !hasCron {
+		t.Fatal("valid 5-field schedule did not start cron")
+	}
+	done := make(chan struct{})
+	go func() { e.h.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	if e.h.ctx.Err() == nil {
+		t.Fatal("Close did not cancel the handler context")
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := e.h.Create(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Create under a canceled context = %v", err)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(e.dir, "*")); len(leftovers) != 0 {
+		t.Fatalf("canceled backup left files: %v", leftovers)
+	}
+}
+
+func TestWriteArchiveFailureKeepsExistingArchiveAndSkipsBadSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	snapshot := filepath.Join(dir, "absdatabase.sqlite")
+	if err := os.WriteFile(snapshot, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	items := filepath.Join(dir, "items")
+	if err := os.MkdirAll(filepath.Join(items, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(dir, "outside.txt")
+	if err := os.WriteFile(outside, []byte("cover"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"dangling": filepath.Join(dir, "missing"), "dirlink": filepath.Join(items, "sub"), "cover": outside} {
+		if err := os.Symlink(target, filepath.Join(items, link)); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+	}
+	out := filepath.Join(dir, "same-minute.audiobookshelf")
+	b := Backup{ID: "same-minute", Key: ptr("sqlite"), FullPath: out, CreatedAt: 1000, ServerVersion: version.Server}
+	if err := writeArchive(t.Context(), b, snapshot, items, filepath.Join(dir, "authors"), 0); err != nil {
+		t.Fatalf("writeArchive with dangling and directory symlinks: %v", err)
+	}
+	zr, err := zip.OpenReader(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	_ = zr.Close()
+	if names["metadata-items/dangling"] || names["metadata-items/dirlink"] || !names["metadata-items/cover"] {
+		t.Fatalf("archive entries %v: want the regular-file link kept, the others skipped", names)
+	}
+	valid, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A failing second archive of the same name leaves the first untouched.
+	if err := writeArchive(t.Context(), b, filepath.Join(dir, "no-such-snapshot"), items, filepath.Join(dir, "authors"), 0); err == nil {
+		t.Fatal("writeArchive without a snapshot succeeded")
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := writeArchive(canceled, b, snapshot, items, filepath.Join(dir, "authors"), 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("writeArchive under a canceled context = %v", err)
+	}
+	if got, _ := os.ReadFile(out); !bytes.Equal(got, valid) {
+		t.Fatal("a failed writeArchive changed the existing archive")
+	}
+	if tmps, _ := filepath.Glob(filepath.Join(dir, ".backup-*")); len(tmps) != 0 {
+		t.Fatalf("temporary files left behind: %v", tmps)
+	}
+}
+
+func TestUploadDoesNotOverwriteAnotherBackup(t *testing.T) {
+	e := newEnv(t, nil)
+	archive := func(id string) []byte {
+		return zipOf(t, [2]string{"absdatabase.sqlite", "x"}, [2]string{"details", id + "\nsqlite\n1000\n2.37.2"})
+	}
+	if w := e.do(true, upload(t, "x.audiobookshelf", archive("first"))); w.Code != 200 {
+		t.Fatalf("first upload: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(true, upload(t, "x.audiobookshelf", archive("second"))); w.Code != 200 {
+		t.Fatalf("second upload: %d %s", w.Code, w.Body)
+	}
+	byID := map[string]string{}
+	for _, b := range e.h.list() {
+		byID[b.ID] = b.FullPath
+	}
+	if len(byID) != 2 || byID["first"] == byID["second"] {
+		t.Fatalf("index %v: want two backups in distinct files", byID)
+	}
+	for id, path := range byID {
+		if b, err := readBackup(path); err != nil || b.ID != id {
+			t.Fatalf("%s: file holds %q (%v)", id, b.ID, err)
+		}
+	}
+	// The same backup uploaded again replaces its own file.
+	if w := e.do(true, upload(t, "x.audiobookshelf", archive("first"))); w.Code != 200 || len(e.h.list()) != 2 {
+		t.Fatalf("re-upload: %d, %d indexed", w.Code, len(e.h.list()))
+	}
+	if entries, _ := os.ReadDir(e.dir); len(entries) != 2 {
+		t.Fatalf("%d files in the folder, want 2", len(entries))
 	}
 }
