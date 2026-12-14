@@ -19,6 +19,8 @@ import (
 	"monstrobook/internal/settings"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"monstrobook/internal/testassert"
 )
 
 const (
@@ -39,13 +41,9 @@ func newService(t *testing.T, tune func(*config.Config, *db.DB)) (*Service, *db.
 		tune(&cfg, d)
 	}
 	st, err := settings.NewStore(t.Context(), d, func(string) string { return "" }, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	s, err := New(d, st, nil, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	mux := http.NewServeMux()
 	s.Routes(mux)
 	return s, d, mux
@@ -60,9 +58,7 @@ func mustExec(t *testing.T, d *db.DB, query string, args ...any) {
 
 func count(t *testing.T, d *db.DB, query string, args ...any) (n int) {
 	t.Helper()
-	if err := d.Get(context.Background(), &n, query, args...); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(context.Background(), &n, query, args...))
 	return n
 }
 
@@ -228,9 +224,7 @@ func TestRefreshFailsClosed(t *testing.T) {
 func mustRefreshToken(t *testing.T, s *Service, userID string) string {
 	t.Helper()
 	token, err := s.sessionToken(typeRefresh, userID, "x", time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return token
 }
 
@@ -297,9 +291,7 @@ func TestAPIKeyLifecycle(t *testing.T) {
 	s, _, _ := newService(t, nil)
 	ctx := t.Context()
 	key, token, err := s.CreateAPIKey(ctx, "ci", listenerID, listenerID, 0, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	authenticate := func() error {
 		r := httptest.NewRequest("GET", "/api/me", nil)
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -310,9 +302,7 @@ func TestAPIKeyLifecycle(t *testing.T) {
 		t.Fatalf("new key: %v", err)
 	}
 	inactive := false
-	if err := s.UpdateAPIKey(ctx, key.ID, listenerID, &inactive); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, s.UpdateAPIKey(ctx, key.ID, listenerID, &inactive))
 	if authenticate() == nil {
 		t.Fatal("deactivated key authenticates")
 	}
@@ -363,9 +353,7 @@ func TestChangePasswordAndInvalidateSessions(t *testing.T) {
 	if err := s.ChangePassword(ctx, listenerID, "shelf", ""); err == nil {
 		t.Fatal("a non-root user may not have an empty password")
 	}
-	if err := s.ChangePassword(ctx, listenerID, "shelf", "new-shelf"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, s.ChangePassword(ctx, listenerID, "shelf", "new-shelf"))
 	if w := send(mux, "POST", "/login", `{"username":"trial-listener","password":"new-shelf"}`, nil); w.Code != 200 {
 		t.Fatalf("login with the new password = %d", w.Code)
 	}
@@ -431,9 +419,7 @@ func TestTokenSecretIsGeneratedAndStored(t *testing.T) {
 	d := dbtest.Fixture(t)
 	mustExec(t, d, `UPDATE settings SET value = json_remove(value, '$.tokenSecret') WHERE key = 'server-settings'`)
 	st, err := settings.NewStore(t.Context(), d, func(string) string { return "" }, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	s, err := New(d, st, nil, config.Config{})
 	if err != nil || len(s.secret) == 0 || string(st.Server().TokenSecret) != string(s.secret) {
 		t.Fatalf("secret %q err %v stored %q", s.secret, err, st.Server().TokenSecret)
@@ -444,17 +430,13 @@ func TestTokenSecretIsGeneratedAndStored(t *testing.T) {
 		UpdatedAt string `db:"updatedAt"`
 	}
 	var before, after row
-	if err := d.Get(t.Context(), &before, "SELECT value, updatedAt FROM settings WHERE `key` = 'server-settings'"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(t.Context(), &before, "SELECT value, updatedAt FROM settings WHERE `key` = 'server-settings'"))
 	mustExec(t, d, "UPDATE settings SET updatedAt = '2000-01-01 00:00:00.000 +00:00' WHERE `key` = 'server-settings'")
 	again, err := New(d, st, nil, config.Config{})
 	if err != nil || string(again.secret) != string(s.secret) {
 		t.Fatal("the stored secret was not reused")
 	}
-	if err := d.Get(t.Context(), &after, "SELECT value, updatedAt FROM settings WHERE `key` = 'server-settings'"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(t.Context(), &after, "SELECT value, updatedAt FROM settings WHERE `key` = 'server-settings'"))
 	if after.Value != before.Value || after.UpdatedAt != "2000-01-01 00:00:00.000 +00:00" {
 		t.Fatalf("starting with a stored secret rewrote the settings row")
 	}
@@ -484,9 +466,7 @@ func TestCleanupExpiredSessions(t *testing.T) {
 	loginTokens(t, mux)
 
 	deleted, err := s.CleanupExpiredSessions(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if deleted != 1 {
 		t.Fatalf("deleted = %d, want 1", deleted)
 	}
@@ -500,29 +480,19 @@ func TestDeactivateExpiredAPIKeys(t *testing.T) {
 	ctx := t.Context()
 
 	expiredActive, _, err := s.CreateAPIKey(ctx, "expired-active", listenerID, listenerID, time.Hour, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	futureActive, _, err := s.CreateAPIKey(ctx, "future-active", listenerID, listenerID, 24*time.Hour, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	neverExpires, _, err := s.CreateAPIKey(ctx, "never-expires", listenerID, listenerID, 0, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	expiredInactive, _, err := s.CreateAPIKey(ctx, "expired-inactive", listenerID, listenerID, time.Hour, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 
 	oldTime := "2020-01-01 00:00:00.000 +00:00"
 	mustExec(t, d, `UPDATE apiKeys SET expiresAt = ?, updatedAt = ? WHERE id IN (?, ?)`, oldTime, oldTime, expiredActive.ID, expiredInactive.ID)
 
 	deactivated, err := s.DeactivateExpiredAPIKeys(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if deactivated != 1 {
 		t.Fatalf("deactivated = %d, want 1", deactivated)
 	}
@@ -602,9 +572,7 @@ func TestLogoutRevokesGraceToken(t *testing.T) {
 		t.Fatalf("refresh = %d %s", w.Code, w.Body)
 	}
 	var body struct{ User struct{ RefreshToken string } }
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	newToken := body.User.RefreshToken
 
 	// Single-device logout using the grace token must delete the session.
@@ -673,9 +641,7 @@ func TestInvalidateUserSessionsExpiryAndRotateWithoutGrace(t *testing.T) {
 		s, d, mux := newService(t, nil)
 		_, cur := loginTokens(t, mux)
 		sess, err := s.sessionByToken(t.Context(), cur)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		mustExec(t, d, `DELETE FROM sessions WHERE id = ?`, sess.ID)
 		if _, _, err := s.rotateWithoutGrace(t.Context(), sess); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("deleted session rotateWithoutGrace err = %v, want sql.ErrNoRows", err)
@@ -687,9 +653,7 @@ func TestRefreshReturns401WhenSessionConcurrentlyLoggedOut(t *testing.T) {
 	s, d, mux := newService(t, func(c *config.Config, _ *db.DB) { c.Auth.RateMax = 0 })
 	_, cur := loginTokens(t, mux)
 	sess, err := s.sessionByToken(t.Context(), cur)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	// Simulate concurrent logout deleting the session before rotate executes.
 	mustExec(t, d, `DELETE FROM sessions WHERE id = ?`, sess.ID)
 	if _, _, err := s.rotate(t.Context(), sess); !errors.Is(err, sql.ErrNoRows) {

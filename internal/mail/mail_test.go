@@ -24,6 +24,7 @@ import (
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 const (
@@ -52,12 +53,8 @@ func newEnv(t *testing.T) *env {
 	}
 	New(e.d, e.store, func(audience, event string, _ any) { e.events = append(e.events, audience+" "+event) }).Routes(e.mux)
 	e.ebook = filepath.Join(t.TempDir(), "Ünïcode book.epub")
-	if err := os.WriteFile(e.ebook, []byte(strings.Repeat("epub data ", 1000)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.d.Get(context.Background(), &e.itemID, `SELECT li.id FROM libraryItems li JOIN books b ON b.id = li.mediaId WHERE b.ebookFile IS NOT NULL AND b.ebookFile != 'null'`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(e.ebook, []byte(strings.Repeat("epub data ", 1000)), 0o600))
+	testassert.NoError(t, e.d.Get(context.Background(), &e.itemID, `SELECT li.id FROM libraryItems li JOIN books b ON b.id = li.mediaId WHERE b.ebookFile IS NOT NULL AND b.ebookFile != 'null'`))
 	if _, err := e.d.Exec(context.Background(), `UPDATE books SET ebookFile = json_set(ebookFile, '$.metadata.path', ?, '$.metadata.filename', 'Ünïcode book.epub')`, e.ebook); err != nil {
 		t.Fatal(err)
 	}
@@ -68,9 +65,7 @@ func (e *env) do(userID, method, path, body string) *httptest.ResponseRecorder {
 	e.t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	var row db.User
-	if err := e.d.Get(r.Context(), &row, `SELECT * FROM users WHERE id = ?`, userID); err != nil {
-		e.t.Fatal(err)
-	}
+	testassert.NoError(e.t, e.d.Get(r.Context(), &row, `SELECT * FROM users WHERE id = ?`, userID))
 	w := httptest.NewRecorder()
 	e.mux.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), auth.NewPrincipal(row))))
 	return w
@@ -84,9 +79,7 @@ func (e *env) admin(method, path, body string) *httptest.ResponseRecorder {
 func (e *env) email() settings.Email {
 	e.t.Helper()
 	email, err := e.store.Email(context.Background())
-	if err != nil {
-		e.t.Fatal(err)
-	}
+	testassert.NoError(e.t, err)
 	return email
 }
 
@@ -296,9 +289,7 @@ func TestSendEbookMissingFileAndSMTPDown(t *testing.T) {
 	if w := e.admin("POST", "/api/emails/send-ebook-to-device", body); w.Code != 400 || w.Body.String() != verifyFailed {
 		t.Fatalf("SMTP down: %d %q", w.Code, w.Body)
 	}
-	if err := os.Remove(e.ebook); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Remove(e.ebook))
 	if w := e.admin("POST", "/api/emails/send-ebook-to-device", body); w.Code != 404 || w.Body.String() != "Ebook file not found" {
 		t.Fatalf("missing file: %d %q", w.Code, w.Body)
 	}
@@ -310,17 +301,13 @@ func TestSendAuthenticatesAndBuildsMessage(t *testing.T) {
 	host, port := smtp.addr()
 	s := server{Host: host, Port: port, VerifyTLS: true, User: "mailer", Pass: "s3cret"}
 	m := message{From: "abs@example.test", To: "Reader <reader@example.test>", Subject: "Grüße", Body: "hello"}
-	if err := send(context.Background(), s, m); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, send(context.Background(), s, m))
 	got := smtp.received()
 	if len(got) != 1 || got[0].To != "reader@example.test" {
 		t.Fatalf("delivered: %+v", got)
 	}
 	parsed, err := stdmail.ReadMessage(strings.NewReader(got[0].Data))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	subject, _ := new(mime.WordDecoder).DecodeHeader(parsed.Header.Get("Subject"))
 	if subject != "Grüße" || parsed.Header.Get("Message-ID") == "" || parsed.Header.Get("Date") == "" {
 		t.Fatalf("headers: %v", parsed.Header)
@@ -362,16 +349,12 @@ func TestWriteMessageStreamsAttachment(t *testing.T) {
 	for i := range content {
 		content[i] = byte(i * 7)
 	}
-	if err := os.WriteFile(path, content, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, content, 0o600))
 	var out strings.Builder
 	from, _ := stdmail.ParseAddress("abs@example.test")
 	to, _ := stdmail.ParseAddress("r@example.test")
 	m := message{From: from.Address, To: to.Address, Subject: "Here is your Ebook!", AttachPath: path, AttachName: "../dir/ünï book.epub"}
-	if err := m.writeTo(&out, from, to); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, m.writeTo(&out, from, to))
 	for _, line := range strings.Split(out.String(), "\r\n") {
 		if len(line) > 998 {
 			t.Fatalf("line of %d characters", len(line))
@@ -406,9 +389,7 @@ func TestServerOf(t *testing.T) {
 func parseAttachment(t *testing.T, raw string) (string, string) {
 	t.Helper()
 	parsed, err := stdmail.ReadMessage(strings.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	mediaType, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/mixed" {
 		t.Fatalf("content type %q: %v", parsed.Header.Get("Content-Type"), err)
@@ -423,9 +404,7 @@ func parseAttachment(t *testing.T, raw string) (string, string) {
 			continue
 		}
 		data, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		return part.FileName(), string(data)
 	}
 }

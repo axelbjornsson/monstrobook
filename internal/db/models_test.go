@@ -13,6 +13,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 )
 
 // tables lists the 26 tables of the pinned schema with their row struct and the
@@ -72,9 +73,7 @@ func TestStructsMatchSchemaColumns(t *testing.T) {
 	ctx := context.Background()
 
 	var schemaTables []string
-	if err := d.Select(ctx, &schemaTables, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Select(ctx, &schemaTables, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"))
 	var covered []string
 	for _, table := range tables {
 		covered = append(covered, table.name)
@@ -89,9 +88,7 @@ func TestStructsMatchSchemaColumns(t *testing.T) {
 
 	for _, table := range tables {
 		var columns []string
-		if err := d.Select(ctx, &columns, "SELECT name FROM pragma_table_info(?)", table.name); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, d.Select(ctx, &columns, "SELECT name FROM pragma_table_info(?)", table.name))
 		fields := tagged(t, reflect.TypeOf(table.row))
 		slices.Sort(columns)
 		slices.Sort(fields)
@@ -191,9 +188,7 @@ func dump(t *testing.T, d *db.DB) snapshot {
 			Name string `db:"name"`
 			Type string `db:"type"`
 		}
-		if err := d.Select(ctx, &columns, "SELECT name, type FROM pragma_table_info(?) ORDER BY cid", table.name); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, d.Select(ctx, &columns, "SELECT name, type FROM pragma_table_info(?) ORDER BY cid", table.name))
 		var cells []string
 		for _, column := range columns {
 			if column.Type == "JSON" {
@@ -209,9 +204,7 @@ func dump(t *testing.T, d *db.DB) snapshot {
 			t.Fatalf("dump %s: %v", table.name, err)
 		}
 		var rows [][]*string
-		if err := json.Unmarshal([]byte(rowsJSON), &rows); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, json.Unmarshal([]byte(rowsJSON), &rows))
 		for _, cells := range rows {
 			row := make([]string, len(columns))
 			for i, column := range columns {
@@ -240,9 +233,7 @@ func dump(t *testing.T, d *db.DB) snapshot {
 func rowCount(t *testing.T, d *db.DB, table string) int {
 	t.Helper()
 	var n int
-	if err := d.Get(context.Background(), &n, "SELECT COUNT(*) FROM `"+table+"`"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(context.Background(), &n, "SELECT COUNT(*) FROM `"+table+"`"))
 	return n
 }
 
@@ -273,9 +264,7 @@ func TestFixtureDocumentsRoundTrip(t *testing.T) {
 				continue
 			}
 			var stored []sql.NullString
-			if err := d.Select(ctx, &stored, "SELECT CAST(`"+column+"` AS TEXT) FROM `"+table.name+"` ORDER BY rowid"); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, d.Select(ctx, &stored, "SELECT CAST(`"+column+"` AS TEXT) FROM `"+table.name+"` ORDER BY rowid"))
 			for n := range stored {
 				id := slice.Index(n).FieldByName("ID")
 				where := fmt.Sprintf("%s.%s row %d", table.name, column, n)

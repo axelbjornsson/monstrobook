@@ -14,6 +14,7 @@ import (
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 const backups = "/data/backups"
@@ -21,31 +22,23 @@ const backups = "/data/backups"
 func newStore(t *testing.T, d *db.DB, env map[string]string) *settings.Store {
 	t.Helper()
 	store, err := settings.NewStore(context.Background(), d, func(k string) string { return env[k] }, backups)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return store
 }
 
 func stored(t *testing.T, d *db.DB, key string) map[string]any {
 	t.Helper()
 	var row db.Setting
-	if err := d.Get(context.Background(), &row, "SELECT * FROM settings WHERE `key` = ?", key); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(context.Background(), &row, "SELECT * FROM settings WHERE `key` = ?", key))
 	var doc map[string]any
-	if err := json.Unmarshal(row.Value.V, &doc); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(row.Value.V, &doc))
 	return doc
 }
 
 func put(t *testing.T, d *db.DB, key, value string) {
 	t.Helper()
 	_, err := d.Exec(context.Background(), "INSERT OR REPLACE INTO settings (`key`, `value`, createdAt, updatedAt) VALUES (?, ?, '2024-01-01 00:00:00.000 +00:00', '2024-01-01 00:00:00.000 +00:00')", key, value)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 }
 
 func TestRoundTripFixtureServer(t *testing.T) {
@@ -77,9 +70,7 @@ func TestRoundTripEmailAndNotifications(t *testing.T) {
 	}
 	for key, want := range map[string]string{settings.EmailKey: email, settings.NotificationsKey: notes} {
 		var wantDoc map[string]any
-		if err := json.Unmarshal([]byte(want), &wantDoc); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, json.Unmarshal([]byte(want), &wantDoc))
 		if got := stored(t, d, key); !reflect.DeepEqual(got, wantDoc) {
 			t.Errorf("%s changed:\nwant %v\ngot  %v", key, wantDoc, got)
 		}
@@ -158,21 +149,15 @@ func TestSecretsAbsentFromViewsAndFormatting(t *testing.T) {
 		s.OpenIDGroupClaim = "groups"
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	server := store.Server()
 	if server.TokenSecret == "" {
 		t.Fatal("fixture has a token secret")
 	}
 	public, err := json.Marshal(server.Public())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var keys map[string]any
-	if err := json.Unmarshal(public, &keys); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(public, &keys))
 	for _, key := range []string{"tokenSecret", "authOpenIDClientID", "authOpenIDClientSecret", "authOpenIDMobileRedirectURIs", "authOpenIDGroupClaim", "authOpenIDAdvancedPermsClaim"} {
 		if _, ok := keys[key]; ok {
 			t.Errorf("Public() has %s", key)
@@ -182,9 +167,7 @@ func TestSecretsAbsentFromViewsAndFormatting(t *testing.T) {
 		t.Error("Public() has no timeZone")
 	}
 	email, err := store.Email(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	for _, text := range []string{fmt.Sprintf("%+v", server), fmt.Sprintf("%v", server.Auth()), fmt.Sprintf("%+v", email), fmt.Sprintf("%#v", server.TokenSecret), fmt.Sprintf("%+v", &server)} {
 		for _, secret := range []string{string(server.TokenSecret), "oidc-secret", "oidc-id", "hunter2"} {
 			if strings.Contains(text, secret) {
@@ -282,9 +265,7 @@ func TestReloadSeesForeignWrite(t *testing.T) {
 	d := dbtest.Fixture(t)
 	store := newStore(t, d, nil)
 	_, err := d.Exec(context.Background(), "UPDATE settings SET `value` = json_set(`value`, '$.language', 'it') WHERE `key` = 'server-settings'")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if store.Server().Language == "it" {
 		t.Fatal("cache should be stale before Reload")
 	}

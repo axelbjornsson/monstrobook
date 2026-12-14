@@ -3,6 +3,8 @@ package events
 import (
 	"encoding/json"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 func TestEmitterAudiencesAndNilEmitter(t *testing.T) {
@@ -40,9 +42,7 @@ func TestTaskLifecycleJSON(t *testing.T) {
 	}
 	var doc map[string]any
 	raw, _ := json.Marshal(failed)
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &doc))
 	for key, want := range map[string]any{
 		"id": "id1", "action": "scan", "title": "Scanning", "titleKey": "MessageTaskScan",
 		"description": "working", "descriptionKey": "MessageDesc", "error": "boom", "errorKey": "MessageErr",

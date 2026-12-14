@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 type fixture struct {
@@ -15,13 +17,9 @@ type fixture struct {
 // localeCompare / numeric-base Intl.Collator produced.
 func TestMatchesNode(t *testing.T) {
 	raw, err := os.ReadFile("testdata/collation.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var f fixture
-	if err := json.Unmarshal(raw, &f); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &f))
 	if len(f.Pairs) == 0 {
 		t.Fatal("empty fixture")
 	}

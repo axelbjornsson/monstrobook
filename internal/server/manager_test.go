@@ -18,6 +18,7 @@ import (
 	"monstrobook/internal/config"
 	"monstrobook/internal/db"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 func TestManagerRestoreSwapsRuntimeDatabaseAndMetadata(t *testing.T) {
@@ -29,12 +30,8 @@ func TestManagerRestoreSwapsRuntimeDatabaseAndMetadata(t *testing.T) {
 	srv := httptest.NewServer(manager)
 	defer srv.Close()
 	socket := openSocket(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/audiobookshelf/socket.io/?EIO=4&transport=websocket", makeToken(t, currentCfg.JWTSecret, `{"userId":"root-test","username":"before-restore","type":"access","exp":4102444800}`))
-	if err := os.MkdirAll(filepath.Join(currentCfg.MetadataPath, "items"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(currentCfg.MetadataPath, "items", "state.txt"), []byte("old"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Join(currentCfg.MetadataPath, "items"), 0755))
+	testassert.NoError(t, os.WriteFile(filepath.Join(currentCfg.MetadataPath, "items", "state.txt"), []byte("old"), 0644))
 	if got := loginStatus(manager, "before-restore", "shelf-before"); got != http.StatusOK {
 		t.Fatalf("pre-restore login status=%d", got)
 	}
@@ -43,21 +40,11 @@ func TestManagerRestoreSwapsRuntimeDatabaseAndMetadata(t *testing.T) {
 	backupDB := createSnapshot(t, backupCfg, "after-restore", "shelf-after")
 	stagedItems := filepath.Join(t.TempDir(), "metadata-items")
 	stagedAuthors := filepath.Join(t.TempDir(), "metadata-authors")
-	if err := os.MkdirAll(stagedItems, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(stagedAuthors, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stagedItems, "state.txt"), []byte("new"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stagedAuthors, "state.txt"), []byte("new author"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := manager.restore(context.Background(), backupDB, stagedItems, stagedAuthors); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(stagedItems, 0755))
+	testassert.NoError(t, os.MkdirAll(stagedAuthors, 0755))
+	testassert.NoError(t, os.WriteFile(filepath.Join(stagedItems, "state.txt"), []byte("new"), 0644))
+	testassert.NoError(t, os.WriteFile(filepath.Join(stagedAuthors, "state.txt"), []byte("new author"), 0644))
+	testassert.NoError(t, manager.restore(context.Background(), backupDB, stagedItems, stagedAuthors))
 	if manager.current.Load() == oldRuntime {
 		t.Fatal("restore reused the old runtime graph")
 	}
@@ -86,13 +73,9 @@ func TestManagerRestoreSwapsRuntimeDatabaseAndMetadata(t *testing.T) {
 		t.Fatalf("restored author metadata=%q", body)
 	}
 	var raw []byte
-	if err := manager.current.Load().data.Get(context.Background(), &raw, `SELECT value FROM settings WHERE key='server-settings'`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, manager.current.Load().data.Get(context.Background(), &raw, `SELECT value FROM settings WHERE key='server-settings'`))
 	var settings map[string]any
-	if err := json.Unmarshal(raw, &settings); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &settings))
 	if settings["tokenSecret"] == nil {
 		t.Fatal("restored runtime did not load a token secret")
 	}
@@ -105,24 +88,14 @@ func TestManagerRestoreFailureRollsBackDatabaseAndMetadata(t *testing.T) {
 	srv := httptest.NewServer(manager)
 	defer srv.Close()
 	socket := openSocket(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/audiobookshelf/socket.io/?EIO=4&transport=websocket", makeToken(t, cfg.JWTSecret, `{"userId":"root-test","username":"stable-user","type":"access","exp":4102444800}`))
-	if err := os.MkdirAll(filepath.Join(cfg.MetadataPath, "items"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(cfg.MetadataPath, "authors"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cfg.MetadataPath, "items", "state.txt"), []byte("stable item"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cfg.MetadataPath, "authors", "state.txt"), []byte("stable author"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Join(cfg.MetadataPath, "items"), 0755))
+	testassert.NoError(t, os.MkdirAll(filepath.Join(cfg.MetadataPath, "authors"), 0755))
+	testassert.NoError(t, os.WriteFile(filepath.Join(cfg.MetadataPath, "items", "state.txt"), []byte("stable item"), 0644))
+	testassert.NoError(t, os.WriteFile(filepath.Join(cfg.MetadataPath, "authors", "state.txt"), []byte("stable author"), 0644))
 	backupCfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "backup-config"), MetadataPath: filepath.Join(t.TempDir(), "backup-metadata")}
 	backupDB := createSnapshot(t, backupCfg, "rejected-user", "shelf-rejected")
 	stagedItems, stagedAuthors := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(stagedItems, "state.txt"), []byte("replace item"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(stagedItems, "state.txt"), []byte("replace item"), 0644))
 	if err := os.Symlink(t.TempDir(), filepath.Join(stagedAuthors, "unsafe")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
@@ -165,14 +138,10 @@ func TestManagerRestoreFailureRollsBackDatabaseAndMetadata(t *testing.T) {
 func openSocket(t *testing.T, wsURL, token string) *websocket.Conn {
 	t.Helper()
 	conn, err := websocket.Dial(wsURL, "", "http://127.0.0.1/")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	send := func(m string) {
-		if err := websocket.Message.Send(conn, m); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, websocket.Message.Send(conn, m))
 	}
 	waitFrame(t, conn, "0{")
 	send("40")
@@ -204,15 +173,11 @@ func snapshotWithVersion(t *testing.T, cfg config.Config, username, password, ve
 	t.Helper()
 	path := createSnapshot(t, cfg, username, password)
 	database, err := db.Connect(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if _, err := database.Exec(context.Background(), `UPDATE migrationsMeta SET value=? WHERE key IN ('version','maxVersion')`, ver); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, database.Close())
 	return path
 }
 
@@ -226,18 +191,12 @@ func TestManagerRestoreRefusesWrongVersionBackup(t *testing.T) {
 	srv := httptest.NewServer(manager)
 	defer srv.Close()
 	socket := openSocket(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/socket.io/?EIO=4&transport=websocket", makeToken(t, cfg.JWTSecret, `{"userId":"root-test","username":"stable-user","type":"access","exp":4102444800}`))
-	if err := os.MkdirAll(filepath.Join(cfg.MetadataPath, "items"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cfg.MetadataPath, "items", "state.txt"), []byte("stable item"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Join(cfg.MetadataPath, "items"), 0755))
+	testassert.NoError(t, os.WriteFile(filepath.Join(cfg.MetadataPath, "items", "state.txt"), []byte("stable item"), 0644))
 	oldRuntime := manager.current.Load()
 	wrong := snapshotWithVersion(t, config.Config{ConfigPath: filepath.Join(t.TempDir(), "c"), MetadataPath: filepath.Join(t.TempDir(), "m")}, "other-user", "shelf-other", "2.0.0")
 	stagedItems := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stagedItems, "state.txt"), []byte("replacement"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(stagedItems, "state.txt"), []byte("replacement"), 0644))
 	err := manager.restore(context.Background(), wrong, stagedItems, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "validate backup database") {
 		t.Fatalf("restore error = %v, want the validation failure", err)
@@ -261,9 +220,7 @@ func TestManagerRestoreRefusesWrongVersionBackup(t *testing.T) {
 func newTestManager(t *testing.T, cfg config.Config, username, password string) (*Manager, *db.DB) {
 	t.Helper()
 	database, err := OpenDatabase(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if err := insertTestRoot(database, cfg, username, password); err != nil {
 		_ = database.Close()
 		t.Fatal(err)
@@ -279,9 +236,7 @@ func newTestManager(t *testing.T, cfg config.Config, username, password string) 
 func createSnapshot(t *testing.T, cfg config.Config, username, password string) string {
 	t.Helper()
 	database, err := OpenDatabase(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if err := insertTestRoot(database, cfg, username, password); err != nil {
 		_ = database.Close()
 		t.Fatal(err)
@@ -295,13 +250,9 @@ func createSnapshot(t *testing.T, cfg config.Config, username, password string) 
 		_ = database.Close()
 		t.Fatal(err)
 	}
-	if err := database.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, database.Close())
 	path := filepath.Join(t.TempDir(), "backup.sqlite")
-	if err := copyFile(filepath.Join(cfg.ConfigPath, "absdatabase.sqlite"), path); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, copyFile(filepath.Join(cfg.ConfigPath, "absdatabase.sqlite"), path))
 	return path
 }
 
@@ -343,9 +294,7 @@ func copyFile(source, destination string) error {
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return string(b)
 }
 
@@ -353,36 +302,18 @@ func TestRecoverInterruptedRestoreAndPreviousGuard(t *testing.T) {
 	t.Run("swapping journal rolls back previous targets", func(t *testing.T) {
 		cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata")}
 		d, err := OpenDatabase(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := insertTestRoot(d, cfg, "original-user", "pw-orig"); err != nil {
-			t.Fatal(err)
-		}
-		if err := d.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
+		testassert.NoError(t, insertTestRoot(d, cfg, "original-user", "pw-orig"))
+		testassert.NoError(t, d.Close())
 		dbPath := db.FilePath(cfg.ConfigPath)
 		itemsDir := cfg.Dirs().Items
-		if err := os.MkdirAll(itemsDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemsDir, "keep.txt"), []byte("orig"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(itemsDir, 0o755))
+		testassert.NoError(t, os.WriteFile(filepath.Join(itemsDir, "keep.txt"), []byte("orig"), 0o600))
 		// Simulate crash mid-swap: live DB moved to .restore-previous, items partially replaced.
-		if err := os.Rename(dbPath, dbPath+previousSuffix); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(itemsDir, itemsDir+previousSuffix); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(itemsDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemsDir, "partial.txt"), []byte("bad"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.Rename(dbPath, dbPath+previousSuffix))
+		testassert.NoError(t, os.Rename(itemsDir, itemsDir+previousSuffix))
+		testassert.NoError(t, os.MkdirAll(itemsDir, 0o755))
+		testassert.NoError(t, os.WriteFile(filepath.Join(itemsDir, "partial.txt"), []byte("bad"), 0o600))
 		if err := writeRestoreJournal(restoreJournalPath(cfg.ConfigPath), restoreJournal{
 			Phase:   "swapping",
 			Targets: []string{dbPath, itemsDir, cfg.Dirs().Authors},
@@ -413,16 +344,10 @@ func TestRecoverInterruptedRestoreAndPreviousGuard(t *testing.T) {
 	t.Run("committed journal cleans up previous targets", func(t *testing.T) {
 		cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata")}
 		d, err := OpenDatabase(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := d.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
+		testassert.NoError(t, d.Close())
 		dbPath := db.FilePath(cfg.ConfigPath)
-		if err := os.WriteFile(dbPath+previousSuffix, []byte("stale"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(dbPath+previousSuffix, []byte("stale"), 0o600))
 		if err := writeRestoreJournal(restoreJournalPath(cfg.ConfigPath), restoreJournal{
 			Phase:   "committed",
 			Targets: []string{dbPath},
@@ -441,12 +366,8 @@ func TestRecoverInterruptedRestoreAndPreviousGuard(t *testing.T) {
 
 	t.Run("missing db with restore-previous refuses fresh install", func(t *testing.T) {
 		cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata")}
-		if err := os.MkdirAll(cfg.ConfigPath, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(db.FilePath(cfg.ConfigPath)+previousSuffix, []byte("real-db"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(cfg.ConfigPath, 0o755))
+		testassert.NoError(t, os.WriteFile(db.FilePath(cfg.ConfigPath)+previousSuffix, []byte("real-db"), 0o600))
 		if _, err := OpenDatabase(cfg); err == nil {
 			t.Fatal("OpenDatabase created fresh DB despite .restore-previous")
 		}

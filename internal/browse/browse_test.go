@@ -20,6 +20,7 @@ import (
 	"monstrobook/internal/events"
 	"monstrobook/internal/filterdata"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 type sentEvent struct {
@@ -454,9 +455,7 @@ func TestShelfEntityShapes(t *testing.T) {
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return raw
 }
 

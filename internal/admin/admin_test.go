@@ -20,6 +20,7 @@ import (
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/logging"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 const (
@@ -48,9 +49,7 @@ func newEnv(t *testing.T) *env {
 	cfg := config.Config{MetadataPath: e.meta}
 	var err error
 	e.store, err = settings.NewStore(t.Context(), e.d, func(k string) string { return e.getenv[k] }, cfg.Dirs().Backups)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	e.store.OnChange(func(settings.Server) { e.changes++ })
 	New(e.d, e.store, cfg, func(k string) string { return e.getenv[k] }, Deps{
 		TaxonomyChanged: func() { e.taxonomy++ },
@@ -70,9 +69,7 @@ func (e *env) exec(query string, args ...any) {
 func (e *env) rows(query string) string {
 	e.t.Helper()
 	var rows []string
-	if err := e.d.Select(e.t.Context(), &rows, query); err != nil {
-		e.t.Fatal(err)
-	}
+	testassert.NoError(e.t, e.d.Select(e.t.Context(), &rows, query))
 	return strings.Join(rows, " ")
 }
 
@@ -81,9 +78,7 @@ func (e *env) do(user string, upload bool, r *http.Request) *httptest.ResponseRe
 	e.t.Helper()
 	if user != "" {
 		var u db.User
-		if err := e.d.Get(e.t.Context(), &u, "SELECT * FROM users WHERE id = ?", user); err != nil {
-			e.t.Fatal(err)
-		}
+		testassert.NoError(e.t, e.d.Get(e.t.Context(), &u, "SELECT * FROM users WHERE id = ?", user))
 		u.Permissions.V.Upload = upload
 		r = r.WithContext(auth.WithUser(r.Context(), auth.NewPrincipal(u)))
 	}
@@ -112,12 +107,8 @@ func TestStatsCachePurgeAndWatcher(t *testing.T) {
 		t.Fatalf("stats %v", stats)
 	}
 	stale := filepath.Join(e.meta, "cache", "items", "stale")
-	if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(stale, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o755))
+	testassert.NoError(t, os.WriteFile(stale, []byte("x"), 0o644))
 	if w := e.admin("POST", "/api/cache/items/purge", ""); w.Code != 200 {
 		t.Fatalf("purge status %d", w.Code)
 	}
@@ -274,9 +265,7 @@ func TestLoggerData(t *testing.T) {
 	var out struct {
 		CurrentDailyLogs []logging.Entry `json:"currentDailyLogs"`
 	}
-	if err := json.Unmarshal(e.admin("GET", "/api/logger-data", "").Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(e.admin("GET", "/api/logger-data", "").Body.Bytes(), &out))
 	for _, entry := range out.CurrentDailyLogs {
 		if entry.Message == "admin logger-data marker" && entry.LevelName == "INFO" {
 			return
@@ -365,9 +354,7 @@ func TestPathExistsInvalidBodyIsJSON(t *testing.T) {
 func TestFilesystemAndPathExists(t *testing.T) {
 	e := newEnv(t)
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "Ada", "Novel"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Join(root, "Ada", "Novel"), 0o755))
 	e.exec("UPDATE libraryFolders SET path = ? WHERE id = ?", root, abFolder)
 	e.exec("UPDATE libraryItems SET path = ? WHERE id = '91bb63f7-97c9-4230-8fd0-1dfd994977ea'", filepath.Join(root, "Ada", "Novel"))
 	list := decode(t, e.admin("GET", "/api/filesystem?path="+root+"&level=1", ""))
@@ -410,9 +397,7 @@ func upload(t *testing.T, fields map[string]string, filename string) *http.Reque
 	}
 	if filename != "" {
 		part, err := w.CreateFormFile("file", filename)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		_, _ = part.Write([]byte("upload data"))
 	}
 	_ = w.Close()

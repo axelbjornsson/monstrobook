@@ -21,6 +21,7 @@ import (
 	"monstrobook/internal/filterdata"
 	"monstrobook/internal/metadata"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 type event struct {
@@ -69,9 +70,7 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("SSRF_REQUEST_FILTER_WHITELIST", "127.0.0.1")
 	r := &rig{t: t, d: dbtest.Fixture(t), filters: filterdata.NewCache(), meta: t.TempDir(), finder: &finder{}, mux: http.NewServeMux()}
 	st, err := settings.NewStore(context.Background(), r.d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	emit := func(_, name string, payload any) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -88,9 +87,7 @@ func newRig(t *testing.T) *rig {
 func (r *rig) user(where string, edit func(*db.Permissions)) *auth.Principal {
 	r.t.Helper()
 	var u db.User
-	if err := r.d.Get(context.Background(), &u, `SELECT * FROM users WHERE `+where); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, r.d.Get(context.Background(), &u, `SELECT * FROM users WHERE `+where))
 	if edit != nil {
 		edit(&u.Permissions.V)
 	}
@@ -130,18 +127,14 @@ func (r *rig) names() string {
 func (r *rig) author(id string) db.Author {
 	r.t.Helper()
 	var a db.Author
-	if err := r.d.Get(context.Background(), &a, `SELECT * FROM authors WHERE id = ?`, id); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, r.d.Get(context.Background(), &a, `SELECT * FROM authors WHERE id = ?`, id))
 	return a
 }
 
 func (r *rig) count(query string, args ...any) int {
 	r.t.Helper()
 	var n int
-	if err := r.d.Get(context.Background(), &n, query, args...); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, r.d.Get(context.Background(), &n, query, args...))
 	return n
 }
 
@@ -156,12 +149,8 @@ func decode[T any](t *testing.T, w *httptest.ResponseRecorder) T {
 
 func write(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	testassert.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 }
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
@@ -505,9 +494,7 @@ func TestList(t *testing.T) {
 	}
 	counts := func(p *auth.Principal) map[string]int {
 		listed, err := List(context.Background(), r.d, p, *library)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		out := map[string]int{}
 		for _, a := range listed {
 			out[db.Val(a.Name)] = *a.NumBooks
@@ -567,9 +554,7 @@ func TestListPaged(t *testing.T) {
 	}
 	// Give tie-1 and tie-2 one book each via existing books, leaving null-name with 0 books.
 	var bookID string
-	if err := r.d.Get(ctx, &bookID, `SELECT id FROM books LIMIT 1`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(ctx, &bookID, `SELECT id FROM books LIMIT 1`))
 	for _, aid := range []string{"tie-1", "tie-2"} {
 		if _, err := r.d.Exec(ctx, `INSERT INTO bookAuthors(id,createdAt,bookId,authorId) VALUES(?,'2024-02-01 00:00:00.000 +00:00',?,?)`, "ba-"+aid, bookID, aid); err != nil {
 			t.Fatal(err)
@@ -625,9 +610,7 @@ func TestListPaged(t *testing.T) {
 
 	for _, pr := range principals {
 		all, err := List(ctx, r.d, pr.p, library)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		for _, sortBy := range []string{"", "unknown", "name", "lastFirst", "addedAt", "updatedAt", "numBooks"} {
 			for _, desc := range []bool{false, true} {
 				want := sortInGo(all, sortBy, desc)
@@ -721,15 +704,11 @@ func TestAuthorWritesInvalidateFilterData(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	var libID string
-	if err := r.d.Get(ctx, &libID, `SELECT libraryId FROM authors WHERE id = ?`, ada); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(ctx, &libID, `SELECT libraryId FROM authors WHERE id = ?`, ada))
 	menu := func() map[string]string {
 		t.Helper()
 		data, err := r.filters.Get(ctx, r.d, libID, "book")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		out := map[string]string{}
 		for _, a := range data.Authors {
 			out[a.ID] = a.Name
@@ -819,9 +798,7 @@ func BenchmarkListPaged(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				pages, total, err := ListPaged(ctx, d, admin, libID, tc.sortBy, tc.desc, 50, 0)
-				if err != nil {
-					b.Fatal(err)
-				}
+				testassert.NoError(b, err)
 				if total != 1230 || len(pages) != 50 {
 					b.Fatalf("total=%d len=%d", total, len(pages))
 				}
@@ -902,9 +879,7 @@ func TestAuthorDeleteAndMergeCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 		st, err := settings.NewStore(context.Background(), r.d, func(string) string { return "" }, t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		var emitted []string
 		mux := http.NewServeMux()
 		New(r.d, st, func(_, name string, _ any) { emitted = append(emitted, name) }, Deps{
@@ -923,9 +898,7 @@ func TestAuthorDeleteAndMergeCleanup(t *testing.T) {
 			t.Errorf("events = %v, want [author_removed]", emitted)
 		}
 		fd, err := r.filters.Get(context.Background(), r.d, libID, "book")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		for _, au := range fd.Authors {
 			if au.ID == zed {
 				t.Errorf("deleted author %s still in filterdata cache", zed)

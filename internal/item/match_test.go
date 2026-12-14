@@ -16,6 +16,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/metadata"
+	"monstrobook/internal/testassert"
 )
 
 func raw(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
@@ -332,9 +333,7 @@ func (r *rig) relationSnapshot() string {
 		names = append(names, e.name)
 	}
 	data, err := r.filters.Get(context.Background(), r.d, "l1", "book")
-	if err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, err)
 	var a, s []string
 	for _, n := range data.Authors {
 		a = append(a, n.Name)

@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"encoding/json"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 //go:embed testdata/ua.json
@@ -20,9 +22,7 @@ type uaCase struct {
 
 func TestParseUserAgent(t *testing.T) {
 	var cases []uaCase
-	if err := json.Unmarshal(uaCasesJSON, &cases); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(uaCasesJSON, &cases))
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			got := Parse(tc.UA)

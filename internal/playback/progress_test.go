@@ -11,6 +11,7 @@ import (
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/httpx"
+	"monstrobook/internal/testassert"
 )
 
 func TestProgressApplyRules(t *testing.T) {
@@ -18,16 +19,12 @@ func TestProgressApplyRules(t *testing.T) {
 	p := NewProgress(d)
 	ctx := context.Background()
 	var row db.User
-	if err := d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, rootID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, rootID))
 	root := auth.NewPrincipal(row)
 	apply := func(payload string) ProgressView {
 		t.Helper()
 		var u Update
-		if err := json.Unmarshal([]byte(payload), &u); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, json.Unmarshal([]byte(payload), &u))
 		v, err := p.Apply(ctx, root, u)
 		if err != nil {
 			t.Fatalf("%s: %v", payload, err)
@@ -87,9 +84,7 @@ func TestProgressApplyRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	var row db.User
-	if err := d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, finisherID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, finisherID))
 	user := auth.NewPrincipal(row)
 	for name, tc := range map[string]struct {
 		update Update
@@ -108,9 +103,7 @@ func TestProgressApplyRefusals(t *testing.T) {
 	// A podcast item without an episode is not a book (after the library check).
 	d2 := dbtest.Fixture(t)
 	var root db.User
-	if err := d2.Get(ctx, &root, `SELECT * FROM users WHERE id = ?`, rootID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d2.Get(ctx, &root, `SELECT * FROM users WHERE id = ?`, rootID))
 	if _, err := NewProgress(d2).Apply(ctx, auth.NewPrincipal(root), Update{LibraryItemID: podcast}); statusOf(err) != http.StatusBadRequest {
 		t.Errorf("podcast without episode: %v", err)
 	}
@@ -128,26 +121,18 @@ func TestProgressCreatePreservesLastUpdate(t *testing.T) {
 	p := NewProgress(d)
 	ctx := context.Background()
 	var row db.User
-	if err := d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, rootID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, rootID))
 	root := auth.NewPrincipal(row)
 	const wantTS int64 = 1700000000000
 	var u Update
-	if err := json.Unmarshal([]byte(`{"libraryItemId":"`+novelItem+`","duration":45,"currentTime":12,"lastUpdate":1700000000000}`), &u); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal([]byte(`{"libraryItemId":"`+novelItem+`","duration":45,"currentTime":12,"lastUpdate":1700000000000}`), &u))
 	created, err := p.Apply(ctx, root, u)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if created.LastUpdate == nil || *created.LastUpdate != wantTS {
 		t.Fatalf("created.LastUpdate = %v, want %d", created.LastUpdate, wantTS)
 	}
 	var updatedAt db.Time
-	if err := d.Get(ctx, &updatedAt, `SELECT updatedAt FROM mediaProgresses WHERE id = ?`, created.ID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &updatedAt, `SELECT updatedAt FROM mediaProgresses WHERE id = ?`, created.ID))
 	if updatedAt.Millis() != wantTS {
 		t.Fatalf("stored updatedAt = %d, want %d", updatedAt.Millis(), wantTS)
 	}
@@ -163,9 +148,7 @@ func TestProgressApplyContentRestrictionsAndEpisodeMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	var row db.User
-	if err := d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, finisherID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, finisherID))
 	user := auth.NewPrincipal(row)
 
 	// Make novelBook explicit (with allowed tag) and sagaBook tag-restricted.

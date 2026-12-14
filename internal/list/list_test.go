@@ -14,6 +14,7 @@ import (
 	"monstrobook/internal/events"
 	"monstrobook/internal/item"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 const stamp = "2024-01-02 03:04:05.000 +00:00"
@@ -42,9 +43,7 @@ func newRig(t *testing.T) *rig {
 	r.addBook("item-1", "book-1", "First", false)
 	r.addBook("item-2", "book-2", "Second", false)
 	store, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	r.h = New(d, store, events.Emitter(func(audience, event string, payload any) {
 		r.events = append(r.events, sentEvent{audience, event, payload})
 	}))
@@ -86,9 +85,7 @@ func (r *rig) do(id, method, target, body string) *httptest.ResponseRecorder {
 func (r *rig) count(query string, args ...any) int {
 	r.t.Helper()
 	var n int
-	if err := r.db.Get(context.Background(), &n, query, args...); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, r.db.Get(context.Background(), &n, query, args...))
 	return n
 }
 
@@ -475,9 +472,7 @@ func TestAnnouncePlaylistsAfterItemDeletion(t *testing.T) {
 		changes, err = item.RemoveFromPlaylists(ctx, r.db, []string{"book-1"})
 		return err
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	r.h.AnnouncePlaylists(context.Background(), changes)
 	events := r.take()
 	if len(events) != 2 || events[0].event != "playlist_updated" || events[1].event != "playlist_removed" || events[0].audience != "owner" || events[1].audience != "owner" {
@@ -485,9 +480,7 @@ func TestAnnouncePlaylistsAfterItemDeletion(t *testing.T) {
 	}
 	for i, wantID := range []string{"mix", "solo"} {
 		raw, err := json.Marshal(events[i].payload)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		var body struct {
 			ID    string `json:"id"`
 			Items []struct {
@@ -560,9 +553,7 @@ func TestCollectionUpdateRereadsInTx(t *testing.T) {
 		Name        string  `db:"name"`
 		Description *string `db:"description"`
 	}
-	if err := r.db.Get(context.Background(), &got, `SELECT name, description FROM collections WHERE id = 'col'`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.db.Get(context.Background(), &got, `SELECT name, description FROM collections WHERE id = 'col'`))
 	if got.Name != "Renamed" || db.Val(got.Description) != "Concurrent" {
 		t.Fatalf("got name=%q description=%q, want Renamed / Concurrent", got.Name, db.Val(got.Description))
 	}

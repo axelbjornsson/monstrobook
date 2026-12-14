@@ -18,6 +18,8 @@ import (
 	"monstrobook/internal/logging"
 
 	"golang.org/x/net/websocket"
+
+	"monstrobook/internal/testassert"
 )
 
 // sioServer serves a Hub with the application handlers over a real listener.
@@ -115,9 +117,7 @@ func connect(t *testing.T, url string) (*websocket.Conn, string) {
 func dial(t *testing.T, url string) *websocket.Conn {
 	t.Helper()
 	ws, err := websocket.Dial(url, "", "http://example.test/")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	t.Cleanup(func() { _ = ws.Close() })
 	return ws
 }
@@ -134,9 +134,7 @@ func recv(t *testing.T, ws *websocket.Conn) string {
 
 func send(t *testing.T, ws *websocket.Conn, msg string) {
 	t.Helper()
-	if err := websocket.Message.Send(ws, msg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, websocket.Message.Send(ws, msg))
 }
 
 // expectClosed reads until the server closes the connection.
@@ -161,9 +159,7 @@ func open(t *testing.T, ws *websocket.Conn) map[string]any {
 		t.Fatalf("open packet = %q", msg)
 	}
 	var info map[string]any
-	if err := json.Unmarshal([]byte(msg[1:]), &info); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal([]byte(msg[1:]), &info))
 	return info
 }
 
@@ -362,9 +358,7 @@ func TestServerDisconnectSendsPacketThenCloses(t *testing.T) {
 	if _, err := srv.backend.d.Exec(context.Background(), `UPDATE users SET isActive=0 WHERE id='user-1'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.hub.Refresh(context.Background(), "user-1"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, srv.hub.Refresh(context.Background(), "user-1"))
 	if got := recv(t, ws); got != "41" {
 		t.Fatalf("got %q, want 41", got)
 	}

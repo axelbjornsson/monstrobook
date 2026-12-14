@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 func TestPublicAddress(t *testing.T) {
@@ -42,9 +44,7 @@ func TestSafeClientBlocksLoopbackUnlessWhitelisted(t *testing.T) {
 		t.Fatal("loopback request was allowed")
 	}
 	t.Setenv("SSRF_REQUEST_FILTER_WHITELIST", "127.0.0.1")
-	if err := fetch(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, fetch())
 	t.Setenv("SSRF_REQUEST_FILTER_WHITELIST", "")
 	t.Setenv("DISABLE_SSRF_REQUEST_FILTER", "1")
 	if err := fetch(); err != nil {
@@ -73,9 +73,7 @@ func TestSafeClientProxySupportHonorsHTTPProxy(t *testing.T) {
 	}
 	body, readErr := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
+	testassert.NoError(t, readErr)
 	if !proxied.Load() || gotHost != "example.invalid" || string(body) != "via-proxy" {
 		t.Fatalf("proxied=%v host=%q body=%q", proxied.Load(), gotHost, body)
 	}

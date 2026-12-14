@@ -7,6 +7,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/filterdata"
+	"monstrobook/internal/testassert"
 )
 
 type seriesResults struct {
@@ -264,9 +265,7 @@ func TestSeriesRenameInvalidatesFilterData(t *testing.T) {
 	r, root := newRig(t), users()["root"]
 	hasSeries := func(name string) bool {
 		data, err := r.filters.Get(t.Context(), r.d, "l1", "book")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		return slices.ContainsFunc(data.Series, func(n filterdata.Named) bool { return n.Name == name })
 	}
 	if !hasSeries("Alpha Saga") || hasSeries("Renamed Saga") { // also fills the cache

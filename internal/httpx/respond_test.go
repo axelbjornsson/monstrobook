@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 func serveJSON(method, ifNoneMatch string, value any) *httptest.ResponseRecorder {
@@ -87,9 +89,7 @@ func TestJSONStatus(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			if err := JSONStatus(rec, httptest.NewRequest(tc.method, "/", nil), tc.status, []int{1}); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, JSONStatus(rec, httptest.NewRequest(tc.method, "/", nil), tc.status, []int{1}))
 			if rec.Code != tc.status || rec.Body.String() != "[1]" || (rec.Header().Get("ETag") != "") != tc.etag {
 				t.Fatalf("got %d %q etag=%q", rec.Code, rec.Body.String(), rec.Header().Get("ETag"))
 			}
@@ -123,9 +123,7 @@ func BenchmarkJSONLarge(b *testing.B) {
 			for b.Loop() {
 				rec := httptest.NewRecorder()
 				rec.Body = nil
-				if err := JSON(rec, r, value); err != nil {
-					b.Fatal(err)
-				}
+				testassert.NoError(b, JSON(rec, r, value))
 			}
 		})
 	}

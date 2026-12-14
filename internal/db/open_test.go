@@ -13,6 +13,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 	"monstrobook/internal/version"
 )
 
@@ -24,9 +25,7 @@ func defaultSetting(key, value string) db.Setting {
 
 func TestCreateMakesThePinnedFreshDatabase(t *testing.T) {
 	path := newPath(t)
-	if err := db.Create(path, []db.Setting{defaultSetting("server-settings", `{"id":"server-settings"}`)}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, db.Create(path, []db.Setting{defaultSetting("server-settings", `{"id":"server-settings"}`)}))
 	d, err := db.Open(path)
 	if err != nil {
 		t.Fatalf("a fresh database must validate: %v", err)
@@ -39,9 +38,7 @@ func TestCreateMakesThePinnedFreshDatabase(t *testing.T) {
 		t.Fatalf("tables = %d, %v; want 26", tables, err)
 	}
 	var meta []db.MigrationsMeta
-	if err := d.Select(ctx, &meta, "SELECT * FROM migrationsMeta ORDER BY key"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Select(ctx, &meta, "SELECT * FROM migrationsMeta ORDER BY key"))
 	want := []db.MigrationsMeta{{Key: "maxVersion", Value: version.Server}, {Key: "version", Value: version.Server}}
 	if len(meta) != 2 || meta[0] != want[0] || meta[1] != want[1] {
 		t.Fatalf("migrationsMeta = %v, want %v", meta, want)
@@ -52,21 +49,15 @@ func TestCreateMakesThePinnedFreshDatabase(t *testing.T) {
 		Kind    string `db:"kind"`
 		Created string `db:"created"`
 	}
-	if err := d.Get(ctx, &stored, "SELECT value, typeof(value) || typeof(createdAt) AS kind, createdAt AS created FROM settings WHERE key = 'server-settings'"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &stored, "SELECT value, typeof(value) || typeof(createdAt) AS kind, createdAt AS created FROM settings WHERE key = 'server-settings'"))
 	if stored.Value != `{"id":"server-settings"}` || stored.Kind != "texttext" || stored.Created == "" {
 		t.Fatalf("settings row = %+v", stored)
 	}
 	// The schema equals what dbtest.New builds from the same pinned text.
 	var got, pinned []string
 	const query = "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name"
-	if err := d.Select(ctx, &got, query); err != nil {
-		t.Fatal(err)
-	}
-	if err := dbtest.New(t).Select(ctx, &pinned, query); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Select(ctx, &got, query))
+	testassert.NoError(t, dbtest.New(t).Select(ctx, &pinned, query))
 	if len(got) == 0 || len(got) != len(pinned) {
 		t.Fatalf("schema objects %d, want %d", len(got), len(pinned))
 	}
@@ -79,9 +70,7 @@ func TestCreateMakesThePinnedFreshDatabase(t *testing.T) {
 
 func TestCreateNeverTouchesAnExistingFile(t *testing.T) {
 	path := newPath(t)
-	if err := os.WriteFile(path, []byte("not a database"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, []byte("not a database"), 0o600))
 	if err := db.Create(path, nil); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("Create over an existing file = %v, want os.ErrExist", err)
 	}
@@ -115,9 +104,7 @@ func TestOpenDoesNotCreateMissingDatabase(t *testing.T) {
 func createdCopy(t *testing.T) string {
 	t.Helper()
 	path := newPath(t)
-	if err := db.Create(path, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, db.Create(path, nil))
 	return path
 }
 
@@ -125,9 +112,7 @@ func createdCopy(t *testing.T) string {
 func exec(t *testing.T, path string, statements ...string) {
 	t.Helper()
 	d, err := db.Connect(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer d.Close()
 	for _, statement := range statements {
 		if _, err := d.Exec(context.Background(), statement); err != nil {
@@ -181,13 +166,9 @@ func TestOpenRefusesAMissingTable(t *testing.T) {
 
 func TestOpenAcceptsTheUpstreamFixture(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "..", "testmachine", "testdata", "install", "config", "absdatabase.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	path := newPath(t)
-	if err := os.WriteFile(path, src, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, src, 0o600))
 	d, err := db.Open(path)
 	if err != nil {
 		t.Fatalf("a database written by upstream must validate: %v", err)
@@ -221,18 +202,12 @@ func TestOpenOrCreateConcurrentFirstBoot(t *testing.T) {
 func TestOpenOrCreateLeavesAnExistingDatabaseAlone(t *testing.T) {
 	path := createdCopy(t)
 	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	d, err := db.OpenOrCreate(path, []db.Setting{defaultSetting("server-settings", `{}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	d.Close()
 	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if !bytes.Equal(before, after) {
 		t.Fatal("OpenOrCreate rewrote an existing database")
 	}
@@ -241,9 +216,7 @@ func TestOpenOrCreateLeavesAnExistingDatabaseAlone(t *testing.T) {
 func TestTuneWALReadPoolIndexesAndCleanClose(t *testing.T) {
 	path := createdCopy(t)
 	d, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	closed := false
 	defer func() {
 		if !closed {
@@ -406,9 +379,7 @@ func TestTuneRespectsDeleteJournalModeEnv(t *testing.T) {
 	t.Setenv("SQLITE_JOURNAL_MODE", "DELETE")
 	path := createdCopy(t)
 	d, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer d.Close()
 
 	ctx := context.Background()

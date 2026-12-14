@@ -20,6 +20,7 @@ import (
 	"monstrobook/internal/ids"
 	"monstrobook/internal/media"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 // Fixture ids (the upstream-created install of internal/contracttest).
@@ -81,41 +82,27 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	d := dbtest.Fixture(t)
 	media := filepath.Join(t.TempDir(), "a.bin")
-	if err := os.WriteFile(media, make([]byte, 4096), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(media, make([]byte, 4096), 0600))
 	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
-	if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\nexec sleep 30\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(ffmpeg, []byte("#!/bin/sh\nexec sleep 30\n"), 0700))
 	t.Setenv("FFMPEG_PATH", ffmpeg)
 	ctx := context.Background()
 	var books []db.Book
-	if err := d.Select(ctx, &books, `SELECT * FROM books`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Select(ctx, &books, `SELECT * FROM books`))
 	for _, b := range books {
 		for i := range b.AudioFiles.V {
 			b.AudioFiles.V[i].Metadata.Path = media
 		}
-		if err := d.Update(ctx, "books", &b, "audioFiles"); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, d.Update(ctx, "books", &b, "audioFiles"))
 	}
 	var episodes []db.PodcastEpisode
-	if err := d.Select(ctx, &episodes, `SELECT * FROM podcastEpisodes`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Select(ctx, &episodes, `SELECT * FROM podcastEpisodes`))
 	for _, e := range episodes {
 		e.AudioFile.V.Metadata.Path = media
-		if err := d.Update(ctx, "podcastEpisodes", &e, "audioFile"); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, d.Update(ctx, "podcastEpisodes", &e, "audioFile"))
 	}
 	store, err := settings.NewStore(ctx, d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	e := &env{d: d, media: media}
 	cfg := config.Config{MetadataPath: t.TempDir()}
 	e.streams = cfg.Dirs().Streams
@@ -129,9 +116,7 @@ func (e *env) serve(t *testing.T, userID, method, path, body string) *httptest.R
 	ctx := context.Background()
 	if userID != "" {
 		var row db.User
-		if err := e.d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, userID); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, e.d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, userID))
 		ctx = auth.WithUser(ctx, auth.NewPrincipal(row))
 	}
 	mux := http.NewServeMux()
@@ -180,9 +165,7 @@ func (e *env) openIDs(t *testing.T) []string {
 			} `json:"user"`
 		} `json:"sessions"`
 	}
-	if err := json.Unmarshal(e.expect(t, 200, rootID, "GET", "/api/sessions/open", "").Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(e.expect(t, 200, rootID, "GET", "/api/sessions/open", "").Body.Bytes(), &body))
 	ids := []string{}
 	for _, s := range body.Sessions {
 		ids = append(ids, s.ID)
@@ -285,24 +268,16 @@ func TestDirectPlayRangeOwnershipAndProgress(t *testing.T) {
 func TestStoredSessionOmitsAdminAndLiveFields(t *testing.T) {
 	e := newEnv(t)
 	var rows []db.PlaybackSession
-	if err := e.d.Select(context.Background(), &rows, `SELECT * FROM playbackSessions ORDER BY updatedAt DESC`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, e.d.Select(context.Background(), &rows, `SELECT * FROM playbackSessions ORDER BY updatedAt DESC`))
 	sessions, err := e.SessionsOf(context.Background(), rows)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if len(sessions) == 0 {
 		t.Fatal("expected fixture playback sessions")
 	}
 	raw, err := json.Marshal(sessions[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var got map[string]any
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &got))
 	for _, forbidden := range []string{"audioTracks", "coverAspectRatio", "lastSave", "mediaItemShareId", "shareSessionId", "stream", "user", "libraryItem"} {
 		if _, present := got[forbidden]; present {
 			t.Errorf("stored HistorySession unexpectedly includes %q", forbidden)
@@ -336,9 +311,7 @@ func TestDeviceDescriptionAndPodcastLocalSessionNulls(t *testing.T) {
 	var ev struct {
 		DeviceDescription string `json:"deviceDescription"`
 	}
-	if err := json.Unmarshal(raw, &ev); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &ev))
 	if ev.DeviceDescription != "null null / null" {
 		t.Fatalf("deviceDescription = %q, want %q", ev.DeviceDescription, "null null / null")
 	}
@@ -347,9 +320,7 @@ func TestDeviceDescriptionAndPodcastLocalSessionNulls(t *testing.T) {
 	e.expect(t, 200, rootID, "POST", "/api/session/"+id+"/close", `{}`)
 	raw, _ = json.Marshal(e.payload["user_stream_update"])
 	var closeAnnounce map[string]any
-	if err := json.Unmarshal(raw, &closeAnnounce); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &closeAnnounce))
 	if closeAnnounce["id"] != listenerID {
 		t.Fatalf("admin closing listener session emitted user id = %v, want %s", closeAnnounce["id"], listenerID)
 	}
@@ -569,9 +540,7 @@ func TestPersistedMetadataIsTheLegacySubset(t *testing.T) {
 	var text string
 	e.row(t, &text, `SELECT mediaMetadata FROM playbackSessions WHERE id = ?`, id)
 	var got map[string]any
-	if err := json.Unmarshal([]byte(text), &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal([]byte(text), &got))
 	for _, key := range []string{"titleIgnorePrefix", "authorName", "authorNameLF", "narratorName", "seriesName", "descriptionPlain"} {
 		if _, found := got[key]; found {
 			t.Errorf("persisted metadata has expanded key %q", key)
@@ -650,9 +619,7 @@ func TestLocalAllReportsEachSessionAndAcceptsStringTimestamps(t *testing.T) {
 			Error          string  `json:"error"`
 		} `json:"results"`
 	}
-	if err := json.Unmarshal(e.expect(t, 200, listenerID, "POST", "/api/session/local-all", body).Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(e.expect(t, 200, listenerID, "POST", "/api/session/local-all", body).Body.Bytes(), &res))
 	r := res.Results
 	if len(r) != 5 {
 		t.Fatalf("results %+v", r)
@@ -694,9 +661,7 @@ func TestHistoryListingSortsFiltersAndDeletes(t *testing.T) {
 			UserID                              string
 			Sessions                            []map[string]any
 		}{}
-		if err := json.Unmarshal(e.expect(t, 200, rootID, "GET", "/api/sessions"+q, "").Body.Bytes(), &page); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, json.Unmarshal(e.expect(t, 200, rootID, "GET", "/api/sessions"+q, "").Body.Bytes(), &page))
 	}
 	get("?sort=createdAt&desc=1&itemsPerPage=3&page=1")
 	if page.Total != 7 || page.NumPages != 3 || page.Page != 1 || page.ItemsPerPage != 3 || len(page.Sessions) != 3 || page.UserID != "" {
@@ -808,9 +773,7 @@ func TestMissingSegmentsResetOnlyWhenFarFromTheTranscode(t *testing.T) {
 	e := newEnv(t)
 	id, dir := e.startTranscoded(t)
 	st := e.streamOf(id)
-	if err := os.WriteFile(filepath.Join(dir, "output-1.ts"), []byte("segment"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(dir, "output-1.ts"), []byte("segment"), 0600))
 	e.expect(t, 404, "", "GET", "/hls/"+id+"/output-11.ts", "") // 10 beyond the frontier: not yet
 	if n := e.events("stream_reset"); n != 0 {
 		t.Fatalf("%d resets for a segment exactly 10 ahead", n)
@@ -833,9 +796,7 @@ func TestMissingSegmentsResetOnlyWhenFarFromTheTranscode(t *testing.T) {
 func TestBackwardResetAtSegmentZeroIsSilent(t *testing.T) {
 	e := newEnv(t)
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "files.txt"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(root, "files.txt"), nil, 0600))
 	st := &stream{root: root, startTime: 42, segmentStart: 2, state: streamComplete}
 	e.add(&session{Session: Session{ID: "zero", UserID: listenerID}, stream: st})
 	e.expect(t, 404, "", "GET", "/hls/zero/output-0.ts", "")
@@ -851,13 +812,9 @@ func TestCleanupOrphanStreams(t *testing.T) {
 	orphan := filepath.Join(root, "1c7c9087-d713-4417-80d6-c82d14ca98ac")
 	other := filepath.Join(root, "keep-me")
 	for _, dir := range []string{orphan, other} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(dir, 0700))
 	}
-	if err := CleanupOrphanStreams(root); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, CleanupOrphanStreams(root))
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Errorf("orphan stream kept: %v", err)
 	}
@@ -888,9 +845,7 @@ func TestLocalSyncCrossUserIDORAndAccess(t *testing.T) {
 	var res struct {
 		Results []localResult `json:"results"`
 	}
-	if err := json.Unmarshal(e.expect(t, 200, finisherID, "POST", "/api/session/local-all", batch).Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(e.expect(t, 200, finisherID, "POST", "/api/session/local-all", batch).Body.Bytes(), &res))
 	if len(res.Results) != 1 || res.Results[0].Success || res.Results[0].Error == "" {
 		t.Fatalf("local-all cross-user hijack result = %+v, want failure", res.Results)
 	}
@@ -916,20 +871,14 @@ func TestLocalSyncCrossUserIDORAndAccess(t *testing.T) {
 	// Deterministic UUIDv5 mapping is idempotent across restarts and high cardinality.
 	fresh := newEnv(t)
 	id1, err := e.localSessionID(listenerID, "play_local_same")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	id2, err := fresh.localSessionID(listenerID, "play_local_same")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if id1 != id2 || !ids.Valid(id1) || id1[14] != '5' {
 		t.Fatalf("localSessionID = %q / %q, want identical valid UUIDv5", id1, id2)
 	}
 	otherUserID, err := e.localSessionID(finisherID, "play_local_same")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if otherUserID == id1 {
 		t.Fatalf("different users got identical localSessionID %q", id1)
 	}
@@ -969,9 +918,7 @@ func TestIdleSessionReapingAndActivityRefresh(t *testing.T) {
 	}
 	base := newEnv(t)
 	store, err := settings.NewStore(context.Background(), base.d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	cfg := config.Config{MetadataPath: t.TempDir()}
 	e := &env{d: base.d, media: base.media, streams: cfg.Dirs().Streams}
 	e.Handler = newHandler(base.d, store, cfg, e.record, 50*time.Millisecond, 10*time.Millisecond)
@@ -1039,9 +986,7 @@ func TestLocalSyncStaleReplayAndTimestampHandling(t *testing.T) {
 	var allRes struct {
 		Results []localResult `json:"results"`
 	}
-	if err := json.Unmarshal(e.expect(t, 200, listenerID, "POST", "/api/session/local-all", staleAll).Body.Bytes(), &allRes); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(e.expect(t, 200, listenerID, "POST", "/api/session/local-all", staleAll).Body.Bytes(), &allRes))
 	if len(allRes.Results) != 1 || !allRes.Results[0].Success || allRes.Results[0].ProgressSynced == nil || *allRes.Results[0].ProgressSynced {
 		t.Fatalf("stale replay local-all result = %+v, want success=true progressSynced=false", allRes.Results)
 	}
@@ -1074,9 +1019,7 @@ func TestLocalSyncStaleReplayAndTimestampHandling(t *testing.T) {
 	olderStarted := storedProg.UpdatedAt.Millis() - 120000
 	startedOnlyBody := fmt.Sprintf(`{"sessions":[{"id":%q,"libraryItemId":%q,"currentTime":3,"timeListening":2,"startedAt":%d}]}`,
 		startedOnlyID, sagaItem, olderStarted)
-	if err := json.Unmarshal(e.expect(t, 200, listenerID, "POST", "/api/session/local-all", startedOnlyBody).Body.Bytes(), &allRes); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(e.expect(t, 200, listenerID, "POST", "/api/session/local-all", startedOnlyBody).Body.Bytes(), &allRes))
 	if len(allRes.Results) != 1 || !allRes.Results[0].Success || allRes.Results[0].ProgressSynced == nil || *allRes.Results[0].ProgressSynced {
 		t.Fatalf("startedAt-only result = %+v, want success=true progressSynced=false", allRes.Results)
 	}
@@ -1116,18 +1059,14 @@ func TestLocalSyncStaleReplayAndTimestampHandling(t *testing.T) {
 	t2 := now - int64(time.Hour/time.Millisecond)
 	past1 := fmt.Sprintf(`{"sessions":[{"id":"33333333-3333-4333-8333-333333333333","libraryItemId":%q,"currentTime":10,"timeListening":10,"startedAt":%d,"updatedAt":%d}]}`,
 		novelItem, t1-10000, t1)
-	if err := json.Unmarshal(e.expect(t, 200, rootID, "POST", "/api/session/local-all", past1).Body.Bytes(), &allRes); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(e.expect(t, 200, rootID, "POST", "/api/session/local-all", past1).Body.Bytes(), &allRes))
 	if len(allRes.Results) != 1 || !allRes.Results[0].Success || allRes.Results[0].ProgressSynced == nil || !*allRes.Results[0].ProgressSynced {
 		t.Fatalf("past session T1 result = %+v, want success=true progressSynced=true", allRes.Results)
 	}
 
 	past2 := fmt.Sprintf(`{"sessions":[{"id":"44444444-4444-4444-8444-444444444444","libraryItemId":%q,"currentTime":25,"timeListening":15,"startedAt":%d,"updatedAt":%d}]}`,
 		novelItem, t2-15000, t2)
-	if err := json.Unmarshal(e.expect(t, 200, rootID, "POST", "/api/session/local-all", past2).Body.Bytes(), &allRes); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(e.expect(t, 200, rootID, "POST", "/api/session/local-all", past2).Body.Bytes(), &allRes))
 	if len(allRes.Results) != 1 || !allRes.Results[0].Success || allRes.Results[0].ProgressSynced == nil || !*allRes.Results[0].ProgressSynced {
 		t.Fatalf("past session T2 result = %+v, want success=true progressSynced=true", allRes.Results)
 	}
@@ -1145,9 +1084,7 @@ func TestTrackRangeEdgeCases(t *testing.T) {
 	e := newEnv(t)
 	id := e.startDirect(t, novelItem)
 	info, err := os.Stat(e.media)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	size := info.Size()
 	mux := http.NewServeMux()
 	e.Routes(mux)
@@ -1221,9 +1158,7 @@ func TestAdminCloseSessionEmitsOwnerStreamUpdate(t *testing.T) {
 	e.mu.Lock()
 	raw, err := json.Marshal(e.payload["user_stream_update"])
 	e.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var announced struct {
 		ID       string `json:"id"`
 		Username string `json:"username"`
@@ -1233,9 +1168,7 @@ func TestAdminCloseSessionEmitsOwnerStreamUpdate(t *testing.T) {
 			UserID string `json:"userId"`
 		} `json:"session"`
 	}
-	if err := json.Unmarshal(raw, &announced); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &announced))
 	if announced.ID != listenerID || announced.Type != "user" {
 		t.Fatalf("user_stream_update user = %+v, want listener %s", announced, listenerID)
 	}
@@ -1404,9 +1337,7 @@ func TestOpenSessionsIncludesShareSessions(t *testing.T) {
 		Sessions      []Session        `json:"sessions"`
 		ShareSessions []map[string]any `json:"shareSessions"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	if len(resp.ShareSessions) != 1 || resp.ShareSessions[0]["id"] != "share-sess-1" {
 		t.Fatalf("shareSessions = %+v, want [share-sess-1]", resp.ShareSessions)
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"monstrobook/internal/db"
+	"monstrobook/internal/testassert"
 )
 
 func principal(userType string, active bool, perms db.Permissions) *Principal {
@@ -20,9 +21,7 @@ func principal(userType string, active bool, perms db.Permissions) *Principal {
 func stored(t *testing.T, userType string, active bool, text string) *Principal {
 	t.Helper()
 	u := db.User{ID: "u", Type: &userType, IsActive: db.Bool(active)}
-	if err := u.Permissions.Scan(text); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, u.Permissions.Scan(text))
 	return NewPrincipal(u)
 }
 

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 // fakeSMTP is a minimal SMTP server on a local listener. It accepts any number
@@ -31,9 +33,7 @@ type delivered struct{ From, To, Data string }
 func newFakeSMTP(t *testing.T) *fakeSMTP {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	f := &fakeSMTP{listener: listener}
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() {

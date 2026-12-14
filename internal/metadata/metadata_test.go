@@ -19,6 +19,7 @@ import (
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 )
 
 // harness is a Handler over an empty database and the fake upstream.
@@ -112,9 +113,7 @@ func TestProviderOutputs(t *testing.T) {
 				t.Fatalf("status = %d: %s", w.Code, w.Body)
 			}
 			var want any
-			if err := json.Unmarshal([]byte(c.want), &want); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, json.Unmarshal([]byte(c.want), &want))
 			if got := decode(t, w); !reflect.DeepEqual(want, got) {
 				gotJSON, _ := json.MarshalIndent(got, "", " ")
 				t.Errorf("body differs\nwant %s\ngot  %s", c.want, gotJSON)
@@ -467,13 +466,9 @@ func TestOpenLibraryRawOutput(t *testing.T) {
 	}
 	wantRaw := `[{"author":"Tolkien, Other","cover":"https://covers.openlibrary.org/b/OLID/OL1M-L.jpg","covers":["https://covers.openlibrary.org/b/id/12-L.jpg","https://covers.openlibrary.org/b/id/34-L.jpg"],"description":"Obj <b>desc</b>","descriptionPlain":"Obj desc","edition":"OL1M","first_publish_date":"1937-09-21","id":"OL1W","key":"/works/OL1W","publishedYear":"1937","title":"The Hobbit"},{"description":"Plain desc","descriptionPlain":"Plain desc","first_publish_date":"1999-01","id":"OL2W","key":"/works/OL2W","publishedYear":"1999","title":"Second"}]`
 	var want, got any
-	if err := json.Unmarshal([]byte(wantRaw), &want); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal([]byte(wantRaw), &want))
 	b, _ := json.Marshal(results)
-	if err := json.Unmarshal(b, &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(b, &got))
 	if !reflect.DeepEqual(want, got) {
 		t.Errorf("openlibrary raw output differs\nwant %s\ngot  %s", wantRaw, b)
 	}

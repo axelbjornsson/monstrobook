@@ -9,6 +9,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 )
 
 // roundTrip decodes text into a T, encodes it again and compares by value.
@@ -31,9 +32,7 @@ func roundTrip[T any](t *testing.T, name, text string) {
 	if err := json.Unmarshal([]byte(text), &want); err != nil {
 		t.Fatalf("%s: bad test text: %v", name, err)
 	}
-	if err := json.Unmarshal(out, &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(out, &got))
 	if !reflect.DeepEqual(want, got) {
 		t.Errorf("%s: round trip changed the document\n in:  %s\n out: %s", name, text, out)
 	}
@@ -87,9 +86,7 @@ func TestJSONValueKeepsHTMLCharacters(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	book := db.Book{ID: "b1", CreatedAt: db.Now(), UpdatedAt: db.Now(), Genres: db.JSON[[]string]{V: []string{"Rock & Roll", "<b>"}}}
-	if err := d.Insert(ctx, "books", book); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Insert(ctx, "books", book))
 	var stored string
 	if err := d.Get(ctx, &stored, "SELECT genres FROM books"); err != nil || stored != `["Rock & Roll","<b>"]` {
 		t.Fatalf("stored genres = %q, %v", stored, err)

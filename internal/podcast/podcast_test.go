@@ -24,6 +24,7 @@ import (
 	"monstrobook/internal/filterdata"
 	"monstrobook/internal/item"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 const (
@@ -68,9 +69,7 @@ func newRig(t *testing.T) *rig {
 		}
 	}
 	st, err := settings.NewStore(context.Background(), r.d, os.Getenv, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	r.h = New(r.d, st, r.filters, config.Config{MaxFailedEpisodeChecks: 2}, func(_, name string, payload any) {
 		select {
 		case r.events <- event{name, payload}:
@@ -99,9 +98,7 @@ func newRig(t *testing.T) *rig {
 func (r *rig) serve(t *testing.T, username, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	var row db.User
-	if err := r.d.Get(context.Background(), &row, `SELECT * FROM users WHERE username=?`, username); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &row, `SELECT * FROM users WHERE username=?`, username))
 	mux := http.NewServeMux()
 	r.h.Routes(mux)
 	req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(auth.WithUser(context.Background(), auth.NewPrincipal(row)))
@@ -120,9 +117,7 @@ func (r *rig) sql(t *testing.T, query string, args ...any) {
 func (r *rig) count(t *testing.T, query string) int {
 	t.Helper()
 	var n int
-	if err := r.d.Get(context.Background(), &n, query); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &n, query))
 	return n
 }
 
@@ -442,9 +437,7 @@ func TestEpisodePatchAndDelete(t *testing.T) {
 	path := "/api/podcasts/" + testItem + "/episode/" + testEpisode
 	title := func() string {
 		var s string
-		if err := r.d.Get(context.Background(), &s, `SELECT COALESCE(title,'<null>') FROM podcastEpisodes WHERE id=?`, testEpisode); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, r.d.Get(context.Background(), &s, `SELECT COALESCE(title,'<null>') FROM podcastEpisodes WHERE id=?`, testEpisode))
 		return s
 	}
 	for _, tc := range []struct {
@@ -489,9 +482,7 @@ func TestEpisodePatchAndDelete(t *testing.T) {
 	}
 	var files []db.LibraryFile
 	var raw db.JSON[[]db.LibraryFile]
-	if err := r.d.Get(context.Background(), &raw, `SELECT libraryFiles FROM libraryItems WHERE id=?`, testItem); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &raw, `SELECT libraryFiles FROM libraryItems WHERE id=?`, testItem))
 	files = raw.V
 	if len(files) != 3 {
 		t.Errorf("libraryFiles after delete = %d, want 3", len(files))
@@ -534,9 +525,7 @@ func TestCreatePodcast(t *testing.T) {
 	}
 	// The web client sends these inside media (NewModal.vue); upstream reads them there.
 	var stored db.Podcast
-	if err := r.d.Get(context.Background(), &stored, `SELECT * FROM podcasts WHERE title='The New Show'`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &stored, `SELECT * FROM podcasts WHERE title='The New Show'`))
 	if !bool(stored.AutoDownloadEpisodes) || db.Val(stored.AutoDownloadSchedule) != "5 4 * * *" || !slices.Equal(stored.Tags.V, []string{"weekly"}) {
 		t.Errorf("stored auto=%v schedule=%q tags=%v", stored.AutoDownloadEpisodes, db.Val(stored.AutoDownloadSchedule), stored.Tags.V)
 	}
@@ -637,9 +626,7 @@ func TestQuickMatchFillsUnmatchedEpisodes(t *testing.T) {
 		Subtitle  string `db:"subtitle"`
 		Published string `db:"publishedAt"`
 	}
-	if err := r.d.Get(context.Background(), &row, `SELECT enclosureURL,season,COALESCE(subtitle,'') AS subtitle,publishedAt FROM podcastEpisodes WHERE id=?`, testEpisode); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &row, `SELECT enclosureURL,season,COALESCE(subtitle,'') AS subtitle,publishedAt FROM podcastEpisodes WHERE id=?`, testEpisode))
 	url, season, subtitle := row.URL, row.Season, row.Subtitle
 	if !strings.HasSuffix(url, "/a.wav") || season != "1" || subtitle != "sub Pilot Episode" {
 		t.Errorf("row = %q %q %q", url, season, subtitle)
@@ -720,9 +707,7 @@ func TestFilterNewSelectsUnseenEpisodesAfterCutoff(t *testing.T) {
 
 func TestParseFeedShapesAndSanitizes(t *testing.T) {
 	parsed, err := parseFeed([]byte(`<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Cast</title><description><![CDATA[<p>Hi <script>x</script><strong>b</strong></p>]]></description><itunes:author>W</itunes:author><itunes:image href="https://e.test/c.jpg"/><itunes:category text="Arts"><itunes:category text="Books"/></itunes:category><item><title>E1</title><content:encoded><![CDATA[<p><a href="javascript:x">l</a></p>]]></content:encoded><itunes:duration>01:02:03</itunes:duration><guid>g</guid><enclosure url="https://e.test/1.mp3" type="audio/mpeg" length="12"/></item><item><title>no audio</title></item></channel></rss>`), "https://e.test/feed")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	m := parsed.Metadata
 	if db.Val(m.Title) != "Cast" || db.Val(m.Image) != "https://e.test/c.jpg" || db.Val(m.FeedURL) != "https://e.test/feed" || !reflect.DeepEqual(m.Categories, []string{"Arts:Books"}) || strings.Contains(db.Val(m.Description), "script") {
 		t.Errorf("metadata = %+v", m)
@@ -744,9 +729,7 @@ func TestCreateInvalidatesFilterData(t *testing.T) {
 	r := newRig(t)
 	genres := func() []string {
 		data, err := r.filters.Get(context.Background(), r.d, testLib, "podcast")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		return data.Genres
 	}
 	if slices.Contains(genres(), "Zymurgy") { // also fills the cache
@@ -768,9 +751,7 @@ func TestDeleteEpisodeCommitsAtomicallyBeforePlaylistAnnouncement(t *testing.T) 
 			Files db.JSON[[]db.LibraryFile] `db:"libraryFiles"`
 			Size  int64                     `db:"size"`
 		}
-		if err := r.d.Get(context.Background(), &row, `SELECT libraryFiles, COALESCE(size, 0) AS size FROM libraryItems WHERE id=?`, testItem); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, r.d.Get(context.Background(), &row, `SELECT libraryFiles, COALESCE(size, 0) AS size FROM libraryItems WHERE id=?`, testItem))
 		return len(row.Files.V), row.Size
 	}
 	initFiles, initSize := itemState()
@@ -819,24 +800,16 @@ func TestStalledEpisodeDownloadTimesOutAndQueueContinues(t *testing.T) {
 func TestHardDeleteRejectsPathsOutsideItemDir(t *testing.T) {
 	r := newRig(t)
 	outside := filepath.Join(t.TempDir(), "outside.mp3")
-	if err := os.WriteFile(outside, []byte("keep-me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(outside, []byte("keep-me"), 0o600))
 	inside := filepath.Join(r.root, "inside.mp3")
-	if err := os.WriteFile(inside, []byte("delete-me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(inside, []byte("delete-me"), 0o600))
 
 	setAudioPath := func(epID, path string) {
 		var raw db.JSON[db.AudioFile]
-		if err := r.d.Get(context.Background(), &raw, `SELECT audioFile FROM podcastEpisodes WHERE id=?`, epID); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, r.d.Get(context.Background(), &raw, `SELECT audioFile FROM podcastEpisodes WHERE id=?`, epID))
 		raw.V.Metadata.Path = path
 		encoded, err := json.Marshal(raw.V)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		r.sql(t, `UPDATE podcastEpisodes SET audioFile=? WHERE id=?`, string(encoded), epID)
 	}
 
@@ -851,9 +824,7 @@ func TestHardDeleteRejectsPathsOutsideItemDir(t *testing.T) {
 
 	// Second episode inside item dir must be removed on ?hard=1.
 	var secondEp string
-	if err := r.d.Get(context.Background(), &secondEp, `SELECT id FROM podcastEpisodes WHERE podcastId=? LIMIT 1`, testPod); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &secondEp, `SELECT id FROM podcastEpisodes WHERE podcastId=? LIMIT 1`, testPod))
 	setAudioPath(secondEp, inside)
 	if w := r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+secondEp+"?hard=1", ""); w.Code != 200 {
 		t.Fatalf("delete inside = %d %s", w.Code, w.Body)
@@ -908,9 +879,7 @@ func TestTrimOldestDeletesMissingFileEpisode(t *testing.T) {
 
 	// Find the oldest dated episode in the fixture and point its audioFile at a missing path.
 	it, err := r.h.load(context.Background(), testItem)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if len(it.Podcast.Episodes) != 3 {
 		t.Fatalf("initial episodes = %d, want 3", len(it.Podcast.Episodes))
 	}
@@ -918,20 +887,14 @@ func TestTrimOldestDeletesMissingFileEpisode(t *testing.T) {
 		return a.PublishedAt.Compare(b.PublishedAt.Time)
 	})
 	var raw db.JSON[db.AudioFile]
-	if err := r.d.Get(context.Background(), &raw, `SELECT audioFile FROM podcastEpisodes WHERE id=?`, oldest.ID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &raw, `SELECT audioFile FROM podcastEpisodes WHERE id=?`, oldest.ID))
 	raw.V.Metadata.Path = filepath.Join(r.root, "already-gone.mp3")
 	encoded, err := json.Marshal(raw.V)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	r.sql(t, `UPDATE podcastEpisodes SET audioFile=? WHERE id=?`, string(encoded), oldest.ID)
 
 	it, err = r.h.load(context.Background(), testItem)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var watchCalls, unwatchCalls int
 	r.h.SetWatchIgnore(func(dir string) func() {
 		if dir != r.root {
@@ -1043,17 +1006,13 @@ func TestParseFeedPSCChaptersRequireDuration(t *testing.T) {
 	}
 
 	withoutDur, err := parseFeed(mkFeed(""), "https://e.test/feed")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if got := withoutDur.Episodes[0]; got.DurationSeconds != nil || len(got.Chapters) != 0 {
 		t.Errorf("without duration: durationSeconds=%v chapters=%+v, want nil and empty", got.DurationSeconds, got.Chapters)
 	}
 
 	withDur, err := parseFeed(mkFeed("<itunes:duration>00:10:00</itunes:duration>"), "https://e.test/feed")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	got := withDur.Episodes[0]
 	want := []chapter{{ID: 0, Title: "Intro", Start: 0, End: 300}, {ID: 1, Title: "Main", Start: 300, End: 600}}
 	if got.DurationSeconds == nil || *got.DurationSeconds != 600 || !reflect.DeepEqual(got.Chapters, want) {
@@ -1120,13 +1079,9 @@ func TestSetWatchIgnoreWrapsEachEpisodeDownload(t *testing.T) {
 func TestRemoveEpisodeHardDeleteIgnoresWatchAndDeletesAfterTx(t *testing.T) {
 	r := newRig(t)
 	epFile := filepath.Join(r.root, "hard.mp3")
-	if err := os.WriteFile(epFile, []byte("audio-bytes"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(epFile, []byte("audio-bytes"), 0o644))
 	var af db.JSON[db.AudioFile]
-	if err := r.d.Get(context.Background(), &af, `SELECT audioFile FROM podcastEpisodes WHERE id=?`, testEpisode); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &af, `SELECT audioFile FROM podcastEpisodes WHERE id=?`, testEpisode))
 	af.V.Metadata.Path = epFile
 	rawAF, _ := json.Marshal(af.V)
 	r.sql(t, `UPDATE podcastEpisodes SET audioFile=? WHERE id=?`, string(rawAF), testEpisode)
@@ -1273,9 +1228,7 @@ func TestQuickMatchEpisodesTransactional(t *testing.T) {
 		t.Fatalf("QuickMatchEpisodes = (%d, %v), want (2, nil)", n, err)
 	}
 	var matched int
-	if err := r.d.Get(context.Background(), &matched, `SELECT COUNT(*) FROM podcastEpisodes WHERE id IN ('ep-qm-1','ep-qm-2') AND enclosureURL IS NOT NULL`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &matched, `SELECT COUNT(*) FROM podcastEpisodes WHERE id IN ('ep-qm-1','ep-qm-2') AND enclosureURL IS NOT NULL`))
 	if matched != 2 {
 		t.Fatalf("matched episodes in DB = %d, want 2", matched)
 	}
@@ -1284,13 +1237,9 @@ func TestQuickMatchEpisodesTransactional(t *testing.T) {
 func TestRegisterPostCommitWarningKeepsAudioFile(t *testing.T) {
 	r := newRig(t)
 	it, err := r.h.load(context.Background(), testItem)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	p := filepath.Join(r.root, "committed.wav")
-	if err := os.WriteFile(p, testToneWAV(0.1), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(p, testToneWAV(0.1), 0o644))
 	now := time.Now().UnixMilli()
 	d := &download{
 		id: "dl-1", itemID: testItem, libraryID: it.LibraryID, auto: true,

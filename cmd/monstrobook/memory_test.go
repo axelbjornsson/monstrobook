@@ -7,15 +7,15 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"monstrobook/internal/testassert"
 )
 
 func TestMemoryDiagnosticsWritesProtectedSnapshotsAndProfiles(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(memoryDiagnosticsEnv, dir)
 	diagnostics, err := startMemoryDiagnostics()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	diagnostics.Snapshot("ready")
 	diagnostics.Start()
 	time.Sleep(15 * time.Millisecond)
@@ -32,17 +32,13 @@ func TestMemoryDiagnosticsWritesProtectedSnapshotsAndProfiles(t *testing.T) {
 		}
 	}
 	info, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if info.Mode().Perm() != 0o700 {
 		t.Errorf("directory permissions = %04o, want 0700", info.Mode().Perm())
 	}
 
 	file, err := os.Open(filepath.Join(dir, "samples.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer file.Close()
 	stages := map[string]bool{}
 	scanner := bufio.NewScanner(file)
@@ -56,9 +52,7 @@ func TestMemoryDiagnosticsWritesProtectedSnapshotsAndProfiles(t *testing.T) {
 			t.Errorf("%s snapshot has no runtime metrics", snapshot.Stage)
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, scanner.Err())
 	for _, stage := range []string{"startup", "ready", "shutdown"} {
 		if !stages[stage] {
 			t.Errorf("missing %q snapshot", stage)

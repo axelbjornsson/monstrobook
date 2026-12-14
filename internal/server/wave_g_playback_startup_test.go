@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"monstrobook/internal/config"
+	"monstrobook/internal/testassert"
 )
 
 // Playback stream cleanup belongs to process startup, matching Server.init
@@ -23,17 +24,11 @@ func TestManagerStartupRemovesOrphanPlaybackStreams(t *testing.T) {
 	orphan := filepath.Join(streams, "550e8400-e29b-41d4-a716-446655440000")
 	unrelated := filepath.Join(streams, "not-a-session")
 	for _, dir := range []string{orphan, unrelated} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "marker"), []byte("x"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(dir, 0700))
+		testassert.NoError(t, os.WriteFile(filepath.Join(dir, "marker"), []byte("x"), 0600))
 	}
 	db, err := OpenDatabase(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if err := insertTestRoot(db, cfg, "stream-cleanup", "password"); err != nil {
 		_ = db.Close()
 		t.Fatal(err)

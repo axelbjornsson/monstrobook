@@ -19,6 +19,7 @@ import (
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/filterdata"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 func TestMain(m *testing.M) {
@@ -71,9 +72,7 @@ const fakeProbe = "#!/bin/sh\nfor a; do f=\"$a\"; done\nn=$(wc -c < \"$f\" | tr 
 func fakeFFprobe(t *testing.T, script string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ffprobe")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	t.Setenv("FFPROBE_PATH", path)
 }
 
@@ -90,9 +89,7 @@ func newRig(t *testing.T) *rig {
 		}
 	}
 	st, err := settings.NewStore(context.Background(), r.d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	r.s = New(r.d, st, r.emit, r.filters, config.Config{MetadataPath: r.meta}, nil)
 	t.Cleanup(r.s.Close)
 	return r
@@ -101,30 +98,22 @@ func newRig(t *testing.T) *rig {
 func (r *rig) write(rel, body string) string {
 	r.t.Helper()
 	p := filepath.Join(r.root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, os.MkdirAll(filepath.Dir(p), 0o755))
+	testassert.NoError(r.t, os.WriteFile(p, []byte(body), 0o644))
 	return p
 }
 
 func (r *rig) scan(force bool) Result {
 	r.t.Helper()
 	res, err := r.s.Scan(context.Background(), "lib-1", force)
-	if err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, err)
 	return res
 }
 
 func (r *rig) count(query string, args ...any) int {
 	r.t.Helper()
 	var n int
-	if err := r.d.Get(context.Background(), &n, query, args...); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, r.d.Get(context.Background(), &n, query, args...))
 	return n
 }
 
@@ -152,9 +141,7 @@ func TestScanImportsBooksAndKeepsIdentityOnRename(t *testing.T) {
 	if res := r.scan(false); res != (Result{}) {
 		t.Fatalf("unchanged rescan = %+v", res)
 	}
-	if err := os.Rename(filepath.Join(r.root, "Author/Book"), filepath.Join(r.root, "Author/Renamed")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Rename(filepath.Join(r.root, "Author/Book"), filepath.Join(r.root, "Author/Renamed")))
 	if res := r.scan(false); res.Updated != 1 || res.Added != 0 || res.Missing != 0 {
 		t.Fatalf("rename scan = %+v", res)
 	}
@@ -171,13 +158,9 @@ func TestUnavailableLibraryRootPreservesItems(t *testing.T) {
 			r.scan(false)
 			before := r.item("A/Book")
 			r.take()
-			if err := os.Rename(r.root, filepath.Join(t.TempDir(), "offline")); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, os.Rename(r.root, filepath.Join(t.TempDir(), "offline")))
 			if kind == "regular file" {
-				if err := os.WriteFile(r.root, nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoError(t, os.WriteFile(r.root, nil, 0o600))
 			}
 			var err error
 			if kind == "watcher" {
@@ -214,9 +197,7 @@ func TestScanDoesNotReconcilePartialLibrary(t *testing.T) {
 	if got := r.count("SELECT COUNT(*) FROM libraryItems"); got != 0 {
 		t.Fatalf("partial scan imported %d items", got)
 	}
-	if err := os.Mkdir(offline, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Mkdir(offline, 0o700))
 	if got := r.scan(false); got.Added != 1 {
 		t.Fatalf("scan after recovery = %+v", got)
 	}
@@ -227,9 +208,7 @@ func TestMissingIsStampedOnceAndAFolderComesBack(t *testing.T) {
 	r.write("A/Book/a.mp3", "aaaa")
 	r.scan(false)
 	id := r.item("A/Book").ID
-	if err := os.RemoveAll(filepath.Join(r.root, "A/Book")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.RemoveAll(filepath.Join(r.root, "A/Book")))
 	r.take()
 	if res := r.scan(false); res.Missing != 1 {
 		t.Fatalf("scan = %+v", res)
@@ -314,9 +293,7 @@ func TestMetadataJSONSeriesStringsAreRead(t *testing.T) {
 		Name     string  `db:"name"`
 		Sequence *string `db:"sequence"`
 	}
-	if err := r.d.Select(context.Background(), &rows, `SELECT s.name AS name, x.sequence AS sequence FROM bookSeries x JOIN series s ON s.id = x.seriesId ORDER BY x.createdAt, x.rowid`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Select(context.Background(), &rows, `SELECT s.name AS name, x.sequence AS sequence FROM bookSeries x JOIN series s ON s.id = x.seriesId ORDER BY x.createdAt, x.rowid`))
 	if len(rows) != 2 || rows[0].Name != "Saga" || rows[0].Sequence == nil || *rows[0].Sequence != "2" || rows[1].Name != "Other" || rows[1].Sequence != nil {
 		t.Fatalf("series = %+v", rows)
 	}
@@ -332,17 +309,13 @@ func TestWriteMetadataIsReadableAndRoundTrips(t *testing.T) {
 	r.scan(false)
 	it := r.item("Jane Doe/Saga/Vol 1 - One")
 	raw, err := os.ReadFile(filepath.Join(r.meta, "items", it.ID, "metadata.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	doc := ParseMetadataJSON(raw)
 	if len(doc.Authors) != 1 || doc.Authors[0] != "Jane Doe" || len(doc.Series) != 1 || doc.Series[0] != (SeriesEntry{"Saga", "1"}) {
 		t.Fatalf("written sidecar = %s", raw)
 	}
 	var generic map[string]any
-	if err := json.Unmarshal(raw, &generic); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &generic))
 	if s, _ := generic["series"].([]any); len(s) != 1 || s[0] != "Saga #1" {
 		t.Fatalf("series must be written as strings: %v", generic["series"])
 	}
@@ -365,26 +338,18 @@ func TestPodcastEpisodesAreAddedAndRemoved(t *testing.T) {
 		}
 	}
 	for name, body := range map[string]string{"Show/ep1.mp3": "one", "Show/ep2.mp3": "twotwo"} {
-		if err := os.MkdirAll(filepath.Join(pod, "Show"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(pod, name), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(filepath.Join(pod, "Show"), 0o755))
+		testassert.NoError(t, os.WriteFile(filepath.Join(pod, name), []byte(body), 0o644))
 	}
 	scan := func() Result {
 		res, err := r.s.Scan(context.Background(), "lib-2", false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		return res
 	}
 	if res := scan(); res.Added != 1 || r.count(`SELECT COUNT(*) FROM podcastEpisodes`) != 2 {
 		t.Fatalf("scan = %+v episodes=%d", res, r.count(`SELECT COUNT(*) FROM podcastEpisodes`))
 	}
-	if err := os.Remove(filepath.Join(pod, "Show/ep1.mp3")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Remove(filepath.Join(pod, "Show/ep1.mp3")))
 	scan()
 	if got := r.count(`SELECT COUNT(*) FROM podcastEpisodes WHERE title = 'ep1'`); got != 0 {
 		t.Fatal("episode of a deleted file survived")
@@ -538,9 +503,7 @@ func TestWatcherBatchFollowsMovedFilesAndMarksRemovedFolders(t *testing.T) {
 	r.write("Auth/Fresh/f.mp3", "ffff")
 	must := func(err error) {
 		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 	}
 	must(os.Rename(filepath.Join(r.root, "Auth/Old Name"), filepath.Join(r.root, "Auth/New Name")))
 	must(os.RemoveAll(filepath.Join(r.root, "Auth/Doomed")))
@@ -548,9 +511,7 @@ func TestWatcherBatchFollowsMovedFilesAndMarksRemovedFolders(t *testing.T) {
 	must(os.Remove(filepath.Join(r.root, "Auth/Mover")))
 	r.take()
 	changes, err := r.s.scanFolderUpdates(context.Background(), "lib-1", "folder-1", []string{"Auth/Fresh/f.mp3", "Auth/Old Name/a.mp3", "Auth/New Name/a.mp3", "Auth/Doomed/d.mp3", "Auth/Mover/m.mp3", "Auth/m.mp3"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var kinds []change
 	kinds = append(kinds, changes...)
 	if r.item("Auth/New Name").ID != ids["Old Name"] {
@@ -569,9 +530,7 @@ func TestWatcherBatchFollowsMovedFilesAndMarksRemovedFolders(t *testing.T) {
 
 func TestUpdateWatchedPathDebouncesIntoOneBatch(t *testing.T) {
 	r := newRig(t)
-	if err := r.s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Start(context.Background()))
 	p := r.write("A/Book/a.mp3", "aaa")
 	r.s.UpdateWatchedPath("lib-1", p, "add")
 	r.s.UpdateWatchedPath("lib-1", p, "add")
@@ -602,9 +561,7 @@ func TestFilesDiffKeepsStoredEntryOrderAndAddedAt(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string) fileEntry {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(name), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(p, []byte(name), 0o644))
 		info, _ := os.Stat(p)
 		return fileEntry{path: p, rel: name, info: info}
 	}
@@ -638,9 +595,7 @@ func TestScanInvalidatesFilterDataOnceAtTheEnd(t *testing.T) {
 	get := func() filterdata.Data {
 		t.Helper()
 		data, err := r.filters.Get(ctx, r.d, "lib-1", "book")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		return data
 	}
 	if get().BookCount != 0 {
@@ -659,9 +614,7 @@ func TestScanInvalidatesFilterDataOnceAtTheEnd(t *testing.T) {
 	if get().NumIssues != 0 {
 		t.Fatal("the menus were recomputed without an invalidation")
 	}
-	if err := os.RemoveAll(filepath.Join(r.root, "Bob")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.RemoveAll(filepath.Join(r.root, "Bob")))
 	r.scan(false)
 	if data := get(); data.NumIssues != 1 {
 		t.Fatalf("issues after the second scan: %+v", data)
@@ -717,9 +670,7 @@ func TestScanRoutesRejectInvalidJSON(t *testing.T) {
 func fakeFFmpeg(t *testing.T, script string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ffmpeg")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	t.Setenv("FFMPEG_PATH", path)
 }
 
@@ -744,9 +695,7 @@ printf '{"format":{"format_name":"mp3","duration":"2"},"streams":[{"codec_type":
 			it := r.item("A/Embedded")
 			wantCover := filepath.Join(r.meta, "items", it.ID, tc.wantFile)
 			var coverPath *string
-			if err := r.d.Get(context.Background(), &coverPath, `SELECT coverPath FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, r.d.Get(context.Background(), &coverPath, `SELECT coverPath FROM books WHERE id = ?`, db.Val(it.MediaID)))
 			if db.Val(coverPath) != wantCover {
 				t.Fatalf("coverPath = %q, want %q", db.Val(coverPath), wantCover)
 			}
@@ -756,9 +705,7 @@ printf '{"format":{"format_name":"mp3","duration":"2"},"streams":[{"codec_type":
 			}
 
 			// Force rescan preserves the extracted cover without overwriting it.
-			if err := os.WriteFile(wantCover, []byte("KEPT"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, os.WriteFile(wantCover, []byte("KEPT"), 0o644))
 			if _, err := r.s.RescanItem(context.Background(), it.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -780,17 +727,13 @@ func TestScanEbookFileParity(t *testing.T) {
 	}
 	it := r.item("Ada Example/Ebook Only")
 	var raw string
-	if err := r.d.Get(context.Background(), &raw, `SELECT ebookFile FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &raw, `SELECT ebookFile FROM books WHERE id = ?`, db.Val(it.MediaID)))
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		t.Fatalf("unmarshal ebookFile: %v", err)
 	}
 	info1, err := os.Stat(epub)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if m["ino"] != inode(info1) || m["ebookFormat"] != "epub" || m["fileType"] != "ebook" {
 		t.Fatalf("initial ebookFile = %s", raw)
 	}
@@ -809,22 +752,14 @@ func TestScanEbookFileParity(t *testing.T) {
 
 	// Replace with a new inode and rescan: ebookFile updates ino and uses EBookFile.toJSON shape.
 	tmp := filepath.Join(filepath.Dir(epub), ".tmp-new.epub")
-	if err := os.WriteFile(tmp, []byte("epub-v2-longer"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, epub); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(tmp, []byte("epub-v2-longer"), 0o644))
+	testassert.NoError(t, os.Rename(tmp, epub))
 	info2, err := os.Stat(epub)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if res := r.scan(false); res.Updated != 1 {
 		t.Fatalf("rescan after inode change = %+v", res)
 	}
-	if err := r.d.Get(context.Background(), &raw, `SELECT ebookFile FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &raw, `SELECT ebookFile FROM books WHERE id = ?`, db.Val(it.MediaID)))
 	m = nil
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		t.Fatalf("unmarshal updated ebookFile: %v", err)
@@ -840,15 +775,11 @@ func TestScanEbookFileParity(t *testing.T) {
 	}
 
 	// Remove primary epub: falls back to extra.pdf; remove extra.pdf too: item becomes missing.
-	if err := os.Remove(epub); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Remove(epub))
 	if res := r.scan(false); res.Updated != 1 {
 		t.Fatalf("rescan after removing epub = %+v", res)
 	}
-	if err := r.d.Get(context.Background(), &raw, `SELECT ebookFile FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &raw, `SELECT ebookFile FROM books WHERE id = ?`, db.Val(it.MediaID)))
 	m = nil
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		t.Fatalf("unmarshal fallback ebookFile: %v", err)
@@ -870,15 +801,11 @@ func TestPodcastRescanMatchesEpisodesByPathOrInode(t *testing.T) {
 		}
 	}
 	showDir := filepath.Join(pod, "Fixture Cast")
-	if err := os.MkdirAll(showDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(showDir, 0o755))
 	ep1 := filepath.Join(showDir, "episode-1.mp3")
 	ep2 := filepath.Join(showDir, "episode-2.mp3")
 	for p, body := range map[string]string{ep1: "one", ep2: "twotwo"} {
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(p, []byte(body), 0o644))
 	}
 	res, err := r.s.Scan(context.Background(), "lib-2", false)
 	if err != nil || res.Added != 1 {
@@ -900,9 +827,7 @@ func TestPodcastRescanMatchesEpisodesByPathOrInode(t *testing.T) {
 	}
 
 	res, err = r.s.Scan(context.Background(), "lib-2", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if got := r.count(`SELECT COUNT(*) FROM podcastEpisodes`); got != 2 {
 		t.Fatalf("episodes after inode-change rescan = %d, want 2 (res=%+v)", got, res)
 	}
@@ -910,22 +835,16 @@ func TestPodcastRescanMatchesEpisodesByPathOrInode(t *testing.T) {
 		t.Fatalf("custom episode titles lost after rescan: %d", got)
 	}
 	info1, err := os.Stat(ep1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var gotIno string
-	if err := r.d.Get(context.Background(), &gotIno, `SELECT json_extract(audioFile, '$.ino') FROM podcastEpisodes WHERE title = 'Pilot Episode'`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &gotIno, `SELECT json_extract(audioFile, '$.ino') FROM podcastEpisodes WHERE title = 'Pilot Episode'`))
 	if gotIno != inode(info1) {
 		t.Fatalf("episode audioFile.ino = %q, want %q", gotIno, inode(info1))
 	}
 
 	// Rename ep2 on disk (same inode, new path): still matched by inode without duplicating.
 	ep2Renamed := filepath.Join(showDir, "episode-2-renamed.mp3")
-	if err := os.Rename(ep2, ep2Renamed); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Rename(ep2, ep2Renamed))
 	if _, err := r.s.Scan(context.Background(), "lib-2", false); err != nil {
 		t.Fatal(err)
 	}
@@ -933,9 +852,7 @@ func TestPodcastRescanMatchesEpisodesByPathOrInode(t *testing.T) {
 		t.Fatalf("episodes after rename rescan = %d, want 2", got)
 	}
 	var gotPath string
-	if err := r.d.Get(context.Background(), &gotPath, `SELECT json_extract(audioFile, '$.metadata.path') FROM podcastEpisodes WHERE title = 'Second Outing'`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &gotPath, `SELECT json_extract(audioFile, '$.metadata.path') FROM podcastEpisodes WHERE title = 'Second Outing'`))
 	if gotPath != filepath.ToSlash(ep2Renamed) {
 		t.Fatalf("renamed episode path = %q, want %q", gotPath, filepath.ToSlash(ep2Renamed))
 	}
@@ -951,12 +868,8 @@ func TestWatcherDelaysFSNotifyEventsByRenameTimeout(t *testing.T) {
 	r.scan(false)
 	r.take()
 
-	if err := r.s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(filepath.Join(r.root, "Auth/Book")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Start(context.Background()))
+	testassert.NoError(t, os.RemoveAll(filepath.Join(r.root, "Auth/Book")))
 
 	time.Sleep(50 * time.Millisecond)
 	for _, ev := range r.take() {
@@ -1020,9 +933,7 @@ func TestCloseFinishesPendingWatcherTask(t *testing.T) {
 	t.Cleanup(func() { watcherPendingDelay = prev })
 
 	r := newRig(t)
-	if err := r.s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Start(context.Background()))
 	p := r.write("A/Book/a.mp3", "aaa")
 	r.s.UpdateWatchedPath("lib-1", p, "add")
 
@@ -1064,9 +975,7 @@ func TestCloseFinishesPendingWatcherTask(t *testing.T) {
 
 func TestCloseAndRefreshConcurrentRace(t *testing.T) {
 	r := newRig(t)
-	if err := r.s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Start(context.Background()))
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)
@@ -1100,23 +1009,15 @@ func TestIgnoreDirSuppressesFSNotifyAndRefcounts(t *testing.T) {
 	r := newRig(t)
 	ignored := filepath.Join(r.root, "IgnoredShow")
 	ignoredSub := filepath.Join(ignored, "Season1")
-	if err := os.MkdirAll(ignoredSub, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(ignoredSub, 0o755))
+	testassert.NoError(t, r.s.Start(context.Background()))
 
 	// Trailing separator exercises filepath.Clean; nested IgnoreDir increments refcount.
 	unignore1 := r.s.IgnoreDir(ignored + string(filepath.Separator))
 	unignore2 := r.s.IgnoreDir(ignored)
 
-	if err := os.WriteFile(filepath.Join(ignored, "ep1.mp3"), []byte("aaa"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ignoredSub, "ep2.mp3"), []byte("bbb"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(ignored, "ep1.mp3"), []byte("aaa"), 0o644))
+	testassert.NoError(t, os.WriteFile(filepath.Join(ignoredSub, "ep2.mp3"), []byte("bbb"), 0o644))
 	time.Sleep(150 * time.Millisecond)
 	for _, ev := range r.take() {
 		if ev.Name == "task_started" {
@@ -1127,9 +1028,7 @@ func TestIgnoreDirSuppressesFSNotifyAndRefcounts(t *testing.T) {
 	// Calling unignore1 twice must be idempotent (sync.Once) and leave refcount at 1.
 	unignore1()
 	unignore1()
-	if err := os.WriteFile(filepath.Join(ignored, "ep3.mp3"), []byte("ccc"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(ignored, "ep3.mp3"), []byte("ccc"), 0o644))
 	time.Sleep(150 * time.Millisecond)
 	for _, ev := range r.take() {
 		if ev.Name == "task_started" {
@@ -1139,9 +1038,7 @@ func TestIgnoreDirSuppressesFSNotifyAndRefcounts(t *testing.T) {
 
 	// Releasing the final ref allows subsequent events in the directory to be watched.
 	unignore2()
-	if err := os.WriteFile(filepath.Join(ignored, "ep4.mp3"), []byte("dddd"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(ignored, "ep4.mp3"), []byte("dddd"), 0o644))
 	deadline := time.Now().Add(3 * time.Second)
 	for r.count(`SELECT COUNT(*) FROM libraryItems`) == 0 {
 		if time.Now().After(deadline) {
@@ -1167,9 +1064,7 @@ func TestRefreshKeepsPendingWatcherWorkOnUnrelatedChanges(t *testing.T) {
 		}
 	}
 
-	if err := r.s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Start(context.Background()))
 
 	r.s.opMu.Lock()
 	w1Before := r.s.libWatchers["lib-1"]
@@ -1191,9 +1086,7 @@ func TestRefreshKeepsPendingWatcherWorkOnUnrelatedChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.Refresh(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Refresh(context.Background()))
 
 	r.s.opMu.Lock()
 	w1AfterUnrelated := r.s.libWatchers["lib-1"]
@@ -1207,9 +1100,7 @@ func TestRefreshKeepsPendingWatcherWorkOnUnrelatedChanges(t *testing.T) {
 	if _, err := r.d.Exec(context.Background(), `UPDATE libraries SET settings = ? WHERE id = 'lib-2'`, `{"autoScanCronExpression":"0 * * * *"}`); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.Refresh(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Refresh(context.Background()))
 	r.s.opMu.Lock()
 	w1AfterCron := r.s.libWatchers["lib-1"]
 	w2AfterCron := r.s.libWatchers["lib-2"]
@@ -1226,9 +1117,7 @@ func TestRefreshKeepsPendingWatcherWorkOnUnrelatedChanges(t *testing.T) {
 	if _, err := r.d.Exec(context.Background(), `UPDATE libraries SET settings = ? WHERE id = 'lib-2'`, `{"disableWatcher":true,"autoScanCronExpression":"0 * * * *"}`); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.Refresh(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Refresh(context.Background()))
 	r.s.opMu.Lock()
 	w1AfterDisable2 := r.s.libWatchers["lib-1"]
 	w2AfterDisable2 := r.s.libWatchers["lib-2"]
@@ -1258,9 +1147,7 @@ func TestRefreshKeepsPendingWatcherWorkOnUnrelatedChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.Refresh(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Refresh(context.Background()))
 	r.s.opMu.Lock()
 	countDisabled := len(r.s.libWatchers)
 	r.s.opMu.Unlock()
@@ -1274,9 +1161,7 @@ func TestRefreshKeepsPendingWatcherWorkOnUnrelatedChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.Refresh(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Refresh(context.Background()))
 	r.s.opMu.Lock()
 	w1Reenabled := r.s.libWatchers["lib-1"]
 	w2Reenabled := r.s.libWatchers["lib-2"]
@@ -1317,18 +1202,12 @@ func TestWatcherPartitionsTasksPerLibrary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := r.s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Start(context.Background()))
 
 	r.write("Auth1/Book1/01.mp3", "aaaa")
 	p2 := filepath.Join(root2, "Auth2", "Book2", "01.mp3")
-	if err := os.MkdirAll(filepath.Dir(p2), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p2, []byte("bbbb"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Dir(p2), 0o755))
+	testassert.NoError(t, os.WriteFile(p2, []byte("bbbb"), 0o644))
 
 	r.s.UpdateWatchedPath("lib-1", filepath.Join(r.root, "Auth1/Book1/01.mp3"), "add")
 	r.s.UpdateWatchedPath("lib-2", p2, "add")
@@ -1349,9 +1228,7 @@ func TestWatcherPartitionsTasksPerLibrary(t *testing.T) {
 					} `json:"scanResults"`
 				} `json:"data"`
 			}
-			if err := json.Unmarshal(ev.Payload, &task); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, json.Unmarshal(ev.Payload, &task))
 			if task.Action != "watcher-scan" {
 				continue
 			}
@@ -1393,9 +1270,7 @@ func TestRefreshRetriesIncompleteWatcherAndTracksTimersOnClose(t *testing.T) {
 		t.Fatalf("expected lib-1 watcher to be marked incomplete when root does not exist")
 	}
 
-	if err := os.MkdirAll(missingRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(missingRoot, 0o755))
 	if err := r.s.Refresh(context.Background()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
@@ -1485,9 +1360,7 @@ func TestWriteMetadataAtomicAndTransactedSidecar(t *testing.T) {
 		t.Fatalf("WriteMetadata: %v", err)
 	}
 	entries, err := os.ReadDir(filepath.Join(r.root, "Author/Book"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	for _, e := range entries {
 		if strings.HasSuffix(e.Name(), ".tmp") {
 			t.Fatalf("leftover temp file in book dir: %s", e.Name())
@@ -1517,9 +1390,7 @@ func TestScanParseSubtitleAndFolderTokens(t *testing.T) {
 printf '{"format":{"format_name":"mp3","duration":"5"},"streams":[{"codec_type":"audio","codec_name":"mp3","channels":2}]}'`)
 	r.write("Jane Author/My Series/2022 - Vol 2 - Book Title - Great Subtitle [B0015T963C] {Nar One}.mp3", "audio")
 	// Put inside a book folder so folderMeta parses the folder name.
-	if err := os.RemoveAll(filepath.Join(r.root, "Jane Author")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.RemoveAll(filepath.Join(r.root, "Jane Author")))
 	r.write("Jane Author/My Series/2022 - Vol 2 - Book Title - Great Subtitle [B0015T963C] {Nar One}/01.mp3", "audio")
 
 	if res := r.scan(false); res.Added != 1 {
@@ -1527,9 +1398,7 @@ printf '{"format":{"format_name":"mp3","duration":"5"},"streams":[{"codec_type":
 	}
 	it := r.item("Jane Author/My Series/2022 - Vol 2 - Book Title - Great Subtitle [B0015T963C] {Nar One}")
 	var book db.Book
-	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)))
 	if db.Val(book.Title) != "Book Title" || db.Val(book.Subtitle) != "Great Subtitle" ||
 		db.Val(book.PublishedYear) != "2022" || db.Val(book.ASIN) != "B0015T963C" ||
 		strings.Join(book.Narrators.V, ",") != "Nar One" {
@@ -1549,9 +1418,7 @@ printf '{"format":{"format_name":"mp3","duration":"5","tags":{"album":"Tag Title
 	}
 	it := r.item("Folder Author/Folder Title")
 	var book db.Book
-	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)))
 	if db.Val(book.Title) != "Tag Title" || db.Val(book.Subtitle) != "Tag Sub" {
 		t.Fatalf("after default precedence: title=%q subtitle=%q", db.Val(book.Title), db.Val(book.Subtitle))
 	}
@@ -1570,9 +1437,7 @@ printf '{"format":{"format_name":"mp3","duration":"5","tags":{"album":"Tag Title
 	if res.Updated != 1 {
 		t.Fatalf("precedence change scan = %+v, want Updated=1", res)
 	}
-	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)))
 	if db.Val(book.Title) != "Folder Title" || db.Val(book.Subtitle) != "Tag Sub" {
 		t.Fatalf("after folderStructure last: title=%q subtitle=%q", db.Val(book.Title), db.Val(book.Subtitle))
 	}
@@ -1629,9 +1494,7 @@ func TestScanMetadataJSONExplicitAbridgedMultiSeriesAndRescanItemUpdated(t *test
 	}
 	it := r.item("Author/Multi")
 	var book db.Book
-	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)))
 	if !bool(book.Explicit) || !bool(book.Abridged) {
 		t.Fatalf("explicit=%v abridged=%v, want true/true", book.Explicit, book.Abridged)
 	}
@@ -1639,18 +1502,14 @@ func TestScanMetadataJSONExplicitAbridgedMultiSeriesAndRescanItemUpdated(t *test
 		Name     string  `db:"name"`
 		Sequence *string `db:"sequence"`
 	}
-	if err := r.d.Select(context.Background(), &series, `SELECT s.name, bs.sequence FROM bookSeries bs JOIN series s ON s.id=bs.seriesId WHERE bs.bookId=? ORDER BY bs.createdAt, bs.rowid`, db.Val(it.MediaID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Select(context.Background(), &series, `SELECT s.name, bs.sequence FROM bookSeries bs JOIN series s ON s.id=bs.seriesId WHERE bs.bookId=? ORDER BY bs.createdAt, bs.rowid`, db.Val(it.MediaID)))
 	if len(series) != 2 || series[0].Name != "First" || db.Val(series[0].Sequence) != "1" || series[1].Name != "Second" || db.Val(series[1].Sequence) != "2.5" {
 		t.Fatalf("series = %+v", series)
 	}
 
 	// WriteMetadata round-trips explicit, abridged, and all series entries.
 	metaBytes, err := os.ReadFile(filepath.Join(r.meta, "items", it.ID, "metadata.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	doc := ParseMetadataJSON(metaBytes)
 	if doc.Explicit == nil || !*doc.Explicit || doc.Abridged == nil || !*doc.Abridged || len(doc.Series) != 2 {
 		t.Fatalf("round-tripped metadata.json = %+v (%s)", doc, metaBytes)
@@ -1666,25 +1525,17 @@ func TestScanMetadataJSONExplicitAbridgedMultiSeriesAndRescanItemUpdated(t *test
 	// Re-sync stored libraryFiles to current file, then overwrite external metadata.json.
 	r.scan(false)
 	extMeta := filepath.Join(r.meta, "items", it.ID, "metadata.json")
-	if err := os.WriteFile(extMeta, []byte(`{"title":"External Updated","explicit":false,"abridged":false,"series":["Third #3"]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(extMeta, []byte(`{"title":"External Updated","explicit":false,"abridged":false,"series":["Third #3"]}`), 0o644))
 	// Remove in-folder metadata.json? Wait: if in-folder metadata.json exists, it takes priority over extMeta.
 	// To test forced rescan with zero libraryFiles diff, update in-folder metadata.json keeping exact size & mtime,
 	// OR put the updated metadata in an audio-tag-free external metadata.json!
 	// Let's keep same size & mtime on in-folder metadata.json:
 	inFolder := filepath.Join(r.root, "Author/Multi/metadata.json")
 	origStat, err := os.Stat(inFolder)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	sameLen := `{"title":"Multi Book","explicit":false,"abridged":false,"series":["Third #3"]}`
-	if err := os.WriteFile(inFolder, []byte(sameLen+strings.Repeat(" ", int(origStat.Size())-len(sameLen))), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(inFolder, origStat.ModTime(), origStat.ModTime()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(inFolder, []byte(sameLen+strings.Repeat(" ", int(origStat.Size())-len(sameLen))), 0o644))
+	testassert.NoError(t, os.Chtimes(inFolder, origStat.ModTime(), origStat.ModTime()))
 
 	r.take()
 	w := r.admin("POST", "/api/items/"+it.ID+"/scan", "")
@@ -1695,9 +1546,7 @@ func TestScanMetadataJSONExplicitAbridgedMultiSeriesAndRescanItemUpdated(t *test
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp["result"] != "UPDATED" {
 		t.Fatalf("scan response = %s, want result=UPDATED", w.Body.String())
 	}
-	if err := r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)))
 	if bool(book.Explicit) || bool(book.Abridged) {
 		t.Fatalf("after forced rescan: explicit=%v abridged=%v, want false/false", book.Explicit, book.Abridged)
 	}
@@ -1717,9 +1566,7 @@ func TestScanMetadataJSONExplicitAbridgedMultiSeriesAndRescanItemUpdated(t *test
 		t.Fatal("forced item rescan did not emit item_updated")
 	}
 	rewritten, err := os.ReadFile(extMeta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if doc2 := ParseMetadataJSON(rewritten); doc2.Explicit == nil || *doc2.Explicit || len(doc2.Series) != 1 || doc2.Series[0].Name != "Third" {
 		t.Fatalf("metadata.json not rewritten on forced rescan: %s", rewritten)
 	}
@@ -1731,15 +1578,11 @@ func TestUpdateWatchedPathRenameQueuesOldAndNewPaths(t *testing.T) {
 	r.scan(false)
 	origID := r.item("Auth/OldBook").ID
 
-	if err := r.s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.s.Start(context.Background()))
 	r.take()
 
 	newDir := filepath.Join(r.root, "Auth", "NewBook")
-	if err := os.Rename(filepath.Join(r.root, "Auth", "OldBook"), newDir); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Rename(filepath.Join(r.root, "Auth", "OldBook"), newDir))
 	newFile := filepath.Join(newDir, "01.mp3")
 	r.s.UpdateWatchedPathRename("lib-1", newFile, oldFile)
 

@@ -16,18 +16,15 @@ import (
 	"monstrobook/internal/config"
 	"monstrobook/internal/realtime"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 func TestRuntimeMatchEpisodesFetchesFeedAndMatches(t *testing.T) {
 	cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata"), JWTSecret: "test-secret"}
 	db, err := OpenDatabase(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer db.Close()
-	if err := insertTestRoot(db, cfg, "runtime-test", "password"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, insertTestRoot(db, cfg, "runtime-test", "password"))
 	for _, stmt := range []string{
 		`INSERT INTO libraries(id,name,mediaType,createdAt,updatedAt) VALUES('lib-runtime','Runtime','podcast',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
 		`INSERT INTO libraryFolders(id,path,libraryId,createdAt,updatedAt) VALUES('folder-runtime','/tmp','lib-runtime',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
@@ -42,23 +39,15 @@ func TestRuntimeMatchEpisodesFetchesFeedAndMatches(t *testing.T) {
 	}))
 	defer feed.Close()
 	_, err = db.Exec(context.Background(), `INSERT INTO podcasts(id,title,titleIgnorePrefix,feedURL,tags,genres,createdAt,updatedAt) VALUES('podcast-runtime','Runtime','Runtime',?,'[]','[]',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, feed.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	_, err = db.Exec(context.Background(), `INSERT INTO libraryItems(id,ino,path,relPath,mediaId,mediaType,isFile,isMissing,isInvalid,mtime,ctime,birthtime,size,libraryFiles,extraData,libraryId,libraryFolderId,createdAt,updatedAt) VALUES('item-runtime','1',?,'','podcast-runtime','podcast',0,0,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0,'[]','{}','lib-runtime','folder-runtime',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	stamp := "2025-01-01T00:00:00Z"
 	_, err = db.Exec(context.Background(), `INSERT INTO podcastEpisodes(id,podcastId,"index",title,audioFile,chapters,extraData,createdAt,updatedAt) VALUES('episode-runtime','podcast-runtime',1,'The Story','{}','[]','{}',?,?)`, stamp, stamp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	t.Setenv("SSRF_REQUEST_FILTER_WHITELIST", "127.0.0.1") // the feed is on loopback; operators use the same switch
 	manager, err := NewManager(db, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer manager.Close()
 	rt := manager.current.Load()
 	r := httptest.NewRequest(http.MethodPost, "/api/podcasts/item-runtime/match-episodes?override=1", nil)
@@ -69,9 +58,7 @@ func TestRuntimeMatchEpisodesFetchesFeedAndMatches(t *testing.T) {
 		t.Fatalf("match-episodes status=%d body=%s", w.Code, w.Body.String())
 	}
 	var enclosure string
-	if err := db.Get(context.Background(), &enclosure, `SELECT enclosureURL FROM podcastEpisodes WHERE id='episode-runtime'`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, db.Get(context.Background(), &enclosure, `SELECT enclosureURL FROM podcastEpisodes WHERE id='episode-runtime'`))
 	if enclosure != "https://example.test/story.mp3" {
 		t.Fatalf("matched episode enclosure=%q", enclosure)
 	}
@@ -89,13 +76,9 @@ func makeToken(t *testing.T, secret, payload string) string {
 func TestRuntimeAuthCleanupStartupCronAndClose(t *testing.T) {
 	cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata"), JWTSecret: "test-secret"}
 	database, err := OpenDatabase(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer database.Close()
-	if err := insertTestRoot(database, cfg, "cleanup-test", "password"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, insertTestRoot(database, cfg, "cleanup-test", "password"))
 
 	ctx := context.Background()
 	past := "2020-01-01 00:00:00.000 +00:00"
@@ -114,9 +97,7 @@ func TestRuntimeAuthCleanupStartupCronAndClose(t *testing.T) {
 	hub := realtime.New(cfg, func() realtime.Backend { return unavailable{} })
 	defer hub.Close()
 	rt, err := newRuntime(cfg, database, hub, os.Getenv, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if err := rt.start(ctx); err != nil {
 		rt.Close()
 		t.Fatal(err)
@@ -173,9 +154,7 @@ func TestRuntimeAuthCleanupStartupCronAndClose(t *testing.T) {
 func TestRuntimeUnrelatedSettingsDoNotRestartWatchers(t *testing.T) {
 	cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata"), JWTSecret: "test-secret"}
 	database, err := OpenDatabase(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer database.Close()
 	ctx := context.Background()
 	libDir := t.TempDir()
@@ -191,9 +170,7 @@ func TestRuntimeUnrelatedSettingsDoNotRestartWatchers(t *testing.T) {
 	hub := realtime.New(cfg, func() realtime.Backend { return unavailable{} })
 	defer hub.Close()
 	rt, err := newRuntime(cfg, database, hub, os.Getenv, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if err := rt.start(ctx); err != nil {
 		rt.Close()
 		t.Fatal(err)
@@ -202,12 +179,8 @@ func TestRuntimeUnrelatedSettingsDoNotRestartWatchers(t *testing.T) {
 
 	// Changing unrelated server settings must not cancel/drop a pending watcher update.
 	bookFile := filepath.Join(libDir, "Author", "Book", "track.mp3")
-	if err := os.MkdirAll(filepath.Dir(bookFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(bookFile, []byte("audio"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Dir(bookFile), 0o755))
+	testassert.NoError(t, os.WriteFile(bookFile, []byte("audio"), 0o644))
 	rt.scanner.UpdateWatchedPath("lib-rt", bookFile, "add")
 
 	if _, err := rt.settings.UpdateServer(ctx, func(s *settings.Server) error {

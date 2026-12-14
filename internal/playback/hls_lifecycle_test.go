@@ -12,15 +12,14 @@ import (
 	"time"
 
 	"monstrobook/internal/db"
+	"monstrobook/internal/testassert"
 )
 
 // The oracle is server/objects/Stream.js:219,343-376: short successful
 // transcodes open once, do not emit ready, and close only when requested.
 func TestStreamLifecycleRealCompletion(t *testing.T) {
 	binary, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	e := newEnv(t)
 	if output, err := exec.Command(binary, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac", "-f", "adts", "-y", e.media).CombinedOutput(); err != nil {
 		t.Fatalf("generate media: %v: %s", err, output)
@@ -60,9 +59,7 @@ func TestStreamLifecycleRealCompletion(t *testing.T) {
 		} `json:"libraryItem"`
 		Episode *json.RawMessage `json:"episode"`
 	}
-	if err := json.Unmarshal(openJSON, &opened); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(openJSON, &opened))
 	if opened.ID != id || opened.UserID != listenerID || opened.SegmentLength != 6 || opened.ClientPlaylistURI != "/hls/"+id+"/output.m3u8" || opened.PlaylistPath != filepath.Join(dir, "output.m3u8") || opened.StartTime != 27.5 || opened.SegmentStartNumber != 0 || opened.Complete || opened.LibraryItem.ID != sagaItem || opened.Episode != nil {
 		t.Errorf("open payload = %s", openJSON)
 	}
@@ -72,9 +69,7 @@ func TestStreamLifecycleRealCompletion(t *testing.T) {
 		Chunks      []any  `json:"chunks"`
 		NumSegments int    `json:"numSegments"`
 	}
-	if err := json.Unmarshal(progressJSON, &initial); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(progressJSON, &initial))
 	if initial.Stream != id || initial.Percent != "0%" || initial.Chunks == nil || len(initial.Chunks) != 0 || initial.NumSegments != 0 {
 		t.Errorf("initial progress = %s", progressJSON)
 	}
@@ -112,9 +107,7 @@ func TestStreamLifecycleRealCompletion(t *testing.T) {
 
 func TestStreamLifecycleRealFailure(t *testing.T) {
 	binary, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	e := newEnv(t)
 	t.Setenv("FFMPEG_PATH", binary)
 	id, dir := lifecycleStart(t, e)
@@ -146,14 +139,10 @@ func TestStreamLifecycleRealFailure(t *testing.T) {
 
 func TestStreamLifecycleMissingFileFailsAsynchronously(t *testing.T) {
 	binary, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	e := newEnv(t)
 	t.Setenv("FFMPEG_PATH", binary)
-	if err := os.Remove(e.media); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Remove(e.media))
 	id, dir := lifecycleStart(t, e)
 	waitLifecycleEvent(e, "stream_error")
 	assertStreamError(t, e, id)
@@ -171,9 +160,7 @@ func TestStreamLifecycleIncrementalFiles(t *testing.T) {
 	e := newEnv(t)
 	id, dir := e.startTranscoded(t)
 	for _, name := range []string{"output-1.ts", "output-3.ts", "output-4.ts"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("segment"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("segment"), 0600))
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for e.events("stream_progress") < 2 && time.Now().Before(deadline) {
@@ -182,18 +169,14 @@ func TestStreamLifecycleIncrementalFiles(t *testing.T) {
 	e.mu.Lock()
 	raw, err := json.Marshal(e.payload["stream_progress"])
 	e.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var got struct {
 		Stream      string `json:"stream"`
 		Percent     string `json:"percent"`
 		Chunks      []any  `json:"chunks"`
 		NumSegments int    `json:"numSegments"`
 	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &got))
 	if got.Stream != id || got.Percent != "27.27%" || got.NumSegments != 11 || !reflect.DeepEqual(got.Chunks, []any{float64(1), "3-4"}) {
 		t.Errorf("incremental progress = %s", raw)
 	}
@@ -201,9 +184,7 @@ func TestStreamLifecycleIncrementalFiles(t *testing.T) {
 		t.Errorf("opened with only three segments: %d", n)
 	}
 	for _, name := range []string{"output-0.ts", "output-2.ts", "output-5.ts", "output-6.ts"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("segment"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("segment"), 0600))
 	}
 	deadline = time.Now().Add(3 * time.Second)
 	for e.events("stream_open") == 0 && time.Now().Before(deadline) {
@@ -217,9 +198,7 @@ func TestStreamLifecycleIncrementalFiles(t *testing.T) {
 func TestStreamLifecycleExecStartupFailure(t *testing.T) {
 	e := newEnv(t)
 	binary := filepath.Join(t.TempDir(), "ffmpeg")
-	if err := os.WriteFile(binary, []byte("#!/nonexistent/abs-ffmpeg-interpreter\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(binary, []byte("#!/nonexistent/abs-ffmpeg-interpreter\n"), 0700))
 	t.Setenv("FFMPEG_PATH", binary)
 	id, dir := lifecycleStart(t, e)
 	waitLifecycleEvent(e, "stream_error")
@@ -238,9 +217,7 @@ func TestStreamLifecycleExecStartupFailure(t *testing.T) {
 func TestStreamLifecycleHandlerCloseReapsAndClosesOnce(t *testing.T) {
 	e := newEnv(t)
 	bin := filepath.Join(t.TempDir(), "ffmpeg")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nwhile :; do :; done\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nwhile :; do :; done\n"), 0700))
 	t.Setenv("FFMPEG_PATH", bin)
 	id, _ := lifecycleStart(t, e)
 	waitLifecycleEvent(e, "stream_progress")
@@ -265,9 +242,7 @@ func TestStreamLifecycleHandlerCloseBoundsInheritedPipeDrain(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "child.pid")
 	bin := filepath.Join(t.TempDir(), "ffmpeg")
 	script := "#!/bin/sh\nsleep 30 &\necho $! > '" + marker + "'\nwhile :; do :; done\n"
-	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(bin, []byte(script), 0700))
 	t.Setenv("FFMPEG_PATH", bin)
 	id, _ := lifecycleStart(t, e)
 	waitLifecycleEvent(e, "stream_progress")
@@ -320,30 +295,22 @@ func TestStreamLifecycleRetriesAACAfterCopyFailure(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
 	var books []db.Book
-	if err := e.d.Select(ctx, &books, `SELECT * FROM books`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, e.d.Select(ctx, &books, `SELECT * FROM books`))
 	for _, book := range books {
 		for i := range book.AudioFiles.V {
 			book.AudioFiles.V[i].Metadata.Ext = ".m4b"
 		}
-		if err := e.d.Update(ctx, "books", &book, "audioFiles"); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, e.d.Update(ctx, "books", &book, "audioFiles"))
 	}
 	seen := filepath.Join(t.TempDir(), "codecs")
 	bin := filepath.Join(t.TempDir(), "ffmpeg")
 	script := "#!/bin/sh\nprevious=\ncodec=\nfor arg in \"$@\"; do if [ \"$previous\" = -c:a ]; then codec=$arg; fi; previous=$arg; done\nprintf '%s\\n' \"$codec\" >> '" + seen + "'\nif [ \"$codec\" = copy ]; then echo 'Invalid data found when processing input' >&2; exit 1; fi\nexit 0\n"
-	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(bin, []byte(script), 0700))
 	t.Setenv("FFMPEG_PATH", bin)
 	id, _ := lifecycleStart(t, e)
 	waitLifecycleEvent(e, "stream_open")
 	codecs, err := os.ReadFile(seen)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if string(codecs) != "copy\naac\n" {
 		t.Fatalf("FFmpeg codecs = %q, want copy then aac", codecs)
 	}
@@ -396,16 +363,12 @@ func TestWriteConcatFileMultiTrackBoundaries(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			out := filepath.Join(dir, "files.txt")
 			gotStart, err := writeConcatFile(files, out, tc.start)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, err)
 			if gotStart != tc.wantStart {
 				t.Errorf("trackStartTime = %v, want %v", gotStart, tc.wantStart)
 			}
 			raw, err := os.ReadFile(out)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, err)
 			if string(raw) != tc.wantBody {
 				t.Errorf("files.txt =\n%s\nwant:\n%s", raw, tc.wantBody)
 			}
@@ -423,23 +386,17 @@ func TestMultiFileHLSTranscodeSeekAndResume(t *testing.T) {
 		filepath.Join(mediaDir, "track3.mp3"),
 	}
 	for _, p := range trackPaths {
-		if err := os.WriteFile(p, []byte("mp3"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(p, []byte("mp3"), 0600))
 	}
 	var book db.Book
-	if err := e.d.Get(ctx, &book, `SELECT * FROM books WHERE id = ?`, sagaBook); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, e.d.Get(ctx, &book, `SELECT * FROM books WHERE id = ?`, sagaBook))
 	book.AudioFiles.V = []db.AudioFile{
 		{Index: 1, Ino: "1", Duration: db.Ptr(100.0), Metadata: db.FileMetadata{Path: trackPaths[0], Ext: ".mp3", Filename: "track1.mp3"}},
 		{Index: 2, Ino: "2", Duration: db.Ptr(150.0), Metadata: db.FileMetadata{Path: trackPaths[1], Ext: ".mp3", Filename: "track2.mp3"}},
 		{Index: 3, Ino: "3", Duration: db.Ptr(120.0), Metadata: db.FileMetadata{Path: trackPaths[2], Ext: ".mp3", Filename: "track3.mp3"}},
 	}
 	book.Duration = db.Ptr(370.0)
-	if err := e.d.Update(ctx, "books", &book, "audioFiles", "duration"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, e.d.Update(ctx, "books", &book, "audioFiles", "duration"))
 	if _, err := e.d.Exec(ctx, `UPDATE mediaProgresses SET currentTime = 300, duration = 370 WHERE userId = ? AND mediaItemId = ?`, listenerID, sagaBook); err != nil {
 		t.Fatal(err)
 	}
@@ -454,9 +411,7 @@ func TestMultiFileHLSTranscodeSeekAndResume(t *testing.T) {
 		"  prev=$arg\ndone\n" +
 		": > '" + captureDir + "/done-'\"$run\"\n" +
 		"exec sleep 30\n"
-	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(bin, []byte(script), 0700))
 	t.Setenv("FFMPEG_PATH", bin)
 
 	id, _ := lifecycleStart(t, e)
@@ -465,16 +420,12 @@ func TestMultiFileHLSTranscodeSeekAndResume(t *testing.T) {
 	// Initial resume at 300s seeks back 30s -> 270s (20s into track 3, which starts at 250s).
 	wantConcat := "file '" + trackPaths[2] + "'\nduration 120"
 	rawConcat, err := os.ReadFile(filepath.Join(captureDir, "concat-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if string(rawConcat) != wantConcat {
 		t.Fatalf("initial files.txt =\n%s\nwant:\n%s", rawConcat, wantConcat)
 	}
 	rawArgs, err := os.ReadFile(filepath.Join(captureDir, "args-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	args1 := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
 	assertArgsContainPair(t, args1, "-seek_timestamp", "1")
 	assertArgsContainPair(t, args1, "-ss", "20.0s")
@@ -485,17 +436,13 @@ func TestMultiFileHLSTranscodeSeekAndResume(t *testing.T) {
 	waitIdle(t, e.streamOf(id), 15)
 	waitForFile(t, filepath.Join(captureDir, "done-2"))
 	rawConcat2, err := os.ReadFile(filepath.Join(captureDir, "concat-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	wantConcat2 := "file '" + trackPaths[0] + "'\nduration 100\n\nfile '" + trackPaths[1] + "'\nduration 150\n\nfile '" + trackPaths[2] + "'\nduration 120"
 	if string(rawConcat2) != wantConcat2 {
 		t.Fatalf("reset files.txt =\n%s\nwant:\n%s", rawConcat2, wantConcat2)
 	}
 	rawArgs2, err := os.ReadFile(filepath.Join(captureDir, "args-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	args2 := strings.Split(strings.TrimSpace(string(rawArgs2)), "\n")
 	assertArgsContainPair(t, args2, "-seek_timestamp", "1")
 	assertArgsContainPair(t, args2, "-ss", "90.0s")
@@ -532,9 +479,7 @@ func lifecycleStart(t *testing.T, e *env) (string, string) {
 	var session struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &session); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &session))
 	return session.ID, filepath.Join(e.streams, session.ID)
 }
 
@@ -550,16 +495,12 @@ func assertStreamError(t *testing.T, e *env, id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	raw, err := json.Marshal(e.payload["stream_error"])
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var payload struct {
 		ID    string `json:"id"`
 		Error string `json:"error"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &payload))
 	if payload.ID != id || payload.Error == "" {
 		t.Errorf("error payload = %s", raw)
 	}
@@ -574,9 +515,7 @@ func TestStreamStopWaitsForCheckSegmentRestart(t *testing.T) {
 	e := newEnv(t)
 	id, dir := e.startTranscoded(t)
 	st := e.streamOf(id)
-	if err := os.WriteFile(filepath.Join(dir, "output-1.ts"), []byte("segment"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(dir, "output-1.ts"), []byte("segment"), 0600))
 	e.expect(t, 404, "", "GET", "/hls/"+id+"/output-12.ts", "")
 	// Immediately close handler while checkSegment restart goroutine is active;
 	// stop must wait for all spawned goroutines before removing dir.

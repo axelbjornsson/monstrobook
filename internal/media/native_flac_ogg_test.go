@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 func TestProbeAndExtractCoverFLAC(t *testing.T) {
@@ -24,18 +26,14 @@ func TestProbeAndExtractCoverFLAC(t *testing.T) {
 		t.Fatalf("create jpg cover: %v", err)
 	}
 	jpgBytes, err := os.ReadFile(jpgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 
 	pngPath := filepath.Join(dir, "cover.png")
 	if err := Run(ctx, "-y", "-f", "lavfi", "-i", "color=c=blue:s=32x32", "-frames:v", "1", pngPath); err != nil {
 		t.Fatalf("create png cover: %v", err)
 	}
 	pngBytes, err := os.ReadFile(pngPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 
 	t.Run("mono_jpeg_tags_chapters", func(t *testing.T) {
 		flacPath := filepath.Join(dir, "mono.flac")
@@ -151,9 +149,7 @@ func TestProbeAndExtractCoverOggOpus(t *testing.T) {
 		t.Fatalf("create big png: %v", err)
 	}
 	bigPNGBytes, err := os.ReadFile(bigPNGPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	b64Pic := encodeFLACPictureBase64("image/png", bigPNGBytes)
 
 	opusPath := filepath.Join(dir, "multipage.opus")
@@ -179,9 +175,7 @@ func TestProbeAndExtractCoverOggOpus(t *testing.T) {
 	}
 
 	info, err := os.Stat(opusPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if info.Size() <= oggTailScanBytes {
 		t.Fatalf("opus test file size = %d, want > %d to exercise tail seek", info.Size(), oggTailScanBytes)
 	}
@@ -223,9 +217,7 @@ func TestProbeAndExtractCoverOggVorbis(t *testing.T) {
 		t.Fatalf("create jpg: %v", err)
 	}
 	jpgBytes, err := os.ReadFile(jpgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	b64Pic := encodeFLACPictureBase64("image/jpeg", jpgBytes)
 
 	oggPath := filepath.Join(dir, "test.ogg")
@@ -299,13 +291,9 @@ func TestNativeFlacOggInvalidInputs(t *testing.T) {
 	writeTemp := func(name string, content []byte) (*os.File, int64) {
 		t.Helper()
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, content, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(p, content, 0600))
 		f, err := os.Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		t.Cleanup(func() { _ = f.Close() })
 		return f, int64(len(content))
 	}
@@ -382,56 +370,40 @@ func TestNativeFlacOggInvalidInputs(t *testing.T) {
 func openAndProbeFLAC(t *testing.T, path string) (*AudioProbe, bool) {
 	t.Helper()
 	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return probeFLAC(f, info.Size())
 }
 
 func openAndExtractCoverFLAC(t *testing.T, path string) ([]byte, string, bool) {
 	t.Helper()
 	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return extractCoverFLAC(f, info.Size())
 }
 
 func openAndProbeOgg(t *testing.T, path string) (*AudioProbe, bool) {
 	t.Helper()
 	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return probeOgg(f, info.Size())
 }
 
 func openAndExtractCoverOgg(t *testing.T, path string) ([]byte, string, bool) {
 	t.Helper()
 	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return extractCoverOgg(f, info.Size())
 }
 

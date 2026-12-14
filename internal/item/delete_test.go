@@ -10,6 +10,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/filterdata"
+	"monstrobook/internal/testassert"
 )
 
 // cascade adds two books c1 and c2 (items ci1, ci2) that share one author, with
@@ -279,9 +280,7 @@ func TestBatchDeleteInvalidatesAllTouchedLibrariesOnPartialFailure(t *testing.T)
 	}
 	// ci2 in l2 was committed before ci1 failed; l2's filter cache must be invalidated.
 	fd, err := r.filters.Get(t.Context(), r.d, "l2", "book")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if fd.BookCount != 0 {
 		t.Errorf("l2 BookCount = %d, want 0 after filter invalidation", fd.BookCount)
 	}

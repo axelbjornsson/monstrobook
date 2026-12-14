@@ -18,6 +18,7 @@ import (
 	"monstrobook/internal/filterdata"
 	"monstrobook/internal/metadata"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 type sentEvent struct {
@@ -88,9 +89,7 @@ func newRig(t *testing.T) *rig {
 		r.exec(q, args(strings.Count(q, "?"))...)
 	}
 	store, err := settings.NewStore(context.Background(), r.d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	emit := events.Emitter(func(audience, name string, payload any) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -186,10 +185,6 @@ func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 
 func mustWrite(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	testassert.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 }

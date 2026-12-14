@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"monstrobook/internal/testassert"
 	"monstrobook/internal/webui"
 )
 
@@ -45,9 +46,7 @@ func TestClientHandlerFallbackAndOverride(t *testing.T) {
 
 	// Existing disk directory overrides embedded UI.
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>disk</html>"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>disk</html>"), 0o600))
 	rec := httptest.NewRecorder()
 	clientHandler(dir).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK || rec.Body.String() != "<html>disk</html>" {

@@ -15,6 +15,7 @@ import (
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/ids"
+	"monstrobook/internal/testassert"
 )
 
 const (
@@ -40,13 +41,9 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, d: dbtest.Fixture(t), mux: http.NewServeMux(), media: filepath.Join(t.TempDir(), "The Middle.flac")}
-	if err := os.WriteFile(e.media, []byte("audio-data"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(e.media, []byte("audio-data"), 0o600))
 	var files string
-	if err := e.d.Get(t.Context(), &files, `SELECT audioFiles FROM books WHERE id = ?`, bookMid); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, e.d.Get(t.Context(), &files, `SELECT audioFiles FROM books WHERE id = ?`, bookMid))
 	var parsed []map[string]any
 	_ = json.Unmarshal([]byte(files), &parsed) // the fixture holds valid JSON
 	parsed[0]["metadata"].(map[string]any)["path"] = e.media
@@ -67,9 +64,7 @@ func (e *env) exec(query string, args ...any) {
 
 func (e *env) count(table string) (n int) {
 	e.t.Helper()
-	if err := e.d.Get(e.t.Context(), &n, `SELECT COUNT(*) FROM `+table); err != nil {
-		e.t.Fatal(err)
-	}
+	testassert.NoError(e.t, e.d.Get(e.t.Context(), &n, `SELECT COUNT(*) FROM `+table))
 	return n
 }
 
@@ -84,9 +79,7 @@ func (e *env) do(user, method, path, body string, cookie *http.Cookie) *httptest
 	ctx := r.Context()
 	if user != "" {
 		var row db.User
-		if err := e.d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, user); err != nil {
-			e.t.Fatal(err)
-		}
+		testassert.NoError(e.t, e.d.Get(ctx, &row, `SELECT * FROM users WHERE id = ?`, user))
 		ctx = auth.WithUser(ctx, auth.NewPrincipal(row))
 	}
 	w := httptest.NewRecorder()
@@ -132,9 +125,7 @@ func TestFeedOpenListPublicRefresh(t *testing.T) {
 		t.Fatalf("feed = %d %s", xml.Code, xml.Body)
 	}
 	var episode string
-	if err := e.d.Get(t.Context(), &episode, `SELECT id FROM feedEpisodes WHERE feedId = (SELECT id FROM feeds WHERE slug = 'mid')`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, e.d.Get(t.Context(), &episode, `SELECT id FROM feedEpisodes WHERE feedId = (SELECT id FROM feeds WHERE slug = 'mid')`))
 	if w := e.do("", "GET", "/feed/mid/item/"+episode+"/media.flac", "", nil); w.Code != 200 || w.Body.String() != "audio-data" {
 		t.Fatalf("media = %d %q", w.Code, w.Body)
 	}
@@ -295,9 +286,7 @@ func TestSharePlaybackSessionIDIsSeparateFromCookie(t *testing.T) {
 			} `json:"deviceInfo"`
 		} `json:"playbackSession"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 	if !ids.ValidV4(got.PlaybackSession.ID) || got.PlaybackSession.ID == cookieVal {
 		t.Fatalf("playbackSession.id = %q, want fresh random v4 UUID != %q", got.PlaybackSession.ID, cookieVal)
 	}

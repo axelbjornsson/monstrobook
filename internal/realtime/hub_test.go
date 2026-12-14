@@ -25,18 +25,15 @@ import (
 	"monstrobook/internal/config"
 	absdb "monstrobook/internal/db"
 	"monstrobook/internal/item"
+	"monstrobook/internal/testassert"
 )
 
 func testDB(t *testing.T) *absdb.DB {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "realtime.sqlite")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, nil, 0o600))
 	db, err := absdb.Connect(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if _, err := db.Exec(context.Background(), `CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, email TEXT, pash TEXT, type TEXT, token TEXT, isActive INTEGER, isLocked INTEGER, lastSeen DATETIME, permissions TEXT, bookmarks TEXT, extraData TEXT, createdAt DATETIME, updatedAt DATETIME)`); err != nil {
 		t.Fatal(err)
 	}
@@ -122,9 +119,7 @@ func TestSocketIO4WebsocketAuthAndPrefixedPath(t *testing.T) {
 	db := testDB(t)
 	secret := "realtime-integration-secret"
 	authHandler, err := auth.New(db, nil, nil, config.Config{JWTSecret: secret})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	backend := &fakeBackend{d: db, auth: authHandler.Authenticate}
 	hub := newTestHub(config.Config{RouterBasePath: "/abs"}, backend)
 	backend.cancelScan = func(string) { hub.Emit("*", "probe_item", probeItem("lib-1", false, "mystery")) }
@@ -205,9 +200,7 @@ async function connect(path, token, opts, id, username) {
 		LastSeen  string `db:"lastSeen"`
 		UpdatedAt string `db:"updatedAt"`
 	}
-	if err := db.Get(context.Background(), &stamps, `SELECT lastSeen, updatedAt FROM users WHERE id='user-1'`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, db.Get(context.Background(), &stamps, `SELECT lastSeen, updatedAt FROM users WHERE id='user-1'`))
 	lastSeen, updatedAt := stamps.LastSeen, stamps.UpdatedAt
 	if _, err := time.Parse("2006-01-02 15:04:05.000 -07:00", lastSeen); err != nil {
 		t.Fatalf("Socket.IO auth wrote a non-Sequelize lastSeen value %q: %v", lastSeen, err)
@@ -220,13 +213,9 @@ async function connect(path, token, opts, id, username) {
 func signedToken(t *testing.T, secret string, claims map[string]any) string {
 	t.Helper()
 	header, err := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	payload, err := json.Marshal(claims)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	encode := base64.RawURLEncoding.EncodeToString
 	unsigned := encode(header) + "." + encode(payload)
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -390,9 +379,7 @@ func TestBroadcastsRespectLibraryTagAndExplicitPermissions(t *testing.T) {
 	if _, err := srv.backend.d.Exec(context.Background(), `UPDATE users SET permissions='{"librariesAccessible":["lib-1"]}' WHERE id='user-1'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.hub.Refresh(context.Background(), "user-1"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, srv.hub.Refresh(context.Background(), "user-1"))
 	srv.hub.Emit("*", "probe", collection)
 	if got := collect(t, conns["alice"], "probe", mark(srv)); len(got) != 1 {
 		t.Fatalf("library-only user got %d collection events, want 1", len(got))
@@ -421,9 +408,7 @@ func TestRefreshAppliesPermissionsAndRevokesDeactivatedAndDeletedUsers(t *testin
 	if _, err := srv.backend.d.Exec(context.Background(), `UPDATE users SET permissions='{"librariesAccessible":["lib-2"]}' WHERE id='user-1'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.hub.Refresh(context.Background(), "user-1"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, srv.hub.Refresh(context.Background(), "user-1"))
 	srv.hub.Emit("*", "probe", probe)
 	m = mark(srv)
 	if got := collect(t, alice, "probe", m); len(got) != 0 {
@@ -434,18 +419,14 @@ func TestRefreshAppliesPermissionsAndRevokesDeactivatedAndDeletedUsers(t *testin
 	if _, err := srv.backend.d.Exec(context.Background(), `DELETE FROM users WHERE id='user-1'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.hub.Refresh(context.Background(), "user-1"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, srv.hub.Refresh(context.Background(), "user-1"))
 	expectClosed(t, alice)
 	srv.waitDisconnect(t, aliceID)
 	if e := next(t, admin); e.name != "user_offline" {
 		t.Fatalf("admin got %s, want user_offline", e.name)
 	}
 	// Refreshing a user nobody is connected as is harmless.
-	if err := srv.hub.Refresh(context.Background(), "nobody"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, srv.hub.Refresh(context.Background(), "nobody"))
 }
 
 // UsersOnline asks the backend for each user's playback session; that lookup
@@ -660,9 +641,7 @@ func TestRefreshRemovesLogListenerOnAdminDemotion(t *testing.T) {
 	if _, err := srv.backend.d.Exec(context.Background(), `UPDATE users SET type = 'user' WHERE id = 'admin-1'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.hub.Refresh(context.Background(), "admin-1"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, srv.hub.Refresh(context.Background(), "admin-1"))
 
 	select {
 	case got := <-removed:

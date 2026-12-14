@@ -3,6 +3,8 @@ package ids
 import (
 	"regexp"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -10,9 +12,7 @@ var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-
 func TestNewReturnsVersion4UUIDs(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		id, err := New()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		if !uuidV4.MatchString(id) {
 			t.Fatalf("New() = %q, not a lower-case version 4 UUID", id)
 		}

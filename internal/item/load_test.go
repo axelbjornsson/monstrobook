@@ -11,6 +11,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 )
 
 const stamp = "2024-01-02 03:04:05.000 +00:00"
@@ -46,9 +47,7 @@ func TestLoadOrderMissingAndEmpty(t *testing.T) {
 	exec(t, d, `INSERT INTO libraryItems (id,path,relPath,mediaId,mediaType,libraryFiles,createdAt,updatedAt) VALUES ('li-orphan','/o','o','nope','book','[]',?,?)`, stamp, stamp)
 	ctx := context.Background()
 	items, err := Load(ctx, d, []string{b, "missing", "li-orphan", a, b}, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if got, want := ids(items), []string{b, a, b}; !slices.Equal(got, want) {
 		t.Fatalf("ids = %v, want %v", got, want)
 	}
@@ -72,9 +71,7 @@ func TestLoadChunksLongIDLists(t *testing.T) {
 		want = append(want, addBook(t, d, i, "T"))
 	}
 	items, err := Load(context.Background(), d, want, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if !slices.Equal(ids(items), want) {
 		t.Fatalf("loaded %d of %d items, or out of order", len(items), len(want))
 	}
@@ -83,9 +80,7 @@ func TestLoadChunksLongIDLists(t *testing.T) {
 func TestRowDecodingAndAccess(t *testing.T) {
 	d := dbtest.New(t)
 	it, err := Get(context.Background(), d, addBook(t, d, 1, "The Hobbit"), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	head := it.Minified(nil).Head
 	if head.OldLibraryItemID == nil || *head.OldLibraryItemID != "li_old" || it.LibraryFiles.V[0].FileType != "audio" {
 		t.Fatalf("row decode: head %+v, files %+v", head, it.LibraryFiles.V)
@@ -98,21 +93,15 @@ func TestRowDecodingAndAccess(t *testing.T) {
 func TestBookWithoutAuthorsOrSeries(t *testing.T) {
 	d := dbtest.New(t)
 	it, err := Get(context.Background(), d, addBook(t, d, 1, "The Hobbit"), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	min := it.Book.Minified([]string{"the"})
 	if min.Metadata.AuthorName != "" || min.Metadata.SeriesName != "" || *min.Metadata.TitleIgnorePrefix != "Hobbit, The" || min.NumTracks != 1 || min.NumAudioFiles != 2 || min.Size != 150 {
 		t.Fatalf("minified book = %+v", min)
 	}
 	raw, err := json.Marshal(it.Book.Full(it.ID))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var full map[string]any
-	if err := json.Unmarshal(raw, &full); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &full))
 	metadata := full["metadata"].(map[string]any)
 	if authors, ok := metadata["authors"].([]any); !ok || len(authors) != 0 {
 		t.Fatalf("authors = %v, want []", metadata["authors"])
@@ -141,9 +130,7 @@ func TestBookAuthorsAndSeriesKeepStoredOrder(t *testing.T) {
 		exec(t, d, stmt)
 	}
 	it, err := Get(context.Background(), d, id, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	md := it.Book.Minified(nil).Metadata
 	// Authors follow the link's createdAt; series with equal createdAt follow rowid.
 	if md.AuthorName != "Jane Doe, John Roe" || md.AuthorNameLF != "Doe, Jane, Roe, John" || md.SeriesName != "Saga #2, Prequel" {
@@ -156,9 +143,7 @@ func TestPodcastWithoutEpisodesAndListRow(t *testing.T) {
 	exec(t, d, `INSERT INTO podcasts (id,title,explicit,autoDownloadEpisodes,tags,genres,numEpisodes,createdAt,updatedAt) VALUES ('p1','A Show',1,0,'[]','[]',7,?,?)`, stamp, stamp)
 	exec(t, d, `INSERT INTO libraryItems (id,path,relPath,mediaId,mediaType,isFile,isMissing,isInvalid,size,libraryFiles,createdAt,updatedAt) VALUES ('li-p1','/p','p','p1','podcast',0,0,0,99,'[]',?,?)`, stamp, stamp)
 	it, err := Get(context.Background(), d, "li-p1", Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if it.Podcast.Episodes != nil {
 		t.Fatal("episodes loaded without Options.Episodes")
 	}
@@ -174,13 +159,9 @@ func TestPodcastWithoutEpisodesAndListRow(t *testing.T) {
 		t.Fatalf("list row = %+v", row)
 	}
 	raw, err := json.Marshal(it.Expanded(nil).Media)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var got map[string]any
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &got))
 	if eps, ok := got["episodes"].([]any); !ok || len(eps) != 0 || got["numEpisodes"] != float64(0) {
 		t.Fatalf("expanded podcast without episodes: %s", raw)
 	}
@@ -194,9 +175,7 @@ func TestPodcastEpisodesLoadAndProject(t *testing.T) {
 		exec(t, d, `INSERT INTO podcastEpisodes (id,podcastId,title,enclosureURL,enclosureSize,audioFile,chapters,extraData,createdAt,updatedAt) VALUES (?,'p1',?,'https://e/x.mp3',42,'{"ino":"a1","duration":12,"metadata":{"filename":"e.mp3","size":100}}','[]','{"guid":"g"}',?,?)`, e, "Episode "+e, stamp, stamp)
 	}
 	it, err := Get(context.Background(), d, "li-p1", Options{Episodes: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if len(it.Podcast.Episodes) != 2 {
 		t.Fatalf("episodes = %+v", it.Podcast.Episodes)
 	}
@@ -210,9 +189,7 @@ func TestPodcastEpisodesLoadAndProject(t *testing.T) {
 		t.Fatalf("expanded podcast = %+v", media)
 	}
 	selected, err := Get(context.Background(), d, "li-p1", Options{Episodes: true, EpisodeIDs: []string{"e2"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if len(selected.Podcast.Episodes) != 1 || selected.Podcast.Episodes[0].ID != "e2" {
 		t.Fatalf("selected episodes = %+v", selected.Podcast.Episodes)
 	}
@@ -264,13 +241,9 @@ func TestLoadMinifiedMatchesFullLoad(t *testing.T) {
 
 	ids := []string{id1, "li-b2", "li-b3", "li-b4", "li-p1"}
 	full, err := Load(ctx, d, ids, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	mini, err := Load(ctx, d, ids, Options{Minified: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if len(full) != len(mini) {
 		t.Fatalf("len(full)=%d, len(mini)=%d", len(full), len(mini))
 	}

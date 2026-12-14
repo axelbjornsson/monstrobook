@@ -18,6 +18,7 @@ import (
 
 	"monstrobook/internal/config"
 	"monstrobook/internal/db"
+	"monstrobook/internal/testassert"
 )
 
 // idp is a fake identity provider: JWKS, token and userinfo endpoints. Tests
@@ -33,9 +34,7 @@ type idp struct {
 func newIDP(t *testing.T) *idp {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	p := &idp{key: key, userinfo: `{"sub":"sub-1","groups":["Admin"]}`}
 	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -267,9 +266,7 @@ func TestOIDCMobileCallbackErrorsReturnHTTPStatus(t *testing.T) {
 			name: "invalid oidc settings",
 			setup: func(t *testing.T, s *Service, d *db.DB, _ *idp) {
 				mustExec(t, d, `UPDATE settings SET value = json_set(value, '$.authOpenIDTokenURL', 'not-a-url') WHERE key = 'server-settings'`)
-				if err := s.settings.Reload(t.Context()); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoError(t, s.settings.Reload(t.Context()))
 			},
 			query: func(state, verifier string) string {
 				return "?code=good-code&state=" + url.QueryEscape(state) + "&code_verifier=" + url.QueryEscape(verifier)
@@ -289,9 +286,7 @@ func TestOIDCMobileCallbackErrorsReturnHTTPStatus(t *testing.T) {
 			name: "user resolution failure",
 			setup: func(t *testing.T, s *Service, d *db.DB, _ *idp) {
 				mustExec(t, d, `UPDATE settings SET value = json_set(value, '$.authOpenIDAutoRegister', json('false')) WHERE key = 'server-settings'`)
-				if err := s.settings.Reload(t.Context()); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoError(t, s.settings.Reload(t.Context()))
 			},
 			query: func(state, verifier string) string {
 				return "?code=good-code&state=" + url.QueryEscape(state) + "&code_verifier=" + url.QueryEscape(verifier)
@@ -479,9 +474,7 @@ func TestOIDCRedirectUsesSubfolderSettingVerbatim(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, d, _, _, _ := openIDService(t, `,"authOpenIDMobileRedirectURIs":["audiobookshelf://oauth"]`)
 			mustExec(t, d, `UPDATE settings SET value = json_set(value, '$.authOpenIDSubfolderForRedirectURLs', ?)`, tc.subfolder)
-			if err := s.settings.Reload(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, s.settings.Reload(t.Context()))
 			r := httptest.NewRequest("GET", "/", nil)
 			r.Host = "abs.example"
 			if got := providerRedirect(r, s.settings.Server(), "/auth/openid/mobile-redirect"); got != tc.want {

@@ -17,6 +17,7 @@ import (
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/events"
+	"monstrobook/internal/testassert"
 )
 
 const (
@@ -57,15 +58,11 @@ func newRig(t *testing.T) *rig {
 func (r *rig) addBook(id, title string, tracks ...string) string {
 	r.t.Helper()
 	dir := filepath.Join(r.root, "lib", title)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, os.MkdirAll(dir, 0o755))
 	var files []map[string]any
 	for i, name := range tracks {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte("audio"), 0o644); err != nil {
-			r.t.Fatal(err)
-		}
+		testassert.NoError(r.t, os.WriteFile(p, []byte("audio"), 0o644))
 		files = append(files, map[string]any{"ino": name, "index": i + 1, "duration": 10.0, "metadata": map[string]any{"filename": name, "path": p}})
 	}
 	audio, _ := json.Marshal(files)
@@ -88,9 +85,7 @@ func (r *rig) call(who, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if who != "" {
 		var u db.User
-		if err := r.d.Get(r.t.Context(), &u, "SELECT * FROM users WHERE id = ?", map[string]string{"root": rootID, "listener": listenerID}[who]); err != nil {
-			r.t.Fatal(err)
-		}
+		testassert.NoError(r.t, r.d.Get(r.t.Context(), &u, "SELECT * FROM users WHERE id = ?", map[string]string{"root": rootID, "listener": listenerID}[who]))
 		req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(u)))
 	}
 	w := httptest.NewRecorder()
@@ -106,9 +101,7 @@ func (r *rig) tasks(query string) (running []map[string]any, queued []any) {
 			Embed []any `json:"embedMetadata"`
 		} `json:"queuedTaskData"`
 	}
-	if err := json.Unmarshal(r.call("root", "GET", "/api/tasks"+query, "").Body.Bytes(), &body); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, json.Unmarshal(r.call("root", "GET", "/api/tasks"+query, "").Body.Bytes(), &body))
 	return body.Tasks, body.Queued.Embed
 }
 
@@ -138,9 +131,7 @@ func fakeFFmpeg(t *testing.T) (dir string, release func()) {
 	script := "#!/bin/sh\nn=$(ls '" + dir + "' | grep -c '^call-')\necho \"$@\" > '" + dir + "/call-'$n\ni=0; for a; do if [ \"$prev\" = -i ]; then i=$((i+1)); [ $i = 2 ] && cp \"$a\" '" + dir + "/meta-'$n; fi; prev=$a; done\n" +
 		"while [ ! -f '" + dir + "/go' ]; do sleep 0.02; done\nfor a; do last=$a; done\ntouch \"$last\"\n"
 	path := filepath.Join(dir, "ffmpeg")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	t.Setenv("FFMPEG_PATH", path)
 	var once sync.Once
 	release = func() { once.Do(func() { _ = os.WriteFile(filepath.Join(dir, "go"), nil, 0o644) }) }
@@ -261,9 +252,7 @@ func TestEmbedFailureDoesNotBlockQueue(t *testing.T) {
 	r := newRig(t)
 	r.addBook("item-1", "Missing Audio", "a.mp3")
 	r.addBook("item-2", "Fine", "b.mp3")
-	if err := os.Remove(filepath.Join(r.root, "lib", "Missing Audio", "a.mp3")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Remove(filepath.Join(r.root, "lib", "Missing Audio", "a.mp3")))
 	_, release := fakeFFmpeg(t)
 	release()
 	for _, id := range []string{"item-1", "item-2"} {
@@ -405,9 +394,7 @@ func TestCancelEncodeCleansInputsAndAllowsImmediateRetry(t *testing.T) {
 	}
 
 	// Immediate retry must succeed once released.
-	if err := os.WriteFile(filepath.Join(calls, "go"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(calls, "go"), nil, 0o644))
 	if w := r.call("root", "POST", "/api/tools/item/item-1/encode-m4b", ""); w.Code != http.StatusOK {
 		t.Fatalf("retry encode: %d %s", w.Code, w.Body)
 	}
@@ -511,12 +498,8 @@ func TestEmbedCleanupPreservesBackupsAndRestoresOnFailure(t *testing.T) {
 	release()
 
 	existingBackup := filepath.Join(r.root, "metadata", "cache", "items", "item-1", "a.mp3")
-	if err := os.MkdirAll(filepath.Dir(existingBackup), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(existingBackup, []byte("original-backup"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Dir(existingBackup), 0o755))
+	testassert.NoError(t, os.WriteFile(existingBackup, []byte("original-backup"), 0o600))
 	if w := r.call("root", "POST", "/api/tools/item/item-1/embed-metadata?backup=0", ""); w.Code != http.StatusOK {
 		t.Fatalf("embed item-1: %d", w.Code)
 	}
@@ -535,21 +518,13 @@ func TestEmbedCleanupPreservesBackupsAndRestoresOnFailure(t *testing.T) {
 
 	// Mid-commit failure with backup=1 restores already-overwritten tracks.
 	subDir := filepath.Join(r.root, "lib", "RestoreOnFail", "sub")
-	if err := os.MkdirAll(subDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(subDir, 0o755))
 	t.Cleanup(func() { _ = os.Chmod(subDir, 0o755) })
 	p1 := filepath.Join(r.root, "lib", "RestoreOnFail", "01.mp3")
 	p2 := filepath.Join(subDir, "02.mp3")
-	if err := os.MkdirAll(filepath.Dir(p1), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p1, []byte("orig-track-1"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p2, []byte("orig-track-2"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(filepath.Dir(p1), 0o755))
+	testassert.NoError(t, os.WriteFile(p1, []byte("orig-track-1"), 0o644))
+	testassert.NoError(t, os.WriteFile(p2, []byte("orig-track-2"), 0o644))
 	filesJSON, _ := json.Marshal([]map[string]any{
 		{"ino": "1", "index": 1, "duration": 10.0, "metadata": map[string]any{"filename": "01.mp3", "path": p1}},
 		{"ino": "2", "index": 2, "duration": 10.0, "metadata": map[string]any{"filename": "02.mp3", "path": p2}},
@@ -563,9 +538,7 @@ func TestEmbedCleanupPreservesBackupsAndRestoresOnFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Chmod(subDir, 0o555); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Chmod(subDir, 0o555))
 	if w := r.call("root", "POST", "/api/tools/item/item-3/embed-metadata?backup=1", ""); w.Code != http.StatusOK {
 		t.Fatalf("embed item-3: %d", w.Code)
 	}
@@ -719,9 +692,7 @@ func TestEmbedFFMetadataIncludesSeriesGrouping(t *testing.T) {
 	}
 	waitFor(t, "embed finished", func() bool { return len(r.finished()) == 1 })
 	meta, err := os.ReadFile(filepath.Join(calls, "meta-0"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	want := `grouping=Cosmere \#1\; Stormlight`
 	if !strings.Contains(string(meta), want) {
 		t.Fatalf("ffmetadata lacks %q:\n%s", want, string(meta))

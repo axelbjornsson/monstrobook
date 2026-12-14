@@ -13,6 +13,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 )
 
 func newAuthor(id, name string) db.Author {
@@ -22,9 +23,7 @@ func newAuthor(id, name string) db.Author {
 func countAuthors(t *testing.T, ctx context.Context, d *db.DB) int {
 	t.Helper()
 	var n int
-	if err := d.Get(ctx, &n, "SELECT COUNT(*) FROM authors"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &n, "SELECT COUNT(*) FROM authors"))
 	return n
 }
 
@@ -136,9 +135,7 @@ func TestInExpansion(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	for _, id := range []string{"a", "b", "c"} {
-		if err := d.Insert(ctx, "authors", newAuthor(id, "name "+id)); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, d.Insert(ctx, "authors", newAuthor(id, "name "+id)))
 	}
 	cases := []struct {
 		name string
@@ -169,9 +166,7 @@ func TestInExpansion(t *testing.T) {
 	}
 	// Exec expands too, and []byte is a scalar.
 	res, err := d.Exec(ctx, "DELETE FROM authors WHERE id IN (?) AND asin IS NOT ?", []string{"a", "b"}, []byte("x"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if rows, _ := res.RowsAffected(); rows != 2 {
 		t.Fatalf("deleted %d rows", rows)
 	}
@@ -186,9 +181,7 @@ func TestInExpansion(t *testing.T) {
 func TestSelectFailsOnMissingStructField(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
-	if err := d.Insert(ctx, "authors", newAuthor("a1", "A")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Insert(ctx, "authors", newAuthor("a1", "A")))
 	var narrow []struct {
 		ID string `db:"id"`
 	}
@@ -202,9 +195,7 @@ func TestInsertAndUpdate(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	author := db.Author{ID: "a1", Name: db.Ptr("Name"), ASIN: db.Ptr("B0"), CreatedAt: db.Now(), UpdatedAt: db.Now()}
-	if err := d.Insert(ctx, "authors", &author); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Insert(ctx, "authors", &author))
 	if err := d.Insert(ctx, "authors", author); err == nil {
 		t.Fatal("inserting a duplicate id must fail")
 	}
@@ -213,20 +204,14 @@ func TestInsertAndUpdate(t *testing.T) {
 	}
 
 	other := newAuthor("a2", "Other")
-	if err := d.Insert(ctx, "authors", other); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Insert(ctx, "authors", other))
 
 	// Named columns only: the other fields of the struct are not written.
 	author.Name = db.Ptr("Changed")
 	author.ASIN = db.Ptr("ignored")
-	if err := d.Update(ctx, "authors", &author, "name"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Update(ctx, "authors", &author, "name"))
 	var got db.Author
-	if err := d.Get(ctx, &got, "SELECT * FROM authors WHERE id = ?", "a1"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &got, "SELECT * FROM authors WHERE id = ?", "a1"))
 	if db.Val(got.Name) != "Changed" || db.Val(got.ASIN) != "B0" {
 		t.Fatalf("after named update: name = %q, asin = %q", db.Val(got.Name), db.Val(got.ASIN))
 	}
@@ -237,9 +222,7 @@ func TestInsertAndUpdate(t *testing.T) {
 	// No columns named: every column except id.
 	author.ASIN = db.Ptr("all")
 	author.LastFirst = nil
-	if err := d.Update(ctx, "authors", author); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Update(ctx, "authors", author))
 	if err := d.Get(ctx, &got, "SELECT * FROM authors WHERE id = ?", "a1"); err != nil || db.Val(got.ASIN) != "all" {
 		t.Fatalf("after full update: %v %+v", err, got)
 	}
@@ -267,16 +250,10 @@ func TestTriggerColumnsAreInsertOnly(t *testing.T) {
 	book := db.Book{ID: "b1", Title: db.Ptr("Book"), TitleIgnorePrefix: db.Ptr("Book"), CreatedAt: db.Now(), UpdatedAt: db.Now()}
 	item := db.LibraryItem{ID: "li1", MediaID: db.Ptr("b1"), MediaType: db.Ptr("book"), CreatedAt: db.Now(), UpdatedAt: db.Now(),
 		Title: db.Ptr("from Go"), TitleIgnorePrefix: db.Ptr("from Go"), AuthorNamesFirstLast: db.Ptr("from Go"), AuthorNamesLastFirst: db.Ptr("from Go")}
-	if err := d.Insert(ctx, "books", book); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Insert(ctx, "libraryItems", item); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Insert(ctx, "books", book))
+	testassert.NoError(t, d.Insert(ctx, "libraryItems", item))
 	var got db.LibraryItem
-	if err := d.Get(ctx, &got, "SELECT * FROM libraryItems"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &got, "SELECT * FROM libraryItems"))
 	if db.Val(got.Title) != "from Go" || db.Val(got.TitleIgnorePrefix) != "from Go" || db.Val(got.AuthorNamesFirstLast) != "from Go" || db.Val(got.AuthorNamesLastFirst) != "from Go" {
 		t.Fatalf("Insert did not write the trigger columns: %+v", got)
 	}
@@ -284,16 +261,10 @@ func TestTriggerColumnsAreInsertOnly(t *testing.T) {
 	// The trigger fills the columns when the book changes, and a full Update of
 	// the item leaves them alone.
 	book.Title = db.Ptr("Renamed")
-	if err := d.Update(ctx, "books", book, "title"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Update(ctx, "books", book, "title"))
 	item.Title = db.Ptr("from Go again")
-	if err := d.Update(ctx, "libraryItems", item); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Get(ctx, &got, "SELECT * FROM libraryItems"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Update(ctx, "libraryItems", item))
+	testassert.NoError(t, d.Get(ctx, &got, "SELECT * FROM libraryItems"))
 	if db.Val(got.Title) != "Renamed" {
 		t.Fatalf("title = %q, want the trigger's copy", db.Val(got.Title))
 	}
@@ -364,9 +335,7 @@ func TestTxRecoversFromPoisonedCommit(t *testing.T) {
 			release:  release,
 		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer d.Close()
 
 	ctx := context.Background()
@@ -413,9 +382,7 @@ func TestQueryCancelDoesNotLockSubsequentTx(t *testing.T) {
 	ctx := context.Background()
 	for i := range 25 {
 		id := fmt.Sprintf("a-%02d", i)
-		if err := d.Insert(ctx, "authors", newAuthor(id, "Author "+id)); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, d.Insert(ctx, "authors", newAuthor(id, "Author "+id)))
 	}
 
 	// Repeatedly cancel SELECT queries at tight random intervals while running

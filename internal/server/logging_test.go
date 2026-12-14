@@ -14,6 +14,7 @@ import (
 	"monstrobook/internal/config"
 	"monstrobook/internal/logging"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 func TestApplyLoggingSettings(t *testing.T) {
@@ -38,26 +39,18 @@ func TestApplyLoggingSettings(t *testing.T) {
 func TestSetLogListenerDeliversLogEvents(t *testing.T) {
 	cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata"), JWTSecret: "test-secret"}
 	db, err := OpenDatabase(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer db.Close()
-	if err := insertTestRoot(db, cfg, "runtime-test", "password"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, insertTestRoot(db, cfg, "runtime-test", "password"))
 	manager, err := NewManager(db, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer manager.Close()
 	rt := manager.current.Load()
 	srv := httptest.NewServer(rt)
 	defer srv.Close()
 
 	socket := openSocket(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/socket.io/?EIO=4&transport=websocket", makeToken(t, "test-secret", `{"userId":"root-test","username":"runtime-test","type":"access","exp":4102444800}`))
-	if err := websocket.Message.Send(socket, `42["set_log_listener",2]`); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, websocket.Message.Send(socket, `42["set_log_listener",2]`))
 	// Log until the registration is in effect and the probe line arrives.
 	stop := make(chan struct{})
 	defer close(stop)
@@ -85,9 +78,7 @@ func TestSetLogListenerDeliversLogEvents(t *testing.T) {
 			t.Fatalf("log frame %q: %v", msg, err)
 		}
 		var entry map[string]any
-		if err := json.Unmarshal(frame[1], &entry); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, json.Unmarshal(frame[1], &entry))
 		if entry["message"] != "log listener probe" {
 			continue
 		}
@@ -101,17 +92,11 @@ func TestSetLogListenerDeliversLogEvents(t *testing.T) {
 func TestLoggerDataEndpointThroughRuntime(t *testing.T) {
 	cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata"), JWTSecret: "test-secret"}
 	db, err := OpenDatabase(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer db.Close()
-	if err := insertTestRoot(db, cfg, "runtime-test", "password"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, insertTestRoot(db, cfg, "runtime-test", "password"))
 	manager, err := NewManager(db, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer manager.Close()
 	rt := manager.current.Load()
 	logging.Info("logger-data marker")

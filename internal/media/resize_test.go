@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 func writeTestPNG(t *testing.T, path string, img image.Image) {
@@ -230,14 +232,10 @@ func TestResizeImageNative_FallbacksReturnFalse(t *testing.T) {
 	writeTestPNG(t, srcPNG, makeGradientNRGBA(64, 64, 255))
 
 	corruptFile := filepath.Join(dir, "corrupt.jpg")
-	if err := os.WriteFile(corruptFile, []byte("not an image"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(corruptFile, []byte("not an image"), 0o644))
 
 	webpInput := filepath.Join(dir, "in.webp")
-	if err := os.WriteFile(webpInput, []byte("RIFF\x00\x00\x00\x00WEBPVP8 "), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(webpInput, []byte("RIFF\x00\x00\x00\x00WEBPVP8 "), 0o644))
 
 	tests := []struct {
 		name   string

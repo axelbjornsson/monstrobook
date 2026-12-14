@@ -6,6 +6,7 @@ import (
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
+	"monstrobook/internal/testassert"
 )
 
 // seedMixed adds a podcast episode, an explicit book, a second library, and
@@ -118,9 +119,7 @@ func TestPortedWritesPersistAndEmit(t *testing.T) {
 		r.seedMixed()
 		mediaOrder := func() []string {
 			var ids []string
-			if err := r.db.Select(t.Context(), &ids, `SELECT mediaItemId FROM playlistMediaItems WHERE playlistId='list-read' ORDER BY "order"`); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, r.db.Select(t.Context(), &ids, `SELECT mediaItemId FROM playlistMediaItems WHERE playlistId='list-read' ORDER BY "order"`))
 			return ids
 		}
 		request := func(method, path, body string) {
@@ -177,9 +176,7 @@ func TestPortedWritesPersistAndEmit(t *testing.T) {
 			BookID string `db:"bookId"`
 			Order  int    `db:"order"`
 		}
-		if err := r.db.Select(t.Context(), &rows, `SELECT bookId, "order" FROM collectionBooks WHERE collectionId='collection-read' ORDER BY "order"`); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, r.db.Select(t.Context(), &rows, `SELECT bookId, "order" FROM collectionBooks WHERE collectionId='collection-read' ORDER BY "order"`))
 		if len(rows) != 2 || rows[0].BookID != "book-1" || rows[0].Order != 1 || rows[1].BookID != "book-denied" || rows[1].Order != 2 {
 			t.Fatalf("entries = %+v", rows)
 		}
@@ -328,9 +325,7 @@ func TestPortedCreatePlaylistFromCollection(t *testing.T) {
 		MediaItemID string `db:"mediaItemId"`
 		Order       int    `db:"order"`
 	}
-	if err := r.db.Select(t.Context(), &rows, `SELECT mediaItemId, "order" FROM playlistMediaItems WHERE playlistId=? ORDER BY "order"`, body["id"]); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.db.Select(t.Context(), &rows, `SELECT mediaItemId, "order" FROM playlistMediaItems WHERE playlistId=? ORDER BY "order"`, body["id"]))
 	if len(rows) != 2 || rows[0].MediaItemID != "book-2" || rows[0].Order != 1 || rows[1].MediaItemID != "book-1" || rows[1].Order != 2 {
 		t.Errorf("persisted = %+v", rows)
 	}

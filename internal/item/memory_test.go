@@ -9,6 +9,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 )
 
 // memoryLibrary models one M4B with 100 chapters per book. It exercises stored
@@ -31,9 +32,7 @@ func memoryLibrary(t testing.TB) (*db.DB, []string) {
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return d, ids
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"monstrobook/internal/config"
 	"monstrobook/internal/db"
+	"monstrobook/internal/testassert"
 )
 
 // A metadata staging failure after the items directory has already been
@@ -23,19 +24,13 @@ func TestWaveGRestoreFailureRestoresStateAndLeavesNoSwapArtifacts(t *testing.T) 
 
 	for _, name := range []string{"items", "authors"} {
 		dir := filepath.Join(cfg.MetadataPath, name)
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "state.txt"), []byte("stable "+name), 0644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(dir, 0755))
+		testassert.NoError(t, os.WriteFile(filepath.Join(dir, "state.txt"), []byte("stable "+name), 0644))
 	}
 
 	backupDB := createSnapshot(t, config.Config{ConfigPath: filepath.Join(t.TempDir(), "backup-config"), MetadataPath: filepath.Join(t.TempDir(), "backup-metadata")}, "rejected-user", "shelf-rejected")
 	stagedItems, stagedAuthors := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(stagedItems, "state.txt"), []byte("replacement"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(stagedItems, "state.txt"), []byte("replacement"), 0644))
 	if err := os.Symlink(t.TempDir(), filepath.Join(stagedAuthors, "unsafe")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
@@ -66,7 +61,5 @@ func TestWaveGRestoreFailureRestoresStateAndLeavesNoSwapArtifacts(t *testing.T) 
 	if err != nil {
 		t.Fatalf("reopen restored database: %v", err)
 	}
-	if err := check.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, check.Close())
 }

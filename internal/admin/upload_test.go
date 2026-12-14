@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 func TestUploadRejectsEmptySanitizedTitleAndWritesAtomically(t *testing.T) {
@@ -28,9 +30,7 @@ func TestUploadRejectsEmptySanitizedTitleAndWritesAtomically(t *testing.T) {
 	}
 	bookDir := filepath.Join(root, "Atomic Book")
 	entries, err := os.ReadDir(bookDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if len(entries) != 1 || entries[0].Name() != "track.mp3" {
 		t.Fatalf("entries = %v, want only [track.mp3]", entries)
 	}
@@ -39,16 +39,12 @@ func TestUploadRejectsEmptySanitizedTitleAndWritesAtomically(t *testing.T) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	part, err := mw.CreateFormFile("file", "bad.mp3")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	_, _ = part.Write([]byte("data"))
 	_ = mw.Close()
 	req := httptest.NewRequest("POST", "/api/upload", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	if err := req.ParseMultipartForm(1 << 20); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, req.ParseMultipartForm(1<<20))
 	defer func() { _ = req.MultipartForm.RemoveAll() }()
 	hdr := req.MultipartForm.File["file"][0]
 

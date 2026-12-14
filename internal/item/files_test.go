@@ -14,6 +14,7 @@ import (
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 var (
@@ -107,9 +108,7 @@ func TestDownloadItemStreamsAZipOfTheFolder(t *testing.T) {
 		t.Fatalf("zip: %d %v", rec.Code, rec.Header())
 	}
 	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var names []string
 	for _, f := range zr.File {
 		names = append(names, f.Name)
@@ -126,9 +125,7 @@ func TestDownloadItemStreamsAZipOfTheFolder(t *testing.T) {
 	if rec := r.request(otherLibUser, "GET", "/api/items/i1/download", "", ""); rec.Code != 403 {
 		t.Fatalf("other library: %d", rec.Code)
 	}
-	if err := os.RemoveAll(book); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.RemoveAll(book))
 	if rec := r.request(uploaderUser, "GET", "/api/items/i1/download", "", ""); rec.Code != 404 {
 		t.Fatalf("missing folder: %d", rec.Code)
 	}
@@ -168,9 +165,7 @@ func coverForm(t *testing.T, filename, content string) (string, string) {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	part, err := form.CreateFormFile("cover", filename)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	_, _ = part.Write([]byte(content))
 	_ = form.Close()
 	return form.FormDataContentType(), body.String()
@@ -606,9 +601,7 @@ func TestContentPermissionsAndSingleFileDownloadBoundary(t *testing.T) {
 	// Directory download inside library folder must skip symlinks.
 	inLibDir := filepath.Join(dir, "book-dir")
 	mustWrite(t, filepath.Join(inLibDir, "track.mp3"), "audio")
-	if err := os.Symlink(outside, filepath.Join(inLibDir, "leak.mp3")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.Symlink(outside, filepath.Join(inLibDir, "leak.mp3")))
 	r.exec(`UPDATE libraryItems SET isFile=0, path=?, relPath='book-dir' WHERE id='i1'`, inLibDir)
 	rec := r.request(allowed, "GET", "/api/items/i1/download", "", "")
 	if rec.Code != 200 {
@@ -716,9 +709,7 @@ func TestDeleteFileClearsCoverAndInvalidatesFilters(t *testing.T) {
 		t.Fatalf("delete audio file: %d %s", rec.Code, rec.Body)
 	}
 	fd, err := r.filters.Get(t.Context(), r.d, "l1", "book")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if fd.NumIssues != 1 {
 		t.Errorf("NumIssues after deleteFile = %d, want 1", fd.NumIssues)
 	}
@@ -749,9 +740,7 @@ func TestUpdateEbookStatusInvalidatesFilters(t *testing.T) {
 	r.exec(`UPDATE books SET audioFiles='[]', ebookFile=NULL WHERE id='b1'`)
 	r.exec(`UPDATE libraryItems SET isMissing=1, libraryFiles=? WHERE id='i1'`, fmt.Sprintf(`[{"ino":"eb1","isSupplementary":true,"metadata":{"filename":"book.epub","ext":".epub","path":%q,"relPath":"book.epub","size":1}}]`, epub))
 	fdBefore, err := r.filters.Get(t.Context(), r.d, "l1", "book")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if fdBefore.NumIssues != 1 {
 		t.Fatalf("NumIssues before = %d, want 1", fdBefore.NumIssues)
 	}
@@ -759,9 +748,7 @@ func TestUpdateEbookStatusInvalidatesFilters(t *testing.T) {
 		t.Fatalf("updateEbookStatus: %d %s", rec.Code, rec.Body)
 	}
 	fdAfter, err := r.filters.Get(t.Context(), r.d, "l1", "book")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if fdAfter.NumIssues != 0 {
 		t.Fatalf("NumIssues after = %d, want 0 (cache must be invalidated)", fdAfter.NumIssues)
 	}

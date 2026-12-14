@@ -11,6 +11,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 )
 
 const stamp = "2024-01-02 03:04:05.000 +00:00"
@@ -38,9 +39,7 @@ func addBook(t *testing.T, d *db.DB, id, tags, genres, narrators, publisher, yea
 func get(t *testing.T, c *Cache, d *db.DB, library, mediaType string) Data {
 	t.Helper()
 	data, err := c.Get(context.Background(), d, library, mediaType)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return data
 }
 
@@ -73,13 +72,9 @@ func TestBookLibraryMenus(t *testing.T) {
 
 func TestEmptyLibraryEncodesEmptyLists(t *testing.T) {
 	raw, err := json.Marshal(get(t, NewCache(), newDB(t), "l1", "book"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &doc))
 	for _, field := range []string{"authors", "series", "genres", "tags", "narrators", "languages", "publishers", "publishedDecades"} {
 		if list, ok := doc[field].([]any); !ok || len(list) != 0 {
 			t.Errorf("%s = %v, clients need []", field, doc[field])
@@ -219,9 +214,7 @@ func TestConcurrentMiss(t *testing.T) {
 		newcomer = start(ctx)
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	a, b := <-survivor, <-newcomer
 	if a.err != nil || b.err != nil || !reflect.DeepEqual(a.data, b.data) {
 		t.Errorf("inconsistent results: %+v %+v", a, b)
@@ -251,12 +244,8 @@ func TestInvalidateDuringRebuild(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
+	testassert.NoError(t, <-done)
 	addBook(t, d, "b1", `["new"]`, `[]`, `[]`, "P", "2000", "en", false)
 	if got := get(t, c, d, "l1", "book"); got.BookCount != 1 {
 		t.Fatal("invalidated rebuild populated the cache")

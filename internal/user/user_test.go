@@ -17,6 +17,7 @@ import (
 	"monstrobook/internal/playback"
 	"monstrobook/internal/realtime"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 const (
@@ -50,13 +51,9 @@ func newRig(t *testing.T) *rig {
 	})
 	cfg := config.Config{JWTSecret: "user-test-secret"}
 	st, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	a, err := auth.New(d, st, emit, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	New(d, a, st, emit, playback.New(d, st, cfg, emit), Deps{
 		UserChanged: func(context.Context, string) error { return nil },
 		UsersOnline: func() []realtime.OnlineUser { return []realtime.OnlineUser{{ID: "u1"}} },
@@ -66,9 +63,7 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) id(username string) string {
 	var id string
-	if err := r.db.Get(context.Background(), &id, `SELECT id FROM users WHERE username = ?`, username); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, r.db.Get(context.Background(), &id, `SELECT id FROM users WHERE username = ?`, username))
 	return id
 }
 
@@ -77,9 +72,7 @@ func (r *rig) do(as, method, path, body string) (int, map[string]any) {
 	r.t.Helper()
 	req := httptest.NewRequest(method, strings.ReplaceAll(path, "{self}", r.id(as)), strings.NewReader(body))
 	var row db.User
-	if err := r.db.Get(req.Context(), &row, `SELECT * FROM users WHERE id = ?`, r.id(as)); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, r.db.Get(req.Context(), &row, `SELECT * FROM users WHERE id = ?`, r.id(as)))
 	w := httptest.NewRecorder()
 	r.mux.ServeHTTP(w, req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(row))))
 	var doc map[string]any
@@ -211,9 +204,7 @@ func TestDeleteUserDetachesSessionsAndRemovesPlaylists(t *testing.T) {
 		`SELECT COUNT(*) FROM playbackSessions WHERE userId IS NOT NULL`: &owned,
 		`SELECT COUNT(*) FROM playbackSessions WHERE userId IS NULL`:     &orphans,
 	} {
-		if err := r.db.Get(context.Background(), dest, query); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, r.db.Get(context.Background(), dest, query))
 	}
 	if playlists != 0 || owned != 0 || orphans != 7 {
 		t.Errorf("playlists %d owned %d orphans %d", playlists, owned, orphans)
@@ -412,16 +403,12 @@ func TestChangePasswordSetsRefreshCookieAndNullsGraceColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash, err := auth.HashPassword("shelf")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if _, err := r.db.Exec(context.Background(), `UPDATE users SET pash = ? WHERE id = ?`, hash, listenerID); err != nil {
 		t.Fatal(err)
 	}
 	var row db.User
-	if err := r.db.Get(context.Background(), &row, `SELECT * FROM users WHERE id = ?`, listenerID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.db.Get(context.Background(), &row, `SELECT * FROM users WHERE id = ?`, listenerID))
 	req := httptest.NewRequest("PATCH", "/api/me/password", strings.NewReader(`{"password":"shelf","newPassword":"new-shelf"}`))
 	req.Header.Set("x-refresh-token", "tok-1")
 	w := httptest.NewRecorder()
@@ -472,9 +459,7 @@ func TestChangePasswordRollsBackOnSessionInvalidationFailure(t *testing.T) {
 	r := newRig(t)
 	listenerID := r.id("trial-listener")
 	hash, err := auth.HashPassword("shelf")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if _, err := r.db.Exec(context.Background(), `UPDATE users SET pash = ? WHERE id = ?`, hash, listenerID); err != nil {
 		t.Fatal(err)
 	}
@@ -490,9 +475,7 @@ func TestChangePasswordRollsBackOnSessionInvalidationFailure(t *testing.T) {
 		t.Fatalf("status = %d, want 500", code)
 	}
 	var gotPash string
-	if err := r.db.Get(context.Background(), &gotPash, `SELECT pash FROM users WHERE id = ?`, listenerID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.db.Get(context.Background(), &gotPash, `SELECT pash FROM users WHERE id = ?`, listenerID))
 	if gotPash != hash {
 		t.Fatal("password update was not rolled back when InvalidateUserSessions failed")
 	}
@@ -505,13 +488,9 @@ func TestUpdateUserAtomicityAndUserChanged(t *testing.T) {
 		emit := events.Emitter(func(string, string, any) {})
 		cfg := config.Config{JWTSecret: "user-test-secret"}
 		st, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		a, err := auth.New(d, st, emit, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		mux := http.NewServeMux()
 		New(d, a, st, emit, playback.New(d, st, cfg, emit), Deps{
 			UserChanged: func(context.Context, string) error {
@@ -522,12 +501,8 @@ func TestUpdateUserAtomicityAndUserChanged(t *testing.T) {
 		}).Routes(mux)
 
 		var root, listener db.User
-		if err := d.Get(context.Background(), &root, `SELECT * FROM users WHERE username = 'trial-root'`); err != nil {
-			t.Fatal(err)
-		}
-		if err := d.Get(context.Background(), &listener, `SELECT * FROM users WHERE username = 'trial-listener'`); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, d.Get(context.Background(), &root, `SELECT * FROM users WHERE username = 'trial-root'`))
+		testassert.NoError(t, d.Get(context.Background(), &listener, `SELECT * FROM users WHERE username = 'trial-listener'`))
 		if _, err := d.Exec(context.Background(), `INSERT INTO sessions (id, refreshToken, expiresAt, createdAt, updatedAt, userId)
 			VALUES ('s-1', 'tok-1', '2099-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00', ?)`, listener.ID); err != nil {
 			t.Fatal(err)
@@ -543,9 +518,7 @@ func TestUpdateUserAtomicityAndUserChanged(t *testing.T) {
 			t.Fatalf("status = %d, want 500", w.Code)
 		}
 		var gotUsername string
-		if err := d.Get(context.Background(), &gotUsername, `SELECT username FROM users WHERE id = ?`, listener.ID); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, d.Get(context.Background(), &gotUsername, `SELECT username FROM users WHERE id = ?`, listener.ID))
 		if gotUsername != "trial-listener" {
 			t.Fatalf("username = %q, want trial-listener (rolled back)", gotUsername)
 		}
@@ -560,13 +533,9 @@ func TestUpdateUserAtomicityAndUserChanged(t *testing.T) {
 		emit := events.Emitter(func(string, string, any) {})
 		cfg := config.Config{JWTSecret: "user-test-secret"}
 		st, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		a, err := auth.New(d, st, emit, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		mux := http.NewServeMux()
 		New(d, a, st, emit, playback.New(d, st, cfg, emit), Deps{
 			UserChanged: func(_ context.Context, id string) error {
@@ -577,12 +546,8 @@ func TestUpdateUserAtomicityAndUserChanged(t *testing.T) {
 		}).Routes(mux)
 
 		var root, listener db.User
-		if err := d.Get(context.Background(), &root, `SELECT * FROM users WHERE username = 'trial-root'`); err != nil {
-			t.Fatal(err)
-		}
-		if err := d.Get(context.Background(), &listener, `SELECT * FROM users WHERE username = 'trial-listener'`); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, d.Get(context.Background(), &root, `SELECT * FROM users WHERE username = 'trial-root'`))
+		testassert.NoError(t, d.Get(context.Background(), &listener, `SELECT * FROM users WHERE username = 'trial-listener'`))
 		req := httptest.NewRequest("PATCH", "/api/users/"+listener.ID, strings.NewReader(`{"isActive":false}`))
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(root))))

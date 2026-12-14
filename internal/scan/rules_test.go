@@ -11,6 +11,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/media"
+	"monstrobook/internal/testassert"
 )
 
 func i64(n int64) *int64 { return &n }
@@ -231,13 +232,9 @@ func sidecars(t *testing.T, files map[string]string) (dir string, entries []file
 	dir = t.TempDir()
 	for name, body := range files {
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(path, []byte(body), 0o644))
 		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		entries = append(entries, fileEntry{path: path, rel: name, info: info})
 	}
 	return dir, entries
@@ -509,17 +506,11 @@ func TestWalkFilesIgnoreRules(t *testing.T) {
 	root := t.TempDir()
 	for _, rel := range []string{"a.mp3", "b.mp3.tmp", ".hidden/c.mp3", "@eaDir/d.mp3", "sub/e.mp3", "skip/.ignore", "skip/f.mp3", "skip/deep/g.mp3"} {
 		path := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		testassert.NoError(t, os.WriteFile(path, []byte("x"), 0o644))
 	}
 	files, err := walkFiles(context.Background(), root, func(rel string) bool { return media.IsAudio(filepath.Ext(rel)) })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var got []string
 	for _, f := range files {
 		got = append(got, f.rel)
@@ -533,13 +524,9 @@ func TestDiffFiles(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) fileEntry {
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(path, []byte(body), 0o644))
 		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		return fileEntry{path: path, rel: name, info: info}
 	}
 	a, b, c, cover := write("a.mp3", "a"), write("b.mp3", "b"), write("c.epub", "c"), write("cover.jpg", "j")

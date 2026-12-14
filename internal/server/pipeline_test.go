@@ -13,6 +13,7 @@ import (
 	"monstrobook/internal/config"
 	"monstrobook/internal/logging"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 // newPipelineManager is a manager over a fresh install with one root user,
@@ -21,12 +22,8 @@ func newPipelineManager(t *testing.T) (*Manager, string) {
 	t.Helper()
 	client := t.TempDir()
 	for name, body := range map[string]string{"index.html": "<!doctype html>", "js/app.js": "console.log(1)"} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(client, name)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(client, name), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(client, name)), 0o755))
+		testassert.NoError(t, os.WriteFile(filepath.Join(client, name), []byte(body), 0o644))
 	}
 	cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata"), RouterBasePath: "/audiobookshelf", ClientPath: client, JWTSecret: "test-secret"}
 	manager, _ := newTestManager(t, cfg, "pipeline-user", "password")

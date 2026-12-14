@@ -7,6 +7,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 )
 
 const stamp = "2024-01-02 03:04:05.000 +00:00"
@@ -14,17 +15,13 @@ const stamp = "2024-01-02 03:04:05.000 +00:00"
 func seedBook(t *testing.T, d *db.DB, id string, explicit int, tags string) {
 	t.Helper()
 	_, err := d.Exec(t.Context(), fmt.Sprintf(`INSERT INTO books (id,title,explicit,abridged,duration,tags,genres,narrators,audioFiles,chapters,createdAt,updatedAt) VALUES (?,?,?,0,1,?,'[]','[]','[]','[]','%s','%s')`, stamp, stamp), id, id, explicit, tags)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 }
 
 func seedItem(t *testing.T, d *db.DB, id, mediaType, mediaID, libraryID string) {
 	t.Helper()
 	_, err := d.Exec(t.Context(), fmt.Sprintf(`INSERT INTO libraryItems (id,path,relPath,mediaId,mediaType,isFile,isMissing,isInvalid,size,libraryFiles,createdAt,updatedAt,libraryId) VALUES (?,?,?,?,?,0,0,0,1,'[]','%s','%s',?)`, stamp, stamp), id, "/"+id, id, mediaID, mediaType, libraryID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 }
 
 func TestMediaClauseFiltersRows(t *testing.T) {
@@ -61,9 +58,7 @@ func TestMediaClauseFiltersRows(t *testing.T) {
 		// The clause selects exactly what CanAccessContent admits.
 		for _, id := range []string{"plain", "tagX", "tagXY", "tagY", "explicitX", "explicitPlain"} {
 			var tags db.JSON[[]string]
-			if err := d.Get(t.Context(), &tags, `SELECT tags FROM books WHERE id=?`, id); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, d.Get(t.Context(), &tags, `SELECT tags FROM books WHERE id=?`, id))
 			allowed := principal("user", tc.active, tc.perms).CanAccessContent(id[:min(len(id), 8)] == "explicit", tags.V)
 			if allowed != slices.Contains(got, id) {
 				t.Errorf("%s: %s allowed=%v but clause selects=%v", tc.name, id, allowed, slices.Contains(got, id))

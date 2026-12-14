@@ -11,6 +11,7 @@ import (
 
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/testassert"
 )
 
 const wantMillis = int64(1704067200123)
@@ -87,9 +88,7 @@ func TestTimeJSON(t *testing.T) {
 		t.Fatalf("Marshal = %s, %v", data, err)
 	}
 	var got struct{ A, B, C db.Time }
-	if err := json.Unmarshal([]byte(`{"A":1704067200123,"B":null,"C":1.5}`), &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal([]byte(`{"A":1704067200123,"B":null,"C":1.5}`), &got))
 	if got.A.Millis() != wantMillis || !got.B.IsZero() || got.C.Millis() != 1 {
 		t.Fatalf("Unmarshal = %+v", got)
 	}
@@ -160,9 +159,7 @@ func TestJSONScan(t *testing.T) {
 func TestJSONKeepsUndecodableText(t *testing.T) {
 	for _, stored := range []string{"[not json", `[{"exclude":1}]`, `{"a":1}`} {
 		var j db.JSON[[]string]
-		if err := j.Scan(stored); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, j.Scan(stored))
 		if got, err := j.Value(); err != nil || got != stored {
 			t.Fatalf("Value() of unread %q = %#v, %v; want it unchanged", stored, got, err)
 		}
@@ -223,24 +220,18 @@ func TestJSONIsStoredAsText(t *testing.T) {
 		Permissions: db.JSON[db.Permissions]{V: db.Permissions{Download: true}},
 		Bookmarks:   db.JSON[[]db.Bookmark]{V: []db.Bookmark{{LibraryItemID: "li", Time: 1.5, Title: "t", CreatedAt: 9}}},
 	}
-	if err := d.Insert(ctx, "users", user); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Insert(ctx, "users", user))
 	var types struct {
 		Permissions string `db:"permissions"`
 		Bookmarks   string `db:"bookmarks"`
 		ExtraData   string `db:"extraData"`
 	}
-	if err := d.Get(ctx, &types, "SELECT typeof(permissions) AS permissions, typeof(bookmarks) AS bookmarks, typeof(extraData) AS extraData FROM users"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &types, "SELECT typeof(permissions) AS permissions, typeof(bookmarks) AS bookmarks, typeof(extraData) AS extraData FROM users"))
 	if types.Permissions != "text" || types.Bookmarks != "text" || types.ExtraData != "null" {
 		t.Fatalf("storage types = %+v", types)
 	}
 	var got db.User
-	if err := d.Get(ctx, &got, "SELECT * FROM users WHERE id = ?", "u1"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(ctx, &got, "SELECT * FROM users WHERE id = ?", "u1"))
 	if !reflect.DeepEqual(got, user) {
 		t.Fatalf("read back %+v, want %+v", got, user)
 	}

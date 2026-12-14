@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"monstrobook/internal/testassert"
 )
 
 func TestLoadRouterBasePathAndPort(t *testing.T) {
@@ -31,9 +33,7 @@ func TestLoadRouterBasePathAndPort(t *testing.T) {
 			} else {
 				// t.Setenv registers the restore; Unsetenv then makes it absent.
 				t.Setenv("ROUTER_BASE_PATH", "")
-				if err := os.Unsetenv("ROUTER_BASE_PATH"); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoError(t, os.Unsetenv("ROUTER_BASE_PATH"))
 			}
 			cfg, err := LoadArgs(nil)
 			if tc.wantErr {
@@ -42,9 +42,7 @@ func TestLoadRouterBasePathAndPort(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, err)
 			if cfg.RouterBasePath != tc.wantBase || cfg.Port != tc.wantPort {
 				t.Fatalf("Load() base=%q port=%d, want base=%q port=%d", cfg.RouterBasePath, cfg.Port, tc.wantBase, tc.wantPort)
 			}
@@ -72,9 +70,7 @@ func TestLoadArgsOverridesEnvironment(t *testing.T) {
 	t.Setenv("HOST", "127.0.0.1")
 	t.Setenv("SOURCE", "env-source")
 	cfg, err := LoadArgs([]string{"-c", "/cli/config", "--metadata=/cli/metadata", "-p", "4555", "--host", "0.0.0.0", "-s", "cli-source"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if cfg.ConfigPath != "/cli/config" || cfg.MetadataPath != "/cli/metadata" || cfg.Port != 4555 || cfg.Host != "0.0.0.0" || cfg.Source != "cli-source" {
 		t.Fatalf("unexpected CLI config: %#v", cfg)
 	}
@@ -114,9 +110,7 @@ func TestLoadPodcastFeedTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PODCAST_DOWNLOAD_TIMEOUT", tc.val)
 			cfg, err := LoadArgs(nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, err)
 			if cfg.PodcastFeedTimeout != tc.want {
 				t.Fatalf("PodcastFeedTimeout = %v, want %v", cfg.PodcastFeedTimeout, tc.want)
 			}
@@ -187,13 +181,9 @@ func TestClientProxyURL(t *testing.T) {
 	t.Run("valid with and without router base path", func(t *testing.T) {
 		t.Setenv("ABS_GO_CLIENT_PROXY_URL", " http://localhost:3000 ")
 		t.Setenv("ROUTER_BASE_PATH", "")
-		if err := os.Unsetenv("ROUTER_BASE_PATH"); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.Unsetenv("ROUTER_BASE_PATH"))
 		cfg, err := LoadArgs(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		if cfg.ClientProxyURL != "http://localhost:3000" || cfg.ClientProxyBasePath != "" {
 			t.Fatalf("got url=%q base=%q", cfg.ClientProxyURL, cfg.ClientProxyBasePath)
 		}
@@ -201,9 +191,7 @@ func TestClientProxyURL(t *testing.T) {
 		t.Setenv("ABS_GO_CLIENT_PROXY_URL", "https://ui.example.com")
 		t.Setenv("ROUTER_BASE_PATH", "/abs")
 		cfg, err = LoadArgs(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		if cfg.ClientProxyURL != "https://ui.example.com" || cfg.ClientProxyBasePath != "/abs" {
 			t.Fatalf("got url=%q base=%q", cfg.ClientProxyURL, cfg.ClientProxyBasePath)
 		}

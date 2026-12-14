@@ -23,6 +23,7 @@ import (
 	"monstrobook/internal/filterdata"
 	"monstrobook/internal/item"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 type rig struct {
@@ -40,9 +41,7 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	r := &rig{t: t, d: dbtest.Fixture(t), mux: http.NewServeMux()}
 	store, err := settings.NewStore(context.Background(), r.d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	filters := filterdata.NewCache()
 	emit := func(_, name string, _ any) { r.mu.Lock(); r.names = append(r.names, name); r.mu.Unlock() }
 	items := item.New(r.d, store, emit, item.Deps{Filters: filters, CoverCacheDir: t.TempDir(), ItemMetadataDir: t.TempDir()})
@@ -72,9 +71,7 @@ func (r *rig) do(method, target, body, who string) *httptest.ResponseRecorder {
 
 func (r *rig) count(query string, args ...any) int {
 	var n int
-	if err := r.d.Get(context.Background(), &n, query, args...); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoError(r.t, r.d.Get(context.Background(), &n, query, args...))
 	return n
 }
 
@@ -194,9 +191,7 @@ func TestListWithStatsReturnsCompactShape(t *testing.T) {
 			Stats map[string]any `json:"stats"`
 		} `json:"libraries"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
 	if len(payload.Libraries) == 0 {
 		t.Fatal("expected libraries")
 	}
@@ -300,9 +295,7 @@ func TestDeleteLibraryRollsBackItemRows(t *testing.T) {
 func TestMatchAllCloseCancelsWaitsAndEmitsTaskFinished(t *testing.T) {
 	d := dbtest.Fixture(t)
 	store, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	filters := filterdata.NewCache()
 	var (
 		mu       sync.Mutex
@@ -386,9 +379,7 @@ func TestMatchAllCloseCancelsWaitsAndEmitsTaskFinished(t *testing.T) {
 func TestMatchAllFailureEmitsTaskFinished(t *testing.T) {
 	d := dbtest.Fixture(t)
 	store, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	filters := filterdata.NewCache()
 	var (
 		mu       sync.Mutex
@@ -411,9 +402,7 @@ func TestMatchAllFailureEmitsTaskFinished(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var lib db.Library
-	if err := d.Get(context.Background(), &lib, `SELECT * FROM libraries WHERE id = ?`, bookLib); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(context.Background(), &lib, `SELECT * FROM libraries WHERE id = ?`, bookLib))
 	h.matchLibraryItems(ctx, Scope{Library: lib, User: auth.NewPrincipal(users["root"].row)})
 
 	mu.Lock()
@@ -443,9 +432,7 @@ func TestAuthorsPagedAndUnpaged(t *testing.T) {
 	var unpaged struct {
 		Authors []authorEntry `json:"authors"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &unpaged); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &unpaged))
 	if len(unpaged.Authors) != 4 {
 		t.Fatalf("unpaged count = %d, want 4", len(unpaged.Authors))
 	}
@@ -464,9 +451,7 @@ func TestAuthorsPagedAndUnpaged(t *testing.T) {
 			Page    int           `json:"page"`
 			SortBy  string        `json:"sortBy"`
 		}
-		if err := json.Unmarshal(pw.Body.Bytes(), &paged); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, json.Unmarshal(pw.Body.Bytes(), &paged))
 		if paged.Total != 4 || paged.Limit != 2 || paged.Page != page || paged.SortBy != "name" || len(paged.Results) != 2 {
 			t.Fatalf("page %d: %+v", page, paged)
 		}
@@ -486,9 +471,7 @@ func TestAuthorsPagedAndUnpaged(t *testing.T) {
 		Total    int           `json:"total"`
 		SortDesc bool          `json:"sortDesc"`
 	}
-	if err := json.Unmarshal(pw.Body.Bytes(), &emptyPage); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(pw.Body.Bytes(), &emptyPage))
 	if emptyPage.Total != 3 || !emptyPage.SortDesc || emptyPage.Results == nil || len(emptyPage.Results) != 0 {
 		t.Fatalf("emptyPage = %+v", emptyPage)
 	}
@@ -500,9 +483,7 @@ func TestNarratorsDedupeAndSort(t *testing.T) {
 
 	// Fetch existing books in bookLib and assign 0, 1, 2 (dup/empty), and 3+ narrators + natural/case ties.
 	var bookIDs []string
-	if err := r.d.Select(ctx, &bookIDs, `SELECT b.id FROM books b JOIN libraryItems li ON li.mediaId=b.id WHERE li.libraryId=? ORDER BY b.rowid`, bookLib); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Select(ctx, &bookIDs, `SELECT b.id FROM books b JOIN libraryItems li ON li.mediaId=b.id WHERE li.libraryId=? ORDER BY b.rowid`, bookLib))
 	if len(bookIDs) < 5 {
 		t.Fatalf("expected at least 5 books in fixture, got %d", len(bookIDs))
 	}
@@ -533,9 +514,7 @@ func TestNarratorsDedupeAndSort(t *testing.T) {
 			NumBooks int    `json:"numBooks"`
 		} `json:"narrators"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 	type wantEntry struct {
 		name string
 		n    int
@@ -629,17 +608,13 @@ func TestBookStatsChunkedAndEmpty(t *testing.T) {
 	var emptyLib struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &emptyLib); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &emptyLib))
 	ew := r.do("GET", "/api/libraries/"+emptyLib.ID+"/stats", "", "root")
 	if ew.Code != 200 {
 		t.Fatalf("empty stats: %d %s", ew.Code, ew.Body)
 	}
 	var emptyStats BookStats
-	if err := json.Unmarshal(ew.Body.Bytes(), &emptyStats); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(ew.Body.Bytes(), &emptyStats))
 	if emptyStats.TotalItems != 0 || emptyStats.NumAudioTracks != 0 ||
 		emptyStats.GenresWithCount == nil || emptyStats.LongestItems == nil ||
 		emptyStats.LargestItems == nil || emptyStats.AuthorsWithCount == nil {
@@ -696,9 +671,7 @@ func TestBookStatsChunkedAndEmpty(t *testing.T) {
 		t.Fatalf("bulk stats: %d %s", sw.Code, sw.Body)
 	}
 	var got BookStats
-	if err := json.Unmarshal(sw.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(sw.Body.Bytes(), &got))
 	if got.TotalItems != totalBooks {
 		t.Fatalf("TotalItems = %d, want %d", got.TotalItems, totalBooks)
 	}
@@ -735,19 +708,11 @@ func TestLibraryDownloadEnforcesRootsAndSkipsSymlinks(t *testing.T) {
 	r := newRig(t)
 	libDir := t.TempDir()
 	bookDir := filepath.Join(libDir, "book-a")
-	if err := os.MkdirAll(bookDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bookDir, "ch1.mp3"), []byte("audio"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(bookDir, 0o755))
+	testassert.NoError(t, os.WriteFile(filepath.Join(bookDir, "ch1.mp3"), []byte("audio"), 0o600))
 	outside := filepath.Join(t.TempDir(), "secret.txt")
-	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(bookDir, "leak.txt")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(outside, []byte("secret"), 0o600))
+	testassert.NoError(t, os.Symlink(outside, filepath.Join(bookDir, "leak.txt")))
 
 	var itemIDs []string
 	if err := r.d.Select(context.Background(), &itemIDs, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 2`, bookLib); err != nil || len(itemIDs) < 2 {
@@ -800,9 +765,7 @@ func TestMediaTypeValidationAndFolderRemovalTransaction(t *testing.T) {
 	var created struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
 	if w := r.do("PATCH", "/api/libraries/"+created.ID, `{"mediaType":"podcast"}`, "root"); w.Code != 200 {
 		t.Fatalf("change empty library mediaType: %d %s", w.Code, w.Body)
 	}
@@ -833,21 +796,13 @@ func TestDeleteLibraryCleansPolymorphicFeedsAndAuthorImages(t *testing.T) {
 	authorImg := filepath.Join(t.TempDir(), "author.jpg")
 
 	var authorID, seriesID, colID string
-	if err := r.d.Get(context.Background(), &authorID, `SELECT id FROM authors WHERE libraryId = ? LIMIT 1`, bookLib); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.d.Get(context.Background(), &seriesID, `SELECT id FROM series WHERE libraryId = ? LIMIT 1`, bookLib); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &authorID, `SELECT id FROM authors WHERE libraryId = ? LIMIT 1`, bookLib))
+	testassert.NoError(t, r.d.Get(context.Background(), &seriesID, `SELECT id FROM series WHERE libraryId = ? LIMIT 1`, bookLib))
 	colID = "col-del-lib"
 	now := "2024-01-01 00:00:00.000 +00:00"
 	cachedImg := filepath.Join(imageCache, authorID+"_400.jpeg")
-	if err := os.WriteFile(authorImg, []byte("img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cachedImg, []byte("cache"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(authorImg, []byte("img"), 0o600))
+	testassert.NoError(t, os.WriteFile(cachedImg, []byte("cache"), 0o600))
 	for _, stmt := range []struct {
 		q    string
 		args []any
@@ -911,9 +866,7 @@ func TestRemoveIssuesSweepsAndInvalidatesOnPartialFailure(t *testing.T) {
 		t.Errorf("orphaned author from first deleted issue was not swept")
 	}
 	fd, err := r.h.deps.Filters.Get(context.Background(), r.d, bookLib, "book")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if fd.NumIssues != 1 {
 		t.Errorf("NumIssues after partial removeIssues = %d, want 1 (cache must be invalidated)", fd.NumIssues)
 	}
@@ -928,12 +881,8 @@ func TestRemoveMetadataEnforcesRootsAndPrunesLibraryFiles(t *testing.T) {
 	insideAudio := filepath.Join(bookDir, "01.mp3")
 	outsideMeta := filepath.Join(outsideDir, "metadata.json")
 	for _, f := range []string{insideMeta, insideAudio, outsideMeta} {
-		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(filepath.Dir(f), 0o755))
+		testassert.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
 	}
 	var itemIDs []string
 	if err := r.d.Select(context.Background(), &itemIDs, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 2`, bookLib); err != nil || len(itemIDs) < 2 {
@@ -959,9 +908,7 @@ func TestRemoveMetadataEnforcesRootsAndPrunesLibraryFiles(t *testing.T) {
 		Found   int `json:"found"`
 		Removed int `json:"removed"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
 	if res.Found != 2 || res.Removed != 1 {
 		t.Fatalf("result = %+v, want found=2 removed=1", res)
 	}
@@ -972,9 +919,7 @@ func TestRemoveMetadataEnforcesRootsAndPrunesLibraryFiles(t *testing.T) {
 		t.Errorf("outside metadata.json was deleted: %v", err)
 	}
 	var gotFiles string
-	if err := r.d.Get(context.Background(), &gotFiles, `SELECT libraryFiles FROM libraryItems WHERE id = ?`, itemIDs[0]); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &gotFiles, `SELECT libraryFiles FROM libraryItems WHERE id = ?`, itemIDs[0]))
 	if strings.Contains(gotFiles, "metadata.json") || !strings.Contains(gotFiles, "01.mp3") {
 		t.Errorf("libraryFiles not pruned properly: %s", gotFiles)
 	}
@@ -983,9 +928,7 @@ func TestRemoveMetadataEnforcesRootsAndPrunesLibraryFiles(t *testing.T) {
 func TestEditNarratorBumpsItemUpdatedAtAndWritesMetadata(t *testing.T) {
 	d := dbtest.Fixture(t)
 	store, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	filters := filterdata.NewCache()
 	var touched []string
 	items := item.New(d, store, nil, item.Deps{
@@ -997,18 +940,12 @@ func TestEditNarratorBumpsItemUpdatedAtAndWritesMetadata(t *testing.T) {
 	h.Routes(mux)
 
 	var itemID, bookID, oldUpdated string
-	if err := d.Get(context.Background(), &itemID, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 1`, bookLib); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Get(context.Background(), &bookID, `SELECT mediaId FROM libraryItems WHERE id = ?`, itemID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(context.Background(), &itemID, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 1`, bookLib))
+	testassert.NoError(t, d.Get(context.Background(), &bookID, `SELECT mediaId FROM libraryItems WHERE id = ?`, itemID))
 	if _, err := d.Exec(context.Background(), `UPDATE books SET narrators = '["Old Voice"]' WHERE id = ?`, bookID); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Get(context.Background(), &oldUpdated, `SELECT updatedAt FROM libraryItems WHERE id = ?`, itemID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(context.Background(), &oldUpdated, `SELECT updatedAt FROM libraryItems WHERE id = ?`, itemID))
 
 	req := httptest.NewRequest("PATCH", "/api/libraries/"+bookLib+"/narrators/"+narratorID("Old Voice"), strings.NewReader(`{"name":"New Voice"}`))
 	req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(users["root"].row)))
@@ -1018,9 +955,7 @@ func TestEditNarratorBumpsItemUpdatedAtAndWritesMetadata(t *testing.T) {
 		t.Fatalf("rename narrator: %d %s", w.Code, w.Body)
 	}
 	var newUpdated string
-	if err := d.Get(context.Background(), &newUpdated, `SELECT updatedAt FROM libraryItems WHERE id = ?`, itemID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(context.Background(), &newUpdated, `SELECT updatedAt FROM libraryItems WHERE id = ?`, itemID))
 	if newUpdated == oldUpdated {
 		t.Errorf("libraryItems.updatedAt was not bumped (%q)", newUpdated)
 	}
@@ -1032,9 +967,7 @@ func TestEditNarratorBumpsItemUpdatedAtAndWritesMetadata(t *testing.T) {
 func TestLibraryEventsImplementEventLibraryID(t *testing.T) {
 	d := dbtest.Fixture(t)
 	store, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	filters := filterdata.NewCache()
 	type emitted struct {
 		name    string
@@ -1066,9 +999,7 @@ func TestLibraryEventsImplementEventLibraryID(t *testing.T) {
 	var res struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
 	if w := do("PATCH", "/api/libraries/"+res.ID, `{"name":"Scoped 2"}`); w.Code != 200 {
 		t.Fatalf("update %d %s", w.Code, w.Body)
 	}
@@ -1161,9 +1092,7 @@ func TestPodcastLibraryStats(t *testing.T) {
 	var lib struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &lib); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &lib))
 
 	now := "2024-01-01 00:00:00.000 +00:00"
 	for _, stmt := range []struct {
@@ -1184,9 +1113,7 @@ func TestPodcastLibraryStats(t *testing.T) {
 		t.Fatalf("podcast stats: %d %s", sw.Code, sw.Body)
 	}
 	var got Stats
-	if err := json.Unmarshal(sw.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(sw.Body.Bytes(), &got))
 	if got.TotalItems != 2 || got.TotalSize != 3500 || got.TotalDuration != 50 || got.NumAudioTracks != 3 || got.TotalGenres != 2 {
 		t.Fatalf("unexpected podcast stats: %+v", got)
 	}
@@ -1263,9 +1190,7 @@ func TestPodcastOPML(t *testing.T) {
 func TestLibraryDownloadAuthz(t *testing.T) {
 	r := newRig(t)
 	var itemID string
-	if err := r.d.Get(context.Background(), &itemID, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 1`, bookLib); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, r.d.Get(context.Background(), &itemID, `SELECT id FROM libraryItems WHERE libraryId = ? ORDER BY id LIMIT 1`, bookLib))
 
 	noDownload := db.User{ID: "u-nodl", Username: db.Ptr("nodl"), Type: db.Ptr("user"), IsActive: true,
 		Permissions: db.JSON[db.Permissions]{V: db.Permissions{AccessAllLibraries: true, AccessAllTags: true, AccessExplicitContent: true, Download: false}}}

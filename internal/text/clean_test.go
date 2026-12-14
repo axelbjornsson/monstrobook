@@ -14,6 +14,8 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+
+	"monstrobook/internal/testassert"
 )
 
 var sanitizeGolden = []struct{ in, want string }{
@@ -219,9 +221,7 @@ func TestSafeHTMLMeaningAcceptsEquivalentEntityAndBreakSyntax(t *testing.T) {
 func TestSafeHTMLMeaningRejectsChangedTextAndUnsafeMarkup(t *testing.T) {
 	expected := htmlMeaning{"text:one", "void:br", "text:two"}
 	changed, err := safeHTMLMeaning("one<br>three")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if equalStrings(changed, expected) {
 		t.Fatal("changed visible text matched the independent expected meaning")
 	}
@@ -240,9 +240,7 @@ func TestSafeHTMLMeaningRejectsChangedTextAndUnsafeMarkup(t *testing.T) {
 	// A literal script string is rendered as text; turning it into an element
 	// changes the DOM and must fail the same semantic/safety comparison.
 	literal, err := safeHTMLMeaning("&lt;script&gt;x&lt;/script&gt;")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if !equalStrings(literal, []string{"text:<script>x</script>"}) {
 		t.Fatalf("literal markup meaning = %#v", literal)
 	}

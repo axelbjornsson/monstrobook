@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 // testdata/lastfirst.json holds what upstream's nameToLastFirst
@@ -11,13 +13,9 @@ import (
 // running the pinned JavaScript over the key list.
 func TestToLastFirstMatchesUpstream(t *testing.T) {
 	raw, err := os.ReadFile("testdata/lastfirst.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var golden map[string]string
-	if err := json.Unmarshal(raw, &golden); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, json.Unmarshal(raw, &golden))
 	if len(golden) == 0 {
 		t.Fatal("empty fixture")
 	}

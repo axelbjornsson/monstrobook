@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"monstrobook/internal/testassert"
 )
 
 // Vectors captured from the old signers and from the TypeScript server's
@@ -42,9 +44,7 @@ func TestUpstreamAndGoVectorsVerify(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			claims, err := parse([]byte(vectorSecret), tc.token, vectorNow)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, err)
 			if claims.Type != tc.wantType || claims.ID != tc.wantJTI || claims.IssuedAt.Unix() != tc.wantIat {
 				t.Fatalf("claims = %+v", claims)
 			}

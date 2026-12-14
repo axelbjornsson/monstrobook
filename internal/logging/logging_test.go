@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"monstrobook/internal/testassert"
 )
 
 type fakeClock struct {
@@ -185,18 +187,14 @@ func TestRequestHelpers(t *testing.T) {
 func readLines(t *testing.T, path string) []string {
 	t.Helper()
 	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 }
 
 func fileNames(t *testing.T, dir string) string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	var names []string
 	for _, e := range entries {
 		names = append(names, e.Name())
@@ -207,9 +205,7 @@ func fileNames(t *testing.T, dir string) string {
 func TestDailyFileLineShapeWithoutHTMLEscaping(t *testing.T) {
 	l, log, _, _, _ := newTestLogger(t)
 	dir := t.TempDir()
-	if err := l.OpenFiles(dir, 7); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, l.OpenFiles(dir, 7))
 	log.Info("a <b> & c")
 	lines := readLines(t, filepath.Join(dir, "daily", "2026-03-04.txt"))
 	if len(lines) != 1 || !strings.Contains(lines[0], `"message":"a <b> & c"`) {
@@ -225,21 +221,15 @@ func TestBufferedUntilOpenAndExistingFileLoaded(t *testing.T) {
 	l, log, _, _, _ := newTestLogger(t)
 	dir := t.TempDir()
 	daily := filepath.Join(dir, "daily")
-	if err := os.MkdirAll(daily, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(daily, 0o755))
 	existing := `{"timestamp":"t1","source":"S.js:1","message":"old","levelName":"INFO","level":2}` + "\nnot json\n\n" +
 		`{"timestamp":"t2","source":"S.js:2","message":"old2","levelName":"WARN","level":3}` + "\n"
-	if err := os.WriteFile(filepath.Join(daily, "2026-03-04.txt"), []byte(existing), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(filepath.Join(daily, "2026-03-04.txt"), []byte(existing), 0o644))
 	log.Info("before open")
 	if got := l.Entries(); len(got) != 1 || got[0].Message != "before open" {
 		t.Fatalf("pre-open entries = %+v", got)
 	}
-	if err := l.OpenFiles(dir, 7); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, l.OpenFiles(dir, 7))
 	log.Info("after open")
 	var msgs []string
 	for _, e := range l.Entries() {
@@ -258,17 +248,11 @@ func TestRetentionAtOpenAndRolloverAtMidnight(t *testing.T) {
 	l, log, _, _, clock := newTestLogger(t)
 	dir := t.TempDir()
 	daily := filepath.Join(dir, "daily")
-	if err := os.MkdirAll(daily, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(daily, 0o755))
 	for _, n := range []string{"2026-02-26.txt", "2026-02-27.txt", "2026-02-28.txt", "2026-03-01.txt", "notes.md"} {
-		if err := os.WriteFile(filepath.Join(daily, n), []byte("{}\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(filepath.Join(daily, n), []byte("{}\n"), 0o644))
 	}
-	if err := l.OpenFiles(dir, 3); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, l.OpenFiles(dir, 3))
 	log.Info("day one")
 	if got := fileNames(t, daily); got != "2026-02-28.txt 2026-03-01.txt 2026-03-04.txt notes.md" {
 		t.Fatalf("after open: %s", got)
@@ -295,17 +279,11 @@ func TestDefaultRetentionIsSeven(t *testing.T) {
 	l, _, _, _, _ := newTestLogger(t)
 	dir := t.TempDir()
 	daily := filepath.Join(dir, "daily")
-	if err := os.MkdirAll(daily, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.MkdirAll(daily, 0o755))
 	for d := 1; d <= 9; d++ {
-		if err := os.WriteFile(filepath.Join(daily, "2026-02-0"+string(rune('0'+d))+".txt"), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(filepath.Join(daily, "2026-02-0"+string(rune('0'+d))+".txt"), nil, 0o644))
 	}
-	if err := l.OpenFiles(dir, 0); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, l.OpenFiles(dir, 0))
 	if got := len(strings.Fields(fileNames(t, daily))); got != 7 {
 		t.Fatalf("files = %d, want 7", got)
 	}
@@ -315,9 +293,7 @@ func TestCrashLogReceivesFatalOnly(t *testing.T) {
 	l, log, _, _, _ := newTestLogger(t)
 	dir := t.TempDir()
 	logAt(log, LevelFatal, "before open")
-	if err := l.OpenFiles(dir, 7); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, l.OpenFiles(dir, 7))
 	log.Error("not a crash")
 	logAt(log, LevelFatal, "boom")
 	lines := readLines(t, filepath.Join(dir, "crash_logs.txt"))
@@ -332,9 +308,7 @@ func TestCrashLogReceivesFatalOnly(t *testing.T) {
 func TestBelowLevelNotWritten(t *testing.T) {
 	l, log, _, _, _ := newTestLogger(t)
 	dir := t.TempDir()
-	if err := l.OpenFiles(dir, 7); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, l.OpenFiles(dir, 7))
 	log.Debug("hidden")
 	log.Info("kept")
 	l.SetLevel(LevelDebug)
@@ -353,17 +327,13 @@ func TestBelowLevelNotWritten(t *testing.T) {
 func TestOpenFilesFailureAndReopen(t *testing.T) {
 	l, log, _, _, _ := newTestLogger(t)
 	blocker := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(blocker, nil, 0o644))
 	if err := l.OpenFiles(filepath.Join(blocker, "logs"), 7); err == nil {
 		t.Fatal("OpenFiles under a regular file succeeded")
 	}
 	log.Info("still logged")
 	dir := t.TempDir()
-	if err := l.OpenFiles(dir, 7); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, l.OpenFiles(dir, 7))
 	l.Close()
 	log.Info("after close") // Close only releases the handle; the next entry reopens it
 	if lines := readLines(t, filepath.Join(dir, "daily", "2026-03-04.txt")); len(lines) != 2 {
@@ -382,9 +352,7 @@ func TestEntriesNeverNilAndCappedAt5000(t *testing.T) {
 	if string(b) != `{"currentDailyLogs":[]}` {
 		t.Fatalf("json = %s", b)
 	}
-	if err := l.OpenFiles(t.TempDir(), 7); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, l.OpenFiles(t.TempDir(), 7))
 	for i := 0; i < ringSize+25; i++ {
 		log.Info("m", "i", i)
 	}
@@ -456,9 +424,7 @@ func TestStdlibLogAndHTTPErrorLogReachPipeline(t *testing.T) {
 
 func TestConcurrentLoggingIsRaceFree(t *testing.T) {
 	l, log, _, _, _ := newTestLogger(t)
-	if err := l.OpenFiles(t.TempDir(), 7); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, l.OpenFiles(t.TempDir(), 7))
 	l.SetSocketSink(func(string, Entry) {})
 	l.AddListener("a", LevelInfo)
 	var wg sync.WaitGroup

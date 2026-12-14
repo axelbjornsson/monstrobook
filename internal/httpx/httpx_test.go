@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 // captureLog routes slog output into a buffer for the test.
@@ -128,9 +130,7 @@ func TestTextAndStatus(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			if err := tc.write(rec); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoError(t, tc.write(rec))
 			if rec.Code != tc.status || rec.Body.String() != tc.body || rec.Header().Get("Content-Length") != tc.length {
 				t.Fatalf("got %d %q len=%q", rec.Code, rec.Body.String(), rec.Header().Get("Content-Length"))
 			}

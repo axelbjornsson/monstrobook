@@ -12,6 +12,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"monstrobook/internal/config"
+	"monstrobook/internal/testassert"
 )
 
 // socketStage names where a connect+auth cycle stopped. stageOK means the
@@ -99,17 +100,11 @@ func (t socketTally) String() string {
 func TestSocketConnectAuthLoop(t *testing.T) {
 	cfg := config.Config{ConfigPath: filepath.Join(t.TempDir(), "config"), MetadataPath: filepath.Join(t.TempDir(), "metadata"), JWTSecret: "test-secret", RouterBasePath: "/audiobookshelf"}
 	db, err := OpenDatabase(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer db.Close()
-	if err := insertTestRoot(db, cfg, "runtime-test", "password"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, insertTestRoot(db, cfg, "runtime-test", "password"))
 	manager, err := NewManager(db, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer manager.Close()
 	rt := manager.current.Load()
 	srv := httptest.NewServer(rt)

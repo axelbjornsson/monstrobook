@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"monstrobook/internal/testassert"
 )
 
 func openForProbe(t *testing.T, path string) (*os.File, int64) {
@@ -150,9 +152,7 @@ END=3000
 title=Chapter Two
 `
 	p := filepath.Join(dir, "ffmeta.txt")
-	if err := os.WriteFile(p, []byte(meta), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(p, []byte(meta), 0o600))
 	return p
 }
 
@@ -398,9 +398,7 @@ func TestNativeMP4FreeformTagsAndNeroChapters(t *testing.T) {
 	udta := makeMP4Box("udta", concatBytes(meta, chpl))
 	moov := makeMP4Box("moov", concatBytes(mvhd, trak, udta))
 
-	if err := os.WriteFile(path, concatBytes(ftyp, mdat, moov), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, concatBytes(ftyp, mdat, moov), 0o600))
 
 	f, size := openForProbe(t, path)
 	got, ok := probeMP4(f, size)
@@ -475,9 +473,7 @@ func TestNativeMP4LargesizeAndSizeZeroBoxes(t *testing.T) {
 	copy(moov[4:8], "moov")
 	copy(moov[8:], moovBody)
 
-	if err := os.WriteFile(path, concatBytes(ftyp, mdat, moov), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, concatBytes(ftyp, mdat, moov), 0o600))
 	f, size := openForProbe(t, path)
 	got, ok := probeMP4(f, size)
 	if !ok {
@@ -520,9 +516,7 @@ func TestNativeMP3UTF16AndVBRI(t *testing.T) {
 	bin.BigEndian.PutUint32(frame[36+10:36+14], 41700) // bytes
 	bin.BigEndian.PutUint32(frame[36+14:36+18], 100)   // frames -> 100*1152/44100 = 2.61224s
 
-	if err := os.WriteFile(path, concatBytes(id3Hdr, tagBody, frame), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(path, concatBytes(id3Hdr, tagBody, frame), 0o600))
 	f, size := openForProbe(t, path)
 	got, ok := probeMP3(f, size)
 	if !ok {
@@ -567,9 +561,7 @@ func TestNativeMP3ID3v22ID3v1AndHeaderlessVBRReject(t *testing.T) {
 	id3v1[127] = 17 // Rock
 
 	mp3Path := filepath.Join(dir, "v22_v1.mp3")
-	if err := os.WriteFile(mp3Path, concatBytes(id3Hdr, tagBody, frames, id3v1), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(mp3Path, concatBytes(id3Hdr, tagBody, frames, id3v1), 0o600))
 
 	f, size := openForProbe(t, mp3Path)
 	got, ok := probeMP3(f, size)
@@ -596,9 +588,7 @@ func TestNativeMP3ID3v22ID3v1AndHeaderlessVBRReject(t *testing.T) {
 	f1 := make([]byte, 626)
 	copy(f1, []byte{0xFF, 0xFB, 0xB0, 0x00})
 	vbrPath := filepath.Join(dir, "headerless_vbr.mp3")
-	if err := os.WriteFile(vbrPath, concatBytes(f0, f1, f0, f1), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(vbrPath, concatBytes(f0, f1, f0, f1), 0o600))
 	vf, vsize := openForProbe(t, vbrPath)
 	if res, vok := probeMP3(vf, vsize); vok || res != nil {
 		t.Fatalf("headerless VBR probeMP3 = (%+v, %v), want (nil, false)", res, vok)
@@ -610,9 +600,7 @@ func TestNativeProbeRejectsInvalidFiles(t *testing.T) {
 
 	// Empty file
 	emptyPath := filepath.Join(dir, "empty")
-	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(emptyPath, nil, 0o600))
 	ef, esz := openForProbe(t, emptyPath)
 	if res, ok := probeMP4(ef, esz); ok || res != nil {
 		t.Errorf("empty MP4 = (%+v, %v), want (nil, false)", res, ok)
@@ -629,9 +617,7 @@ func TestNativeProbeRejectsInvalidFiles(t *testing.T) {
 
 	// Plain text file
 	textPath := filepath.Join(dir, "notaudio.txt")
-	if err := os.WriteFile(textPath, []byte("hello world not an audio file at all"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(textPath, []byte("hello world not an audio file at all"), 0o600))
 	tf, tsz := openForProbe(t, textPath)
 	if res, ok := probeMP4(tf, tsz); ok || res != nil {
 		t.Errorf("text MP4 = (%+v, %v), want (nil, false)", res, ok)
@@ -647,9 +633,7 @@ func TestNativeProbeRejectsInvalidFiles(t *testing.T) {
 	mdia := makeMP4Box("mdia", makeMP4Box("hdlr", hdlrPayload))
 	moov := makeMP4Box("moov", makeMP4Box("trak", mdia))
 	vidOnly := filepath.Join(dir, "video.mp4")
-	if err := os.WriteFile(vidOnly, concatBytes(ftyp, moov), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(vidOnly, concatBytes(ftyp, moov), 0o600))
 	vof, vosz := openForProbe(t, vidOnly)
 	if res, ok := probeMP4(vof, vosz); ok || res != nil {
 		t.Errorf("video-only MP4 = (%+v, %v), want (nil, false)", res, ok)

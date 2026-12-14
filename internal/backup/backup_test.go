@@ -24,6 +24,7 @@ import (
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 	"monstrobook/internal/version"
 )
 
@@ -48,9 +49,7 @@ func newEnv(t *testing.T, notifyErr error) *env {
 	t.Helper()
 	d := dbtest.Fixture(t)
 	var dbFile string
-	if err := d.Get(t.Context(), &dbFile, "SELECT file FROM pragma_database_list WHERE name = 'main'"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, d.Get(t.Context(), &dbFile, "SELECT file FROM pragma_database_list WHERE name = 'main'"))
 	root := t.TempDir()
 	e := &env{t: t, mux: http.NewServeMux(), dir: filepath.Join(root, "backups")}
 	e.cfg = config.Config{ConfigPath: filepath.Dir(dbFile), MetadataPath: filepath.Join(root, "metadata")}
@@ -58,12 +57,8 @@ func newEnv(t *testing.T, notifyErr error) *env {
 		filepath.Join(e.cfg.Dirs().Items, "book1", "metadata.json"):     `{"id":"book1"}`,
 		filepath.Join(e.cfg.Dirs().Authors, "author1", "metadata.json"): `{"id":"author1"}`,
 	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		testassert.NoError(t, os.WriteFile(path, []byte(data), 0o600))
 	}
 	var err error
 	if e.store, err = settings.NewStore(t.Context(), d, func(string) string { return "" }, e.cfg.Dirs().Backups); err != nil {
@@ -82,9 +77,7 @@ func newEnv(t *testing.T, notifyErr error) *env {
 		return nil
 	}
 	e.h, err = New(e.store, e.cfg, func(string) string { return "" }, func(audience, event string, _ any) { e.emitted = append(e.emitted, audience+" "+event) }, notify, restore)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	t.Cleanup(e.h.Close)
 	e.h.Routes(e.mux)
 	return e
@@ -123,14 +116,10 @@ func zipOf(t *testing.T, entries ...[2]string) []byte {
 			data = data[2:]
 		}
 		w, err := zw.CreateHeader(header)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 		_, _ = w.Write([]byte(data))
 	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, zw.Close())
 	return buf.Bytes()
 }
 
@@ -139,9 +128,7 @@ func upload(t *testing.T, filename string, data []byte) *http.Request {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	part, err := mw.CreateFormFile("file", filename)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	_, _ = part.Write(data)
 	_ = mw.Close()
 	r := httptest.NewRequest("POST", "/api/backups/upload", &body)
@@ -152,16 +139,12 @@ func upload(t *testing.T, filename string, data []byte) *http.Request {
 func TestCreateWritesPinnedArchiveLayout(t *testing.T) {
 	e := newEnv(t, errors.New("delivery failure must not fail the backup"))
 	b, err := e.h.Create(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	if b.ServerVersion != version.Server || b.Key == nil || *b.Key != "sqlite" || b.FileSize == 0 || b.FullPath != filepath.Join(e.dir, b.ID+".audiobookshelf") {
 		t.Fatalf("backup %+v", b)
 	}
 	zr, err := zip.OpenReader(b.FullPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	defer zr.Close()
 	entries := map[string]bool{}
 	for _, f := range zr.File {
@@ -228,9 +211,7 @@ func TestReadBackupRequiresDatabaseAndDetails(t *testing.T) {
 		"notzip":    []byte("nope"),
 	} {
 		path := filepath.Join(dir, name+".audiobookshelf")
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, os.WriteFile(path, data, 0o600))
 		if _, err := readBackup(path); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
@@ -420,9 +401,7 @@ func TestWriteArchiveStreamingMaxBytes(t *testing.T) {
 	if _, err := rand.Read(payload); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(snapshot, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, os.WriteFile(snapshot, payload, 0o600))
 	out := filepath.Join(dir, "too-big.audiobookshelf")
 	b := Backup{ID: "too-big", Key: ptr("sqlite"), FullPath: out, CreatedAt: 1000, ServerVersion: version.Server}
 
@@ -494,13 +473,9 @@ func TestUpdatePathOverrideAndRevertWithEnv(t *testing.T) {
 		return ""
 	}
 	store, err := settings.NewStore(t.Context(), d, getenv, cfg.Dirs().Backups)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	h, err := New(store, cfg, getenv, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	t.Cleanup(h.Close)
 	mux := http.NewServeMux()
 	h.Routes(mux)
@@ -525,9 +500,7 @@ func TestUpdatePathOverrideAndRevertWithEnv(t *testing.T) {
 			BackupLocation   string `json:"backupLocation"`
 			BackupPathEnvSet bool   `json:"backupPathEnvSet"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		return out.BackupLocation, out.BackupPathEnvSet
 	}
 

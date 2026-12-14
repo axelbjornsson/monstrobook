@@ -14,6 +14,7 @@ import (
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/events"
 	"monstrobook/internal/settings"
+	"monstrobook/internal/testassert"
 )
 
 // env is a Handler over an empty database; a non-empty apprise URL seeds the settings.
@@ -28,18 +29,14 @@ type env struct {
 func newEnv(t *testing.T, apprise string) *env {
 	t.Helper()
 	store, err := settings.NewStore(context.Background(), dbtest.New(t), func(string) string { return "" }, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	e := &env{t: t, store: store, mux: http.NewServeMux()}
 	if apprise != "" {
 		_, err := store.UpdateNotifications(context.Background(), func(n *settings.Notifications) error {
 			n.AppriseAPIURL, n.MaxFailedAttempts = &apprise, 2
 			return nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, err)
 	}
 	e.h = New(store, func(userID, event string, _ any) {
 		if event == "notifications_updated" {
@@ -80,9 +77,7 @@ func (e *env) create(body string) settings.Notification {
 func (e *env) current() settings.Notifications {
 	e.t.Helper()
 	doc, err := e.store.Notifications(context.Background())
-	if err != nil {
-		e.t.Fatal(err)
-	}
+	testassert.NoError(e.t, err)
 	return doc
 }
 
@@ -195,9 +190,7 @@ func TestEnablingResetsFailureRecord(t *testing.T) {
 		failing.LastAttemptFailed, failing.NumConsecutiveFailedAttempts, failing.LastFiredAt = true, 4, db.Ptr(int64(1))
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, err)
 	e.admin("PATCH", "/api/notifications/"+n.ID, `{"enabled":true}`)
 	if got := e.current().Notifications[0]; !got.Enabled || got.LastAttemptFailed || got.NumConsecutiveFailedAttempts != 0 || got.LastFiredAt != nil {
 		t.Fatalf("failure record not reset: %+v", got)
@@ -221,9 +214,7 @@ func TestTriggerEventDeliversRenderedPayload(t *testing.T) {
 	a := newApprise(t)
 	e := newEnv(t, a.URL)
 	e.create(`{"eventName":"onBackupFailed","urls":["discord://t"],"titleTemplate":"Backup failed","bodyTemplate":"{{errorMsg}} / {{ errorMsg }} / {{missing}}","enabled":true}`)
-	if err := e.h.TriggerEvent(context.Background(), "onBackupFailed", map[string]any{"errorMsg": "disk full"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, e.h.TriggerEvent(context.Background(), "onBackupFailed", map[string]any{"errorMsg": "disk full"}))
 	got := a.received()
 	if len(got) != 1 || got[0].Title != "Backup failed" || got[0].Body != "disk full / disk full / {{missing}}" {
 		t.Fatalf("payload: %#v", got)
@@ -240,9 +231,7 @@ func TestTriggerEventOnlyEnabledMatching(t *testing.T) {
 	e.create(`{"eventName":"onBackupFailed","urls":["d://t"],"titleTemplate":"disabled","enabled":false}`)
 	e.create(`{"eventName":"onBackupCompleted","urls":["d://t"],"titleTemplate":"other event","enabled":true}`)
 	for _, event := range []string{"onBackupFailed", "onNoSuchEvent"} {
-		if err := e.h.TriggerEvent(context.Background(), event, nil); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoError(t, e.h.TriggerEvent(context.Background(), event, nil))
 	}
 	if got := a.received(); len(got) != 1 || got[0].Title != "enabled" {
 		t.Fatalf("delivered %#v, want only the enabled match", got)
@@ -257,9 +246,7 @@ func TestTriggerEventOnlyEnabledMatching(t *testing.T) {
 func TestTriggerEventWithoutAppriseDoesNothing(t *testing.T) {
 	e := newEnv(t, "")
 	e.create(`{"eventName":"onBackupFailed","urls":["d://t"],"enabled":true}`)
-	if err := e.h.TriggerEvent(context.Background(), "onBackupFailed", nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoError(t, e.h.TriggerEvent(context.Background(), "onBackupFailed", nil))
 	if n := e.current().Notifications[0]; n.NumTimesFired != 0 {
 		t.Fatalf("fired without Apprise configured: %+v", n)
 	}
