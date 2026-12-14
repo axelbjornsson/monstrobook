@@ -157,15 +157,33 @@ func (h *Handler) loadOwnedKey(ctx context.Context, me *auth.Principal, id strin
 	return owner, nil
 }
 
-// deleteAPIKey is DELETE /api/api-keys/{id}. Only root touches a key of root.
+// deleteAPIKey is DELETE /api/api-keys/{id}. Only root deletes a key of root;
+// a key whose owner is gone can still be deleted.
 func (h *Handler) deleteAPIKey(w http.ResponseWriter, r *http.Request, me *auth.Principal) error {
 	ctx := r.Context()
 	id := r.PathValue("id")
-	if _, err := h.loadOwnedKey(ctx, me, id); err != nil {
+	var found bool
+	if err := h.db.Tx(ctx, func(ctx context.Context) error {
+		key, err := h.auth.APIKey(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return httpx.NotFound()
+		}
+		if err != nil {
+			return err
+		}
+		var owner db.User
+		err = h.db.Get(ctx, &owner, `SELECT * FROM users WHERE id = ?`, db.Val(key.UserID))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if err := onlyRootTouchesRoot(me, owner); err != nil {
+				return err
+			}
+		}
+		found, err = h.auth.DeleteAPIKey(ctx, id)
 		return err
-	}
-	found, err := h.auth.DeleteAPIKey(ctx, id)
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	if !found {

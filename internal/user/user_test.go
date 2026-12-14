@@ -40,6 +40,7 @@ type rig struct {
 	mux    *http.ServeMux
 	events []sentEvent
 	open   any
+	st     *settings.Store
 }
 
 func newRig(t *testing.T) *rig {
@@ -52,6 +53,7 @@ func newRig(t *testing.T) *rig {
 	cfg := config.Config{JWTSecret: "user-test-secret"}
 	st, err := settings.NewStore(context.Background(), d, func(string) string { return "" }, t.TempDir())
 	testassert.NoError(t, err)
+	r.st = st
 	a, err := auth.New(d, st, emit, cfg)
 	testassert.NoError(t, err)
 	New(d, a, st, emit, playback.New(d, st, cfg, emit), Deps{
@@ -564,4 +566,52 @@ func TestUpdateUserAtomicityAndUserChanged(t *testing.T) {
 			t.Fatalf("changedIDs = %v, want [%s]", changedIDs, listener.ID)
 		}
 	})
+}
+
+func TestOnlyRootDeletesRootAPIKey(t *testing.T) {
+	r := newRig(t)
+	root, listener := r.id("trial-root"), r.id("trial-listener")
+	if _, err := r.db.Exec(context.Background(), `UPDATE users SET type = 'admin' WHERE id = ?`, listener); err != nil {
+		t.Fatal(err)
+	}
+	_, doc := r.do("trial-root", "POST", "/api/api-keys", `{"name":"rk","userId":"`+root+`","isActive":true}`)
+	rootKey := doc["apiKey"].(map[string]any)["id"].(string)
+	if got := r.status("trial-listener", "DELETE", "/api/api-keys/"+rootKey, ""); got != 403 {
+		t.Errorf("admin deleting root key: %d", got)
+	}
+	_, doc = r.do("trial-root", "POST", "/api/api-keys", `{"name":"ok","userId":"`+listener+`","isActive":true}`)
+	orphan := doc["apiKey"].(map[string]any)["id"].(string)
+	if _, err := r.db.Exec(context.Background(), `UPDATE apiKeys SET userId = NULL WHERE id = ?`, orphan); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.status("trial-listener", "DELETE", "/api/api-keys/"+orphan, ""); got != 200 {
+		t.Errorf("orphan key: %d", got)
+	}
+	if got := r.status("trial-root", "DELETE", "/api/api-keys/"+rootKey, ""); got != 200 {
+		t.Errorf("root deleting root key: %d", got)
+	}
+}
+
+func TestEreaderSaveKeepsSharedDevices(t *testing.T) {
+	r := newRig(t)
+	self := r.id("trial-listener")
+	_, err := r.st.UpdateEmail(context.Background(), func(e *settings.Email) error {
+		e.EreaderDevices = []settings.EreaderDevice{{Name: "shared", Email: "s@x.org", AvailabilityOption: "guestOrUp", Users: []string{"stale"}}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := `{"name":"mine","email":"k@x.org","availabilityOption":"specificUsers","users":["` + self + `"]}`
+	if got := r.status("trial-listener", "POST", "/api/me/ereader-devices", `{"ereaderDevices":[`+device+`]}`); got != 200 {
+		t.Fatalf("save: %d", got)
+	}
+	if got := r.status("trial-listener", "POST", "/api/me/ereader-devices", `{"ereaderDevices":[]}`); got != 200 {
+		t.Fatalf("clear: %d", got)
+	}
+	_, doc := r.do("trial-listener", "POST", "/api/me/ereader-devices", `{"ereaderDevices":[]}`)
+	list, _ := doc["ereaderDevices"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["name"] != "shared" {
+		t.Errorf("shared device lost: %v", doc)
+	}
 }
