@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -87,13 +88,13 @@ func openReadPool(ctx context.Context, path string) (*sqlx.DB, error) {
 	q := u.Query()
 	q.Set("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "cache_size(-32768)")
-	q.Add("_pragma", "temp_store(MEMORY)")
+	q.Add("_pragma", "cache_size(-2048)")
 	u.RawQuery = q.Encode()
 
 	sqlDB := sql.OpenDB(sqliteConnector{dsn: u.String()})
 	sqlDB.SetMaxOpenConns(4)
-	sqlDB.SetMaxIdleConns(4)
+	sqlDB.SetMaxIdleConns(1)
+	sqlDB.SetConnMaxIdleTime(2 * time.Minute)
 	if err := sqlDB.PingContext(ctx); err != nil {
 		_ = sqlDB.Close() // the ping error is the one to report
 		return nil, fmt.Errorf("ping read pool: %w", err)

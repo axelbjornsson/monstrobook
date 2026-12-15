@@ -72,9 +72,11 @@ func (t *Time) scanText(text string) error {
 		*t = Time{}
 		return nil
 	}
-	if ms, err := strconv.ParseInt(text, 10, 64); err == nil {
-		*t = FromMillis(ms)
-		return nil
+	if isIntText(text) {
+		if ms, err := strconv.ParseInt(text, 10, 64); err == nil {
+			*t = FromMillis(ms)
+			return nil
+		}
 	}
 	for _, layout := range timeLayouts {
 		if parsed, err := time.Parse(layout, text); err == nil {
@@ -83,6 +85,25 @@ func (t *Time) scanText(text string) error {
 		}
 	}
 	return fmt.Errorf("db.Time: unrecognized timestamp %q", text)
+}
+
+func isIntText(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[0] == '-' || s[0] == '+' {
+		if len(s) == 1 {
+			return false
+		}
+		i = 1
+	}
+	for ; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Value implements driver.Valuer. It returns a string, never time.Time, so the

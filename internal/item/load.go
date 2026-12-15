@@ -33,15 +33,20 @@ type Options struct {
 }
 
 const (
+	// CAST(... AS TEXT) on DATETIME columns bypasses modernc.org/sqlite's
+	// multi-layout time.Parse fallback (which allocates time.ParseError on
+	// every Sequelize timestamp) and lets db.Time.Scan parse the text directly.
 	minifiedItemColumns = `id, ino, path, relPath, mediaId, mediaType, isFile, isMissing, isInvalid, ` +
-		`mtime, ctime, birthtime, size, lastScan, lastScanVersion, extraData, ` +
+		`CAST(mtime AS TEXT) AS mtime, CAST(ctime AS TEXT) AS ctime, CAST(birthtime AS TEXT) AS birthtime, ` +
+		`size, CAST(lastScan AS TEXT) AS lastScan, lastScanVersion, extraData, ` +
 		`title, titleIgnorePrefix, authorNamesFirstLast, authorNamesLastFirst, ` +
-		`createdAt, updatedAt, libraryId, libraryFolderId, ` +
+		`CAST(createdAt AS TEXT) AS createdAt, CAST(updatedAt AS TEXT) AS updatedAt, libraryId, libraryFolderId, ` +
 		`libraryFiles AS numFiles`
 
 	minifiedBookColumns = `id, title, titleIgnorePrefix, subtitle, publishedYear, publishedDate, publisher, ` +
 		`description, isbn, asin, language, explicit, abridged, coverPath, duration, ` +
-		`narrators, ebookFile, tags, genres, createdAt, updatedAt, ` +
+		`narrators, ebookFile, tags, genres, ` +
+		`CAST(createdAt AS TEXT) AS createdAt, CAST(updatedAt AS TEXT) AS updatedAt, ` +
 		`chapters AS numChapters, audioFiles AS rawAudioFiles`
 )
 

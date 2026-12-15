@@ -137,10 +137,20 @@ memory was 24,227,840 bytes, with 5,324 KiB anonymous memory in smaps. These
 empty-install numbers validate instrumentation and provide no large-library
 acceptance evidence.
 
-- `internal/db/open.go` configures a 64 MiB writer page cache.
-  `internal/db/tune.go` permits four reader connections with 32 MiB each.
-  Configured aggregate capacity is 192 MiB, with additional in-memory temporary
-  B-trees. This is capacity, whose resident use needs measurement.
+- `internal/db/open.go` previously configured a 64 MiB writer page cache and
+  `internal/db/tune.go` permitted four reader connections with 32 MiB each
+  (192 MiB aggregate ceiling) plus `temp_store(MEMORY)` and `SetMaxIdleConns(4)`.
+  On a local 4,000-book (56.8 MiB) synthetic SQLite reproduction (Darwin ARM64,
+  no `GOMEMLIMIT`), non-Go SQLite `Xmalloc` memory accounted for ~181 MiB after
+  web browsing (200.2 MiB RSS) and ~381 MiB after 4× concurrent full minified
+  syncs (533.6 MiB RSS). Lowering `cache_size` to 4 MiB (writer) / 2 MiB
+  (readers), removing `temp_store(MEMORY)`, setting `SetMaxIdleConns(1)` with a
+  2-minute idle timeout, and casting `DATETIME` columns to `TEXT` in minified
+  item/book loads (avoiding `modernc.org/sqlite`'s `time.ParseError` churn) cut
+  browsing RSS to 85.2 MiB (~67 MiB non-Go), 4× sync RSS to 269.8 MiB (~77 MiB
+  non-Go, 0.36s vs 0.40s), and `BenchmarkLibraryMemory/sync` from 62.2 MB/op to
+  41.7 MB/op (96.8 ms/op). Native AMD64 Linux and 24-hour soak verification
+  remain open.
 - `internal/browse/collapse.go` materializes series memberships before paging.
 - `internal/filterdata/filterdata.go` materializes metadata rows on cache misses
   and clones cached documents. Concurrent cold requests need profiling.

@@ -75,8 +75,7 @@ func connect(path string, wrap func(driver.Conn) driver.Conn) (*DB, error) {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "synchronous(NORMAL)") // standard SQLite setting; connection-local, DB file unchanged
-	q.Add("_pragma", "cache_size(-65536)")  // 64 MiB page cache per connection; memory-only, DB file unchanged
-	q.Add("_pragma", "temp_store(MEMORY)")  // keep temp B-trees in memory; memory-only, DB file unchanged
+	q.Add("_pragma", "cache_size(-4096)")   // 4 MiB page cache; relies on OS page cache across connections
 	u.RawQuery = q.Encode()
 	sqlDB := sql.OpenDB(sqliteConnector{dsn: u.String(), wrap: wrap})
 	sqlDB.SetMaxOpenConns(1)
