@@ -118,10 +118,20 @@ jobs:
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/release/* --clobber
           else
-            gh release create "${TAG}" dist/release/* \
-              --title "Monstrobook ${TAG}" \
-              --notes "${NOTES}" \
-              --generate-notes
+            TAG_NOTES=""
+            if [ "$(git cat-file -t "refs/tags/${TAG}" 2>/dev/null || true)" = "tag" ]; then
+              TAG_NOTES=$(git tag -l --format='%(contents)' "${TAG}")
+            fi
+            if [ -n "${TAG_NOTES}" ]; then
+              gh release create "${TAG}" dist/release/* \
+                --title "Monstrobook ${TAG}" \
+                --notes "$(printf '%s\n\n---\n\n%s\n' "${NOTES}" "${TAG_NOTES}")"
+            else
+              gh release create "${TAG}" dist/release/* \
+                --title "Monstrobook ${TAG}" \
+                --notes "${NOTES}" \
+                --generate-notes
+            fi
           fi
 
   docker:
