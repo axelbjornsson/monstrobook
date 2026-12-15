@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"monstrobook/internal/cronspec"
 	"monstrobook/internal/db"
@@ -195,7 +196,7 @@ func (h *Handler) create(ctx context.Context, req *createRequest) (*item.Item, e
 		ItunesID: ptrIfSet(string(meta.ItunesID)), ItunesArtistID: ptrIfSet(string(meta.ItunesArtistID)), Language: ptrIfSet(meta.Language),
 		PodcastType: ptrIfSet(meta.Type), Explicit: db.Bool(meta.Explicit), AutoDownloadEpisodes: db.Bool(req.Media.AutoDownloadEpisodes),
 		AutoDownloadSchedule: &schedule, LastEpisodeCheck: now, MaxEpisodesToKeep: db.Ptr[int64](0), MaxNewEpisodesToDownload: db.Ptr[int64](3),
-		Tags: db.JSON[[]string]{V: nonNil(req.Media.Tags)}, Genres: db.JSON[[]string]{V: nonNil(meta.Genres)}, CreatedAt: now, UpdatedAt: now}
+		NumEpisodes: db.Ptr[int64](0), Tags: db.JSON[[]string]{V: nonNil(req.Media.Tags)}, Genres: db.JSON[[]string]{V: nonNil(meta.Genres)}, CreatedAt: now, UpdatedAt: now}
 	relPath := filepath.ToSlash(rel)
 	if relPath == "." {
 		relPath = ""
@@ -226,6 +227,9 @@ func (h *Handler) create(ctx context.Context, req *createRequest) (*item.Item, e
 		return nil, httpx.Internal("Failed to create podcast", err)
 	}
 	madeDir = false // a committed item keeps its folder
+	if httpURL(meta.ImageURL) != "" {
+		h.downloadInitialCover(ctx, itemID, mediaID, path, meta.ImageURL)
+	}
 	h.filters.Invalidate(req.LibraryID)
 	it, err := h.load(ctx, itemID)
 	if err != nil {
@@ -233,6 +237,55 @@ func (h *Handler) create(ctx context.Context, req *createRequest) (*item.Item, e
 	}
 	h.emit.ToAdmins("item_added", newCreatedItemView(h.expanded(it)))
 	return it, nil
+}
+
+// downloadInitialCover downloads imageURL into the podcast's folder and updates
+// libraryItems.libraryFiles and podcasts.coverPath, matching upstream
+// PodcastController.create (PodcastController.js:144-179). Failures are logged
+// and do not abort podcast creation.
+func (h *Handler) downloadInitialCover(ctx context.Context, itemID, mediaID, dir, imageURL string) {
+	unignore := h.ignoreWatch(dir)
+	defer unignore()
+	coverPath, err := item.DownloadCoverFromURL(ctx, h.client, dir, imageURL)
+	if err != nil {
+		slog.Warn("podcast: download cover failed", "item", itemID, "url", imageURL, "error", err)
+		return
+	}
+	cst, err := os.Stat(coverPath)
+	if err != nil {
+		slog.Warn("podcast: stat downloaded cover failed", "item", itemID, "path", coverPath, "error", err)
+		return
+	}
+	coverSlash := filepath.ToSlash(coverPath)
+	nowMs := time.Now().UnixMilli()
+	mtimeMs := float64(cst.ModTime().UnixMilli())
+	coverFile := db.LibraryFile{
+		Ino:       inode(cst),
+		FileType:  "image",
+		AddedAt:   nowMs,
+		UpdatedAt: nowMs,
+		Metadata: db.FileMetadata{
+			Filename:    filepath.Base(coverPath),
+			Ext:         strings.TrimPrefix(filepath.Ext(coverPath), "."),
+			Path:        coverSlash,
+			RelPath:     filepath.Base(coverPath),
+			Size:        cst.Size(),
+			MtimeMs:     mtimeMs,
+			CtimeMs:     mtimeMs,
+			BirthtimeMs: mtimeMs,
+		},
+	}
+	files := db.JSON[[]db.LibraryFile]{V: []db.LibraryFile{coverFile}}
+	now := db.Now()
+	if err := h.db.Tx(ctx, func(ctx context.Context) error {
+		if _, err := h.db.Exec(ctx, `UPDATE libraryItems SET libraryFiles = ?, updatedAt = ? WHERE id = ?`, files, now, itemID); err != nil {
+			return err
+		}
+		_, err := h.db.Exec(ctx, `UPDATE podcasts SET coverPath = ?, updatedAt = ? WHERE id = ?`, coverSlash, now, mediaID)
+		return err
+	}); err != nil {
+		slog.Warn("podcast: save downloaded cover failed", "item", itemID, "path", coverSlash, "error", err)
+	}
 }
 
 // ptrIfSet is a pointer to s, nil (SQL NULL) when s is empty.

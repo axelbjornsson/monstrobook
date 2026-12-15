@@ -503,9 +503,9 @@ func TestCreatePodcast(t *testing.T) {
 	if strings.Contains(string(addedEv), `"lastScan"`) || strings.Contains(string(addedEv), `"scanVersion"`) {
 		t.Errorf("item_added unexpectedly includes lastScan/scanVersion: %s", addedEv)
 	}
-	var numEpisodesType string
-	if err := r.d.Get(context.Background(), &numEpisodesType, `SELECT typeof(numEpisodes) FROM podcasts WHERE title='The New Show'`); err != nil || numEpisodesType != "null" {
-		t.Errorf("typeof(numEpisodes) = %q, %v, want null", numEpisodesType, err)
+	var numEpisodes int64
+	if err := r.d.Get(context.Background(), &numEpisodes, `SELECT numEpisodes FROM podcasts WHERE title='The New Show'`); err != nil || numEpisodes != 0 {
+		t.Errorf("numEpisodes = %d, %v, want 0", numEpisodes, err)
 	}
 	if _, err := os.Stat(filepath.Join(r.root, "New Show")); err != nil {
 		t.Errorf("folder not made: %v", err)
@@ -1383,5 +1383,111 @@ func TestImportOPMLStopsAfterShutdown(t *testing.T) {
 		default:
 			return
 		}
+	}
+}
+
+func TestCreatePodcastNotNullNumEpisodes(t *testing.T) {
+	r := newRig(t)
+	// Simulate a migrated pre-2.38 database where podcasts.numEpisodes is NOT NULL DEFAULT 0.
+	_, err := r.d.Exec(context.Background(), `CREATE TRIGGER enforce_podcasts_num_episodes_not_null
+		BEFORE INSERT ON podcasts WHEN NEW.numEpisodes IS NULL
+		BEGIN SELECT RAISE(ABORT, 'NOT NULL constraint failed: podcasts.numEpisodes'); END`)
+	testassert.NoError(t, err)
+
+	body := `{"libraryId":"` + testLib + `","folderId":"` + testFolder + `","path":"` + r.root + `/Migrated Show","media":{"metadata":{"title":"Migrated Show"}}}`
+	w := r.serve(t, "trial-root", "POST", "/api/podcasts", body)
+	testassert.RequireStatus(t, w, 200, "create on migrated schema")
+
+	var n int64
+	testassert.NoError(t, r.d.Get(context.Background(), &n, `SELECT numEpisodes FROM podcasts WHERE title='Migrated Show'`))
+	if n != 0 {
+		t.Fatalf("numEpisodes = %d, want 0", n)
+	}
+}
+
+func TestCreatePodcastDownloadsCover(t *testing.T) {
+	tinyPNG := []byte{
+		0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+		0x00, 0x00, 0x00, 0x0c, 'I', 'D', 'A', 'T',
+		0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00,
+		0x18, 0xdd, 0x8d, 0xb0,
+		0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cover.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(tinyPNG)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	r := newRig(t)
+	r.h.client = srv.Client()
+
+	var ignored, released int
+	r.h.SetWatchIgnore(func(string) func() {
+		ignored++
+		return func() { released++ }
+	})
+
+	dir := filepath.ToSlash(filepath.Join(r.root, "Cover Show"))
+	body := `{"libraryId":"` + testLib + `","folderId":"` + testFolder + `","path":"` + dir + `","media":{"metadata":{"title":"Cover Show","imageUrl":"` + srv.URL + `/cover.png"}}}`
+	w := r.serve(t, "trial-root", "POST", "/api/podcasts", body)
+	testassert.RequireStatus(t, w, 200, "create with cover")
+
+	wantCover := filepath.ToSlash(filepath.Join(r.root, "Cover Show", "cover.png"))
+	if _, err := os.Stat(wantCover); err != nil {
+		t.Fatalf("downloaded cover missing at %s: %v", wantCover, err)
+	}
+	if ignored != 1 || released != 1 {
+		t.Errorf("watchIgnore calls = %d, release = %d, want 1/1", ignored, released)
+	}
+
+	var storedPod db.Podcast
+	testassert.NoError(t, r.d.Get(context.Background(), &storedPod, `SELECT * FROM podcasts WHERE title='Cover Show'`))
+	if db.Val(storedPod.CoverPath) != wantCover {
+		t.Errorf("podcasts.coverPath = %q, want %q", db.Val(storedPod.CoverPath), wantCover)
+	}
+
+	var storedItem db.LibraryItem
+	testassert.NoError(t, r.d.Get(context.Background(), &storedItem, `SELECT * FROM libraryItems WHERE title='Cover Show'`))
+	if len(storedItem.LibraryFiles.V) != 1 {
+		t.Fatalf("libraryFiles count = %d, want 1", len(storedItem.LibraryFiles.V))
+	}
+	lf := storedItem.LibraryFiles.V[0]
+	if lf.FileType != "image" || lf.Metadata.Filename != "cover.png" || lf.Metadata.Ext != "png" || lf.Metadata.Path != wantCover {
+		t.Errorf("libraryFiles[0] = %+v, want image cover.png at %s", lf, wantCover)
+	}
+
+	var resp struct {
+		NumFiles     int              `json:"numFiles"`
+		LibraryFiles []db.LibraryFile `json:"libraryFiles"`
+		Media        struct {
+			CoverPath *string `json:"coverPath"`
+		} `json:"media"`
+	}
+	testassert.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	if resp.NumFiles != 1 || len(resp.LibraryFiles) != 1 || db.Val(resp.Media.CoverPath) != wantCover {
+		t.Errorf("response numFiles=%d len(libraryFiles)=%d coverPath=%q", resp.NumFiles, len(resp.LibraryFiles), db.Val(resp.Media.CoverPath))
+	}
+	addedEv, _ := json.Marshal(r.waitEvent(t, "item_added"))
+	if !strings.Contains(string(addedEv), wantCover) {
+		t.Errorf("item_added event missing coverPath %q: %s", wantCover, addedEv)
+	}
+
+	// Cover download failure must not fail podcast creation.
+	failDir := filepath.ToSlash(filepath.Join(r.root, "Missing Cover Show"))
+	failBody := `{"libraryId":"` + testLib + `","folderId":"` + testFolder + `","path":"` + failDir + `","media":{"metadata":{"title":"Missing Cover Show","imageUrl":"` + srv.URL + `/missing.png"}}}`
+	w2 := r.serve(t, "trial-root", "POST", "/api/podcasts", failBody)
+	testassert.RequireStatus(t, w2, 200, "create with failing cover")
+	var missingPod db.Podcast
+	testassert.NoError(t, r.d.Get(context.Background(), &missingPod, `SELECT * FROM podcasts WHERE title='Missing Cover Show'`))
+	if missingPod.CoverPath != nil {
+		t.Errorf("expected nil coverPath on failed cover download, got %q", *missingPod.CoverPath)
 	}
 }

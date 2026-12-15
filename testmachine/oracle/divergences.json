@@ -310,6 +310,16 @@
       "path_pattern": "*",
       "reason": "Upstream emits playlist_updated before updating libraryFiles (stale numFiles=4) and leaves size stale (219867); Go commits playlist/episode/libraryFiles/size atomically and emits accurate numFiles=3 and size=171164.",
       "client_impact": "positive — clients immediately receive accurate numFiles and size after episode deletion"
+    },
+    {
+      "id": "adj-podcast-create-num-episodes-zero",
+      "scope": "adjudication",
+      "surface": "sqlite",
+      "path_pattern": "podcasts*.numEpisodes.typeof",
+      "ts_expect": "null",
+      "go_expect": "integer",
+      "reason": "Upstream PodcastController.create leaves podcasts.numEpisodes NULL on fresh v2.38 schemas, which fails with NOT NULL constraint failed on migrated pre-2.38 databases where podcasts.numEpisodes is INTEGER NOT NULL DEFAULT 0. Go writes 0 explicitly.",
+      "client_impact": "positive — creating podcasts succeeds on migrated pre-2.38 databases; API views already return 0"
     }
   ]
 }

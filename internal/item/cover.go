@@ -293,11 +293,17 @@ func writeTempFile(dir, pattern string, source io.Reader) (string, int64, error)
 // 300-345): the image is fetched into <dir>/cover.<ext>. The error text is sent
 // to the client by the upload route and only logged by quick match.
 func (h *Handler) saveCoverFromURL(ctx context.Context, dir, imageURL string) (string, error) {
+	return DownloadCoverFromURL(ctx, h.client, dir, imageURL)
+}
+
+// DownloadCoverFromURL fetches an http(s) raster image from imageURL into
+// <dir>/cover.<ext> using client (CoverManager.downloadCoverFromUrlNew).
+func DownloadCoverFromURL(ctx context.Context, client *http.Client, dir, imageURL string) (string, error) {
 	fetchFailed := errors.New("Failed to fetch image from url")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fetchFailed
 	}
-	temp, err := h.download(ctx, imageURL, dir)
+	temp, err := downloadCoverFile(ctx, client, imageURL, dir)
 	if err != nil {
 		slog.Warn("download cover", "url", imageURL, "error", err)
 		return "", errors.New("Failed to download image from url")
@@ -316,10 +322,10 @@ func (h *Handler) saveCoverFromURL(ctx context.Context, dir, imageURL string) (s
 	return path, nil
 }
 
-// download fetches an http(s) image into a unique temp file in dir (30 second
-// budget); a 2xx response of type image/ other than SVG is accepted. A failure
-// leaves no file.
-func (h *Handler) download(ctx context.Context, rawURL, dir string) (string, error) {
+// downloadCoverFile fetches an http(s) image into a unique temp file in dir
+// (30 second budget); a 2xx response of type image/ other than SVG is accepted.
+// A failure leaves no file.
+func downloadCoverFile(ctx context.Context, client *http.Client, rawURL, dir string) (string, error) {
 	if u, err := url.Parse(rawURL); err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", errors.New("invalid URL")
 	}
@@ -330,7 +336,7 @@ func (h *Handler) download(ctx context.Context, rawURL, dir string) (string, err
 		return "", err
 	}
 	req.Header.Set("User-Agent", "audiobookshelf (+https://audiobookshelf.org)")
-	resp, err := h.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
