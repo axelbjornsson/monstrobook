@@ -67,9 +67,9 @@ Those errors were corrected. Verification results are recorded in the task
 ledger. Logs and binary profiles from this session are temporary under
 `/tmp/monstro-*`, with numerical findings preserved in docs/MEMORY.md.
 
-The cached `.oracle-upstream` is v2.37.2 despite the current pin being v2.38.0.
-Use `ORACLE_UPSTREAM_DIR=/tmp/monstro-memory-upstream` for the refreshed pinned
-tree, or refresh the default cache before relying on oracle results.
+The cached `.oracle-upstream` now matches the v2.39.0 pin (`59fedc7e`); the
+full `make verify` passed against it on 2026-12-16 with zero unexpected
+findings.
 
 Next obtain the representative fixture and native AMD64 host. Capture the full
 production workloads using the new diagnostics, establish allocation versus

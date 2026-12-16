@@ -396,6 +396,15 @@ func TestEreaderDevices(t *testing.T) {
 	r := newRig(t)
 	self := r.id("trial-listener")
 	device := `{"name":"k","email":"k@x.org","availabilityOption":"specificUsers","users":["` + self + `"]}`
+	if _, err := r.db.Exec(context.Background(), `UPDATE users SET permissions = json_set(permissions, '$.createEreader', json('false')) WHERE id = ?`, self); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.status("trial-listener", "POST", "/api/me/ereader-devices", `{"ereaderDevices":[`+device+`]}`); got != 403 {
+		t.Errorf("without createEreader: %d, want 403", got)
+	}
+	if _, err := r.db.Exec(context.Background(), `UPDATE users SET permissions = json_set(permissions, '$.createEreader', json('true')) WHERE id = ?`, self); err != nil {
+		t.Fatal(err)
+	}
 	if got := r.status("trial-listener", "POST", "/api/me/ereader-devices", `{"ereaderDevices":[`+device+`,`+device+`]}`); got != 400 {
 		t.Errorf("duplicate names: %d", got)
 	}
@@ -595,6 +604,10 @@ func TestOnlyRootDeletesRootAPIKey(t *testing.T) {
 func TestEreaderSaveKeepsSharedDevices(t *testing.T) {
 	r := newRig(t)
 	self := r.id("trial-listener")
+	// v2.39.0 MeController.updateUserEReaderDevices needs createEreader.
+	if _, err := r.db.Exec(context.Background(), `UPDATE users SET permissions = json_set(permissions, '$.createEreader', json('true')) WHERE id = ?`, self); err != nil {
+		t.Fatal(err)
+	}
 	_, err := r.st.UpdateEmail(context.Background(), func(e *settings.Email) error {
 		e.EreaderDevices = []settings.EreaderDevice{{Name: "shared", Email: "s@x.org", AvailabilityOption: "guestOrUp", Users: []string{"stale"}}}
 		return nil

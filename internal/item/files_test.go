@@ -128,21 +128,28 @@ func TestCoverRawIsPublicAndCached(t *testing.T) {
 	mustWrite(t, cover, "raw-cover-bytes")
 	r.exec(`UPDATE libraryFolders SET path=? WHERE id='f1'`, dir)
 	r.exec(`UPDATE books SET coverPath=? WHERE id='b1'`, cover)
-	rec := r.do(nil, "GET", "/api/items/i1/cover?raw=1&ts=123", "")
+	// The cover route takes UUID ids only (v2.39.0).
+	if rec := r.do(nil, "GET", "/api/items/i1/cover?raw=1", ""); rec.Code != 400 {
+		t.Fatalf("non-UUID id: %d", rec.Code)
+	}
+	const i1, i2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	r.exec(`UPDATE libraryItems SET id=? WHERE id='i1'`, i1)
+	r.exec(`UPDATE libraryItems SET id=? WHERE id='i2'`, i2)
+	rec := r.do(nil, "GET", "/api/items/"+i1+"/cover?raw=1&ts=123", "")
 	if rec.Code != 200 || rec.Body.String() != "raw-cover-bytes" || rec.Header().Get("Cache-Control") != "private, max-age=86400" || rec.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("raw cover: %d %v %q", rec.Code, rec.Header(), rec.Body)
 	}
-	if rec := r.do(nil, "GET", "/api/items/i1/cover?raw=1", ""); rec.Header().Get("Cache-Control") != "public, max-age=0" {
+	if rec := r.do(nil, "GET", "/api/items/"+i1+"/cover?raw=1", ""); rec.Header().Get("Cache-Control") != "public, max-age=0" {
 		t.Fatalf("Cache-Control %q", rec.Header().Get("Cache-Control"))
 	}
-	testassert.RequireStatus(t, r.do(nil, "GET", "/api/items/i1/cover?format=gif", ""), 400, "unsupported format")
-	testassert.RequireStatus(t, r.do(nil, "GET", "/api/items/i2/cover?raw=1", ""), 404, "item without cover")
+	testassert.RequireStatus(t, r.do(nil, "GET", "/api/items/"+i1+"/cover?format=gif", ""), 400, "unsupported format")
+	testassert.RequireStatus(t, r.do(nil, "GET", "/api/items/"+i2+"/cover?raw=1", ""), 404, "item without cover")
 	r.exec(`UPDATE books SET coverPath='/etc/hosts' WHERE id='b1'`)
 	testassert.RequireStatus(t,
-		r.do(nil, "GET", "/api/items/i1/cover?raw=1", ""),
+		r.do(nil, "GET", "/api/items/"+i1+"/cover?raw=1", ""),
 		404, "cover outside library and metadata")
 	testassert.RequireStatus(t,
-		r.do(nil, "GET", "/api/items/i1/cover", ""),
+		r.do(nil, "GET", "/api/items/"+i1+"/cover", ""),
 		404, "resized cover outside library and metadata")
 }
 

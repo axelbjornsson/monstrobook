@@ -14,6 +14,7 @@ import (
 	"monstrobook/internal/httpx"
 	"monstrobook/internal/item"
 	"monstrobook/internal/library"
+	"monstrobook/internal/text"
 )
 
 // shelf is one home-page shelf of GET /api/libraries/{id}/personalized
@@ -441,7 +442,7 @@ func (e *shelfEnv) newestAuthors() (any, int, int, error) {
 
 // authorView is Author.toOldJSONExpanded(numBooks).
 func authorView(a db.Author, numBooks int) author.View {
-	return author.View{ID: a.ID, ASIN: a.ASIN, Name: a.Name, Description: a.Description, ImagePath: a.ImagePath, LibraryID: db.Val(a.LibraryID),
+	return author.View{ID: a.ID, ASIN: a.ASIN, Name: a.Name, Description: text.SanitizeOptional(a.Description), ImagePath: a.ImagePath, LibraryID: db.Val(a.LibraryID),
 		AddedAt: a.CreatedAt.Millis(), UpdatedAt: a.UpdatedAt.Millis(), NumBooks: &numBooks}
 }
 

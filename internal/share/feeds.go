@@ -145,6 +145,9 @@ func (h *Handler) closeFeed(w http.ResponseWriter, r *http.Request) error {
 // media (/item/{episodeId}/...) and the cover (/cover.*).
 func (h *Handler) publicFeed(w http.ResponseWriter, r *http.Request) error {
 	slug := r.PathValue("slug")
+	if strings.ContainsRune(slug, 0) { // RssFeedManager rejects a NUL in the slug (v2.39.0)
+		return httpx.BadRequest("")
+	}
 	tail := r.PathValue("tail")
 	first, rest, _ := strings.Cut(tail, "/")
 	switch {

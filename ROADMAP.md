@@ -1,6 +1,6 @@
 # Roadmap
 
-Monstrobook currently tracks **Audiobookshelf v2.38.0** compatibility with zero
+Monstrobook currently tracks **Audiobookshelf v2.39.0** compatibility with zero
 unexpected Twin-Server Differential Oracle findings (`make verify` passing
 across HTTP, all 26 SQLite tables, 3-audience Socket.IO, filesystem/`metadata.json`,
 outbound stubs, and bidirectional TS↔Go rollback).

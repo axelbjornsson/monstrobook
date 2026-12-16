@@ -163,6 +163,11 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	admin("POST /api/podcasts/feed", h.feed)
 	admin("POST /api/podcasts/opml/parse", h.parseOPML)
 	admin("POST /api/podcasts/opml/create", h.createFromOPML)
+	// The batch routes check the permission and every podcast themselves.
+	mux.Handle("POST /api/podcasts/episodes/batch/get", httpx.Handler(h.batchGet))
+	mux.Handle("POST /api/podcasts/episodes/batch/update", httpx.Handler(h.batchUpdate))
+	mux.Handle("POST /api/podcasts/episodes/batch/delete", httpx.Handler(h.batchDelete))
+	mux.Handle("POST /api/podcasts/episodes/batch/download", httpx.Handler(h.batchDownload))
 	onItem := func(pattern string, fn func(http.ResponseWriter, *http.Request, *item.Item) error) {
 		mux.Handle(pattern, h.onItem(fn))
 	}

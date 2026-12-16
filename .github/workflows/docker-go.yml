@@ -1,6 +1,6 @@
 name: Build and Push Go Docker Image
 
-# Builds ghcr.io/<owner>/monstrobook: the official v2.38.0 web client served by
+# Builds ghcr.io/<owner>/monstrobook: the official v2.39.0 web client served by
 # the Monstrobook Go server (see Dockerfile). Pull requests build the image
 # without pushing. Master publishes :dev. Only release.yml publishes :latest.
 
@@ -38,7 +38,7 @@ env:
 
 jobs:
   # Runs Go unit/lint/cross-builds plus the live Twin-Server Differential Oracle
-  # (pinned TS v2.38.0 vs Go across HTTP, 26 SQLite tables, Socket.IO, FS,
+  # (pinned TS v2.39.0 vs Go across HTTP, 26 SQLite tables, Socket.IO, FS,
   # stubs, and bidirectional TS<->Go rollback).
   verify:
     name: Unified replacement verification

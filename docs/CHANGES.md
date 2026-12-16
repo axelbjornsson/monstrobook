@@ -63,6 +63,10 @@ rewrite (`git log 7051b3e5..HEAD`).
 
 - Filter menus are computed on demand and invalidated after writes (the old
   build kept patched in-memory copies).
+- `GET /api/libraries/:id/series` without `limit` (or with `limit=0`) returns
+  every series, like the items list. Upstream passes the 0 through as SQL
+  `LIMIT 0` and answers `results: []` with a non-zero `total`. Every audited
+  client sends a positive `limit`.
 
 ## Playback
 
@@ -175,6 +179,40 @@ rewrite (`git log 7051b3e5..HEAD`).
   devices that list a single user.
 - A non-root admin can no longer delete an API key owned by root (403).
 - Usernames are unique case-insensitively, as login already matched them.
+
+## Audiobookshelf v2.39.0
+
+Upstream v2.39.0 behaviour that Go now follows (client-visible):
+
+- Failed local logins share one server-wide limit (no client-IP key) and only
+  failed requests count; refresh and OpenID routes are not limited. Failed
+  `PATCH /api/me/password` requests are limited per user.
+- `POST /api/upload` refuses to replace an existing file (409
+  `UPLOAD_PATH_EXISTS`) unless the form sets `overwrite` and the user may update
+  and delete; adding files to an existing folder needs the update permission.
+  Coded failures answer JSON `{code, error}`; a failed upload removes what it
+  wrote. `pathexists` uses the same nested-item rule.
+- `POST /api/podcasts/episodes/batch/{get,update,delete,download}` are new.
+  Batch delete, like single episode delete, recalculates the item's
+  `libraryFiles` and `size` in one transaction before `playlist_updated` and
+  `item_updated`, so both carry the new `numFiles` and `size` (upstream sends
+  stale values).
+- Episode PATCH accepts a chapter starting at 0 and an enclosure length sent as
+  a numeric string.
+- Author descriptions are sanitized when stored and when returned; plain-text
+  stripping also removes entity-encoded tags.
+- `POST /api/me/ereader-devices` needs the `createEreader` permission.
+- Item cover and author image ids must be UUIDs (400); an RSS slug with a NUL
+  byte is a 400.
+- Batch playlist adds refuse items of another library.
+
+- An admin may sync another user's local session (`/api/session/local`,
+  `local-all`); the session keeps its owner and the progress is the admin's.
+  Other users get 403 `Unauthorized`. A hard episode delete removes the audio
+  file at its stored path.
+
+Databases stamped v2.37.2, v2.38.0 or v2.39.0 all open (same schema); this is
+the rollback contract, not a protocol difference.
 
 ## Removed emulation
 

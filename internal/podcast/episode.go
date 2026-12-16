@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -187,7 +188,7 @@ func (h *Handler) trimOldest(ctx context.Context, it *item.Item, justAdded strin
 			slog.Warn("podcast: refusing to remove oldest episode file outside item directory", "path", file.Metadata.Path, "itemDir", db.Val(it.Path))
 			continue
 		}
-		if err := h.deleteEpisode(ctx, it, ep.ID, file.Ino); err != nil {
+		if err := h.deleteEpisodes(ctx, []episodeGroup{{it, []item.Episode{ep}}}); err != nil {
 			return err
 		}
 		unignore := h.ignoreWatch(db.Val(it.Path))
@@ -200,38 +201,59 @@ func (h *Handler) trimOldest(ctx context.Context, it *item.Item, justAdded strin
 	return nil
 }
 
-// deleteEpisode removes an episode's playlist entries, episode row, progress,
-// libraryFiles entry, libraryItems.size, and podcasts.numEpisodes in one
-// transaction, then announces playlist changes after commit.
-func (h *Handler) deleteEpisode(ctx context.Context, it *item.Item, episodeID, ino string) error {
+// episodeGroup is episodes of one podcast item.
+type episodeGroup struct {
+	item     *item.Item
+	episodes []item.Episode
+}
+
+// deleteEpisodes removes the episodes' playlist entries, rows and progress,
+// drops their audio files from each item's libraryFiles and recomputes
+// libraryItems.size and podcasts.numEpisodes in one transaction, then
+// announces playlist changes after commit.
+func (h *Handler) deleteEpisodes(ctx context.Context, groups []episodeGroup) error {
+	var episodeIDs []string
+	for _, g := range groups {
+		for _, ep := range g.episodes {
+			episodeIDs = append(episodeIDs, ep.ID)
+		}
+	}
 	var changes []item.PlaylistChange
 	err := h.db.Tx(ctx, func(ctx context.Context) error {
 		var err error
-		changes, err = item.DeleteEpisodeRows(ctx, h.db, []string{episodeID})
+		changes, err = item.DeleteEpisodeRows(ctx, h.db, episodeIDs)
 		if err != nil {
 			return err
 		}
-		var stored db.JSON[[]db.LibraryFile]
-		if err := h.db.Get(ctx, &stored, `SELECT libraryFiles FROM libraryItems WHERE id=?`, it.ID); err != nil {
-			return err
-		}
-		files := stored.V
-		if ino != "" { // an empty ino must not match every file whose stat failed at scan time
-			files = slices.DeleteFunc(files, func(f db.LibraryFile) bool { return f.Ino == ino })
-		}
-		files = nonNilFiles(files)
-		var size int64
-		for _, f := range files {
-			size += f.Metadata.Size
-		}
 		now := db.Now()
-		row := db.LibraryItem{ID: it.ID, Size: &size, UpdatedAt: now}
-		row.LibraryFiles.V = files
-		if err := h.db.Update(ctx, "libraryItems", &row, "libraryFiles", "size", "updatedAt"); err != nil {
-			return err
+		for _, g := range groups {
+			inos := map[string]bool{}
+			for _, ep := range g.episodes {
+				// an empty ino must not match every file whose stat failed at scan time
+				if ino := ep.AudioFile.V.Ino; ino != "" {
+					inos[ino] = true
+				}
+			}
+			var stored db.JSON[[]db.LibraryFile]
+			if err := h.db.Get(ctx, &stored, `SELECT libraryFiles FROM libraryItems WHERE id=?`, g.item.ID); err != nil {
+				return err
+			}
+			files := nonNilFiles(slices.DeleteFunc(stored.V, func(f db.LibraryFile) bool { return inos[f.Ino] }))
+			var size int64
+			for _, f := range files {
+				size += f.Metadata.Size
+			}
+			row := db.LibraryItem{ID: g.item.ID, Size: &size, UpdatedAt: now}
+			row.LibraryFiles.V = files
+			if err := h.db.Update(ctx, "libraryItems", &row, "libraryFiles", "size", "updatedAt"); err != nil {
+				return err
+			}
+			podcastID := g.item.Podcast.ID
+			if _, err := h.db.Exec(ctx, `UPDATE podcasts SET numEpisodes=(SELECT COUNT(*) FROM podcastEpisodes WHERE podcastId=?),updatedAt=? WHERE id=?`, podcastID, now, podcastID); err != nil {
+				return err
+			}
 		}
-		_, err = h.db.Exec(ctx, `UPDATE podcasts SET numEpisodes=(SELECT COUNT(*) FROM podcastEpisodes WHERE podcastId=?),updatedAt=? WHERE id=?`, it.Podcast.ID, now, it.Podcast.ID)
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
@@ -365,15 +387,68 @@ type episodePatch struct {
 	Season      *string                  `json:"season"`
 	EpisodeType *string                  `json:"episodeType"`
 	Enclosure   nullable[enclosurePatch] `json:"enclosure"`
-	Chapters    *[]db.Chapter            `json:"chapters"`
+	Chapters    *[]chapterPatch          `json:"chapters"`
 	PublishedAt *int64                   `json:"publishedAt"`
 }
 
 // enclosurePatch replaces the enclosure when it has a url.
 type enclosurePatch struct {
-	URL    *string `json:"url"`
-	Type   string  `json:"type"`
-	Length *int64  `json:"length"`
+	URL    *string       `json:"url"`
+	Type   string        `json:"type"`
+	Length enclosureSize `json:"length"`
+}
+
+// enclosureSize is an enclosure length sent as a number or a numeric string;
+// anything else, negative or not finite, is no size (v2.39.0). A fraction is
+// truncated.
+type enclosureSize struct{ V *int64 }
+
+func (s *enclosureSize) UnmarshalJSON(data []byte) error {
+	s.V = nil
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var n float64
+	switch v := raw.(type) {
+	case float64:
+		n = v
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil
+		}
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return nil
+		}
+		n = parsed
+	default:
+		return nil
+	}
+	if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+		return nil
+	}
+	s.V = db.Ptr(int64(n))
+	return nil
+}
+
+// chapterPatch is a chapter of the request; Valid reports a title and a start.
+type chapterPatch struct {
+	db.Chapter
+	hasTitle, hasStart bool
+}
+
+func (c *chapterPatch) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &c.Chapter); err != nil {
+		return err
+	}
+	var present struct {
+		Title *string  `json:"title"`
+		Start *float64 `json:"start"`
+	}
+	_ = json.Unmarshal(data, &present) // the same bytes decoded above
+	c.hasTitle, c.hasStart = present.Title != nil && *present.Title != "", present.Start != nil
+	return nil
 }
 
 // patchedColumns are the columns apply may change.
@@ -381,8 +456,8 @@ var patchedColumns = []string{"season", "episode", "episodeType", "title", "subt
 	"enclosureType", "publishedAt", "chapters", "updatedAt"}
 
 // apply writes the present fields of p to row. Description and subtitle are
-// sanitized HTML (PodcastController.js:430-445). Chapters are ignored unless
-// every one has a title and a non-zero start (js:451).
+// sanitized HTML (buildEpisodeUpdatePayload). Chapters are ignored unless
+// every one has a non-empty title and a start (0 included since v2.39.0).
 func (p episodePatch) apply(row *db.PodcastEpisode) {
 	set := func(dst **string, v *string) {
 		if v != nil && db.Val(*dst) != *v {
@@ -406,11 +481,14 @@ func (p episodePatch) apply(row *db.PodcastEpisode) {
 		if e := p.Enclosure.V; e == nil {
 			row.EnclosureURL, row.EnclosureSize, row.EnclosureType = nil, nil, nil
 		} else if e.URL != nil {
-			row.EnclosureURL, row.EnclosureSize, row.EnclosureType = e.URL, e.Length, ptrIfSet(e.Type)
+			row.EnclosureURL, row.EnclosureSize, row.EnclosureType = e.URL, e.Length.V, ptrIfSet(e.Type)
 		}
 	}
-	if c := p.Chapters; c != nil && !slices.ContainsFunc(*c, func(ch db.Chapter) bool { return ch.Title == "" || ch.Start == 0 }) {
-		row.Chapters.V = *c
+	if c := p.Chapters; c != nil && !slices.ContainsFunc(*c, func(ch chapterPatch) bool { return !ch.hasTitle || !ch.hasStart }) {
+		row.Chapters.V = make([]db.Chapter, len(*c))
+		for i, ch := range *c {
+			row.Chapters.V[i] = ch.Chapter
+		}
 	}
 	if ms := p.PublishedAt; ms != nil && (row.PublishedAt.IsZero() || row.PublishedAt.Millis() != *ms) {
 		row.PublishedAt = db.FromMillis(*ms)
@@ -457,26 +535,33 @@ func (h *Handler) removeEpisode(w http.ResponseWriter, r *http.Request, it *item
 	if !ok {
 		return httpx.NotFound()
 	}
-	file := ep.AudioFile.V
-	if err := h.deleteEpisode(r.Context(), it, id, file.Ino); err != nil {
+	if err := h.deleteEpisodes(r.Context(), []episodeGroup{{it, []item.Episode{ep}}}); err != nil {
 		return httpx.Internal("database write failed", err)
 	}
-	if r.URL.Query().Get("hard") == "1" && file.Metadata.Path != "" {
-		if pathInDir(file.Metadata.Path, db.Val(it.Path)) {
-			unignore := h.ignoreWatch(db.Val(it.Path))
-			if err := os.Remove(file.Metadata.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				slog.Warn("podcast: hard delete episode file", "path", file.Metadata.Path, "error", err)
-			}
-			unignore()
-		} else {
-			slog.Warn("podcast: refusing to hard delete episode file outside item directory", "path", file.Metadata.Path, "itemDir", db.Val(it.Path))
-		}
+	if r.URL.Query().Get("hard") == "1" {
+		h.removeEpisodeFile(it, ep)
 	}
 	updated := h.announce(r.Context(), it.ID)
 	if updated == nil {
 		return httpx.Internal("database read failed", errors.New("reload item after episode delete"))
 	}
 	return httpx.JSON(w, r, updated.Full())
+}
+
+// removeEpisodeFile deletes the audio file of an episode at its stored path
+// (PodcastController.js removeEpisodeAudioFiles).
+func (h *Handler) removeEpisodeFile(it *item.Item, ep item.Episode) {
+	file := ep.AudioFile.V.Metadata.Path
+	if file == "" {
+		return
+	}
+	unignore := h.ignoreWatch(db.Val(it.Path))
+	defer unignore()
+	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("podcast: hard delete episode file", "path", file, "error", err)
+		return
+	}
+	slog.Info("podcast: hard deleted episode file", "path", file)
 }
 
 func pathInDir(filePath, dirPath string) bool {

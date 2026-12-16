@@ -20,6 +20,7 @@ import (
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
 	"monstrobook/internal/httpx"
+	idgen "monstrobook/internal/ids"
 	"monstrobook/internal/media"
 )
 
@@ -49,12 +50,15 @@ func (h *Handler) coverDir(ref itemRef, withItem bool) string {
 // against a user.
 func (h *Handler) cover(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
+	if r.URL.Query().Get("ts") != "" { // set before any check, as upstream does
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	}
+	if !idgen.Valid(r.PathValue("id")) { // upstream v2.39.0 isUUID
+		return httpx.BadRequest("")
+	}
 	ref, err := h.loadRef(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
-	}
-	if r.URL.Query().Get("ts") != "" { // set before any existence check, as upstream does
-		w.Header().Set("Cache-Control", "private, max-age=86400")
 	}
 	path, err := h.coverPath(ctx, ref)
 	if err != nil {

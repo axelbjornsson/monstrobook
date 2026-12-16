@@ -354,8 +354,8 @@ func (r *OpenAPIRecorder) BuildDocument(manifest RouteManifest) OpenAPIDocument 
 		OpenAPI: "3.0.3",
 		Info: OpenAPIInfo{
 			Title:       "Monstrobook / Audiobookshelf API",
-			Version:     "2.38.0",
-			Description: "Auto-generated OpenAPI 3.0.3 specification from pinned upstream Audiobookshelf v2.38.0 via the Twin-Server Differential Oracle.",
+			Version:     "2.39.0",
+			Description: "Auto-generated OpenAPI 3.0.3 specification from pinned upstream Audiobookshelf v2.39.0 via the Twin-Server Differential Oracle.",
 		},
 		Servers: []OpenAPIServer{
 			{URL: "/audiobookshelf", Description: "Default router base path"},

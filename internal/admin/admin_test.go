@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -413,6 +416,127 @@ func TestUpload(t *testing.T) {
 		"not multipart":  {httptest.NewRequest("POST", "/api/upload", strings.NewReader("no")), true, 400},
 	} {
 		testassert.CheckStatus(t, e.do(listenerID, c.upload, c.r), c.status, "%s", name)
+	}
+}
+
+// uploadFiles is a multipart upload of the named files, each holding content.
+func uploadFiles(t *testing.T, fields map[string]string, content string, filenames ...string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	for k, v := range fields {
+		_ = w.WriteField(k, v)
+	}
+	for i, name := range filenames {
+		part, err := w.CreateFormFile(fmt.Sprint(i), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = part.Write([]byte(content))
+	}
+	_ = w.Close()
+	r := httptest.NewRequest("POST", "/api/upload", &body)
+	r.Header.Set("Content-Type", w.FormDataContentType())
+	return r
+}
+
+// doAs sends r as user with the upload permission and the given update and delete permissions.
+func (e *env) doAs(user string, update, del bool, r *http.Request) *httptest.ResponseRecorder {
+	e.t.Helper()
+	var u db.User
+	if err := e.d.Get(e.t.Context(), &u, "SELECT * FROM users WHERE id = ?", user); err != nil {
+		e.t.Fatal(err)
+	}
+	u.Permissions.V.Upload, u.Permissions.V.Update, u.Permissions.V.Delete = true, update, del
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), auth.NewPrincipal(u))))
+	return w
+}
+
+func TestUploadConflictsAndOverwrite(t *testing.T) {
+	e := newEnv(t)
+	root := t.TempDir()
+	e.exec("UPDATE libraryFolders SET path = ? WHERE id = ?", root, abFolder)
+	fields := map[string]string{"title": "Book", "library": audiobooks, "folder": abFolder, "author": "Ann"}
+	dir := filepath.Join(root, "Ann", "Book")
+	read := func(name string) string {
+		data, _ := os.ReadFile(filepath.Join(dir, name))
+		return string(data)
+	}
+	code := func(w *httptest.ResponseRecorder) string {
+		var body struct{ Code, Error string }
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		return body.Code
+	}
+	if w := e.doAs(listenerID, false, false, uploadFiles(t, fields, "one", "a.mp3")); w.Code != 200 {
+		t.Fatalf("new folder: %d %s", w.Code, w.Body)
+	}
+	// An existing folder needs the update permission.
+	if w := e.doAs(listenerID, false, false, uploadFiles(t, fields, "two", "b.mp3")); w.Code != 403 {
+		t.Fatalf("existing folder without update: %d %s", w.Code, w.Body)
+	}
+	if w := e.doAs(listenerID, true, false, uploadFiles(t, fields, "two", "b.mp3")); w.Code != 200 || read("b.mp3") != "two" {
+		t.Fatalf("add to existing folder: %d %s", w.Code, w.Body)
+	}
+	// An existing file is a 409 and the files this request wrote are removed.
+	w := e.doAs(listenerID, true, false, uploadFiles(t, fields, "three", "c.mp3", "a.mp3"))
+	if w.Code != 409 || code(w) != "UPLOAD_PATH_EXISTS" || read("a.mp3") != "one" {
+		t.Fatalf("existing file: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "c.mp3")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("c.mp3 left behind: %v", err)
+	}
+	// Overwrite needs update and delete.
+	over := map[string]string{"title": "Book", "library": audiobooks, "folder": abFolder, "author": "Ann", "overwrite": "true"}
+	if w := e.doAs(listenerID, true, false, uploadFiles(t, over, "four", "a.mp3")); w.Code != 403 {
+		t.Fatalf("overwrite without delete: %d", w.Code)
+	}
+	if w := e.doAs(listenerID, true, true, uploadFiles(t, over, "four", "a.mp3")); w.Code != 200 || read("a.mp3") != "four" {
+		t.Fatalf("overwrite: %d %s %q", w.Code, w.Body, read("a.mp3"))
+	}
+	if w := e.doAs(listenerID, true, true, uploadFiles(t, fields, "x", "d.mp3", "D.MP3")); w.Code != 409 || code(w) != "UPLOAD_DUPLICATE_FILENAME" {
+		t.Fatalf("duplicate names: %d %s", w.Code, w.Body)
+	}
+	if w := e.doAs(listenerID, true, true, uploadFiles(t, fields, "x", "..")); w.Code != 400 || strings.TrimSpace(w.Body.String()) != "Invalid file name" {
+		t.Fatalf("invalid file name: %d %s", w.Code, w.Body)
+	}
+	empty := map[string]string{"title": "??", "library": audiobooks, "folder": abFolder, "author": "Ann"}
+	if w := e.doAs(listenerID, true, true, uploadFiles(t, empty, "x", "e.mp3")); w.Code != 400 || strings.TrimSpace(w.Body.String()) != "Invalid upload path" {
+		t.Fatalf("empty title: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(filepath.Join(root, "Ann", "e.mp3")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("an empty title wrote into the author folder")
+	}
+	// A folder inside an existing library item is refused, and the folders made for it are removed.
+	e.exec("UPDATE libraryItems SET path = ?, title = 'Owned' WHERE id = '91bb63f7-97c9-4230-8fd0-1dfd994977ea'", filepath.Join(root, "Ann"))
+	nested := map[string]string{"title": "Book", "library": audiobooks, "folder": abFolder, "author": "Ann", "series": "New"}
+	w = e.doAs(listenerID, true, true, uploadFiles(t, nested, "x", "f.mp3"))
+	var body struct {
+		Code, Error, LibraryItemTitle string
+	}
+	if _ = json.Unmarshal(w.Body.Bytes(), &body); w.Code != 409 || body.Code != "UPLOAD_LIBRARY_ITEM_EXISTS" || body.LibraryItemTitle != "Owned" || body.Error != "Library item exists: Owned" {
+		t.Fatalf("nested: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(filepath.Join(root, "Ann", "New")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("nested upload created a folder")
+	}
+}
+
+func TestUploadRollsBackCreatedFolders(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	e := newEnv(t)
+	root := t.TempDir()
+	e.exec("UPDATE libraryFolders SET path = ? WHERE id = ?", root, abFolder)
+	if err := os.Chmod(root, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o755) })
+	fields := map[string]string{"title": "Book", "library": audiobooks, "folder": abFolder, "author": "Ann"}
+	w := e.doAs(listenerID, true, true, uploadFiles(t, fields, "x", "a.mp3"))
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "UPLOAD_FOLDER_NOT_WRITABLE") {
+		t.Fatalf("read-only folder: %d %s", w.Code, w.Body)
 	}
 }
 

@@ -81,6 +81,7 @@ type localResult struct {
 	Success        bool    `json:"success"`
 	ProgressSynced *bool   `json:"progressSynced,omitempty"`
 	Error          string  `json:"error,omitempty"`
+	StatusCode     int     `json:"statusCode,omitempty"` // 403 for another user's session (v2.39.0)
 	forbidden      bool
 }
 
@@ -191,6 +192,13 @@ func (h *Handler) syncLocal(r *http.Request, user *auth.Principal, upload localS
 		res.forbidden = true
 		return res
 	}
+	// Another user's session is refused unless the user is an admin; the result
+	// carries upstream's statusCode and error (PlaybackSessionManager.js:207).
+	notOwner := func(err error) localResult {
+		res := failForbidden("Unauthorized", err)
+		res.StatusCode = http.StatusForbidden
+		return res
+	}
 	m, err := h.loadMedia(ctx, upload.LibraryItemID, upload.EpisodeID)
 	if err != nil {
 		return fail("Media item not found", err)
@@ -223,8 +231,8 @@ func (h *Handler) syncLocal(r *http.Request, user *auth.Principal, upload localS
 	if err != nil {
 		return fail("Failed to save session", err)
 	}
-	if stored && owner != user.ID {
-		return failForbidden("Session belongs to another user", errSessionForbidden)
+	if stored && owner != user.ID && !user.IsAdmin() {
+		return notOwner(errSessionForbidden)
 	}
 	if !stored {
 		// A new local session keeps the client's date and weekday; updates
@@ -243,10 +251,10 @@ func (h *Handler) syncLocal(r *http.Request, user *auth.Principal, upload localS
 	s.StartTime, s.CurrentTime, s.TimeListening, s.StartedAt = upload.StartTime, upload.CurrentTime, upload.TimeListening, started
 	s.MediaMetadata = overlayMetadata(m.metadata, upload.MediaMetadata)
 	s.DeviceInfo = device // s.Duration stays the item's: the client's is always replaced (PlaybackSessionManager.js:203)
-	stale, err := h.saveLocal(ctx, s)
+	stale, err := h.saveLocal(ctx, s, user.IsAdmin())
 	if err != nil {
 		if errors.Is(err, errSessionForbidden) {
-			return failForbidden("Session belongs to another user", err)
+			return notOwner(err)
 		}
 		return fail("Failed to save session", err)
 	}

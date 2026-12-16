@@ -144,7 +144,7 @@ func (h *Handler) authorUpdated(ctx context.Context, c *changes, id string, src 
 		return err
 	}
 	c.events = append(c.events, event{"author_updated", authorExpandedEvent{
-		authorEvent{a.ID, db.Val(a.Name), db.Val(a.LibraryID), a.CreatedAt.UnixMilli(), a.UpdatedAt.UnixMilli()}, a.ASIN, a.Description, a.ImagePath, n}})
+		authorEvent{a.ID, db.Val(a.Name), db.Val(a.LibraryID), a.CreatedAt.UnixMilli(), a.UpdatedAt.UnixMilli()}, a.ASIN, text.SanitizeOptional(a.Description), a.ImagePath, n}})
 	return nil
 }
 

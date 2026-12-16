@@ -1,6 +1,6 @@
 {
   "repo": "https://github.com/advplyr/audiobookshelf.git",
-  "version": "2.38.0",
-  "commit": "1430c9fc642d586ff91c8d4cbed20aab2c47e473",
-  "image": "ghcr.io/advplyr/audiobookshelf:2.38.0"
+  "version": "2.39.0",
+  "commit": "59fedc7ebd3f1b623a335ec14736de6f6d8c0331",
+  "image": "ghcr.io/advplyr/audiobookshelf:2.39.0"
 }

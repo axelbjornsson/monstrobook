@@ -116,10 +116,41 @@ func Sanitize(input string) string {
 	return out.String()
 }
 
+// SanitizeOptional is Sanitize for a nullable stored description: nil and ""
+// are kept, and a value that sanitizes to nothing becomes nil (upstream
+// `sanitize(description) || null`).
+func SanitizeOptional(input *string) *string {
+	if input == nil || *input == "" {
+		return input
+	}
+	if out := Sanitize(*input); out != "" {
+		return &out
+	}
+	return nil
+}
+
 // Strip returns the text of input with every tag removed, entities decoded,
 // script, style, textarea and option content dropped, and surrounding space
-// trimmed.
+// trimmed. Decoding can reveal a tag that was only encoded ("&lt;b&gt;"), so
+// the text is stripped again, up to five passes in all, until it no longer
+// changes (upstream stripAllTags, v2.39.0).
 func Strip(input string) string {
+	out := stripOnce(input)
+	for range 4 {
+		if !strings.ContainsAny(out, "<&") {
+			break
+		}
+		next := stripOnce(out)
+		if next == out {
+			break
+		}
+		out = next
+	}
+	return out
+}
+
+// stripOnce is one pass of Strip.
+func stripOnce(input string) string {
 	var out strings.Builder
 	skip := 0
 	each(input, func(t token) {

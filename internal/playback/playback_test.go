@@ -513,7 +513,7 @@ func TestDeviceRowIsWrittenFromClientDeviceInfo(t *testing.T) {
 	}
 	play(`{"deviceId":"dev-2","clientName":"Abs iOS","model":"iPhone"}`)
 	d = read("dev-2")
-	if d.ClientVersion != "2.38.0" || db.Val(d.DeviceName) != "Unknown iPhone" || d.DeviceVersion != nil {
+	if d.ClientVersion != "2.39.0" || db.Val(d.DeviceName) != "Unknown iPhone" || d.DeviceVersion != nil {
 		t.Errorf("ios device = %+v", d)
 	}
 	play(`{"deviceId":"dev-3"}`)
@@ -846,6 +846,19 @@ func TestLocalSyncCrossUserIDORAndAccess(t *testing.T) {
 	testassert.NoError(t, json.Unmarshal(e.expect(t, 200, finisherID, "POST", "/api/session/local-all", batch).Body.Bytes(), &res))
 	if len(res.Results) != 1 || res.Results[0].Success || res.Results[0].Error == "" {
 		t.Fatalf("local-all cross-user hijack result = %+v, want failure", res.Results)
+	}
+
+	// An admin may sync another user's session (PlaybackSessionManager.js:207):
+	// the row keeps its owner and the progress lands on the admin.
+	adminSync := fmt.Sprintf(`{"id":%q,"libraryItemId":%q,"currentTime":42,"timeListening":7,"startedAt":%d,"updatedAt":%d}`, sharedUUID, novelItem, now-1000, now+6000)
+	e.expect(t, 200, rootID, "POST", "/api/session/local", adminSync)
+	e.row(t, &owner, `SELECT userId FROM playbackSessions WHERE id = ?`, sharedUUID)
+	e.row(t, &cur, `SELECT currentTime FROM playbackSessions WHERE id = ?`, sharedUUID)
+	if owner != listenerID || cur != 42 {
+		t.Fatalf("admin sync: owner=%q cur=%v, want %q 42", owner, cur, listenerID)
+	}
+	if n := e.count(t, `SELECT COUNT(*) FROM mediaProgresses WHERE userId = ? AND currentTime = 42`, rootID); n != 1 {
+		t.Fatalf("admin sync stored %d progress rows for the admin, want 1", n)
 	}
 
 	// Same play_local_* client id from two users maps to distinct server session ids.

@@ -62,7 +62,7 @@ func TestStatus(t *testing.T) {
 	manager, _ := newPipelineManager(t)
 	for _, path := range []string{"/status", "/audiobookshelf/status"} {
 		w := serve(manager, "GET", path, "")
-		want := `{"app":"audiobookshelf","serverVersion":"2.38.0","isInit":true,"language":"en-us","authMethods":["local"],"authFormData":{"authLoginCustomMessage":""}}`
+		want := `{"app":"audiobookshelf","serverVersion":"2.39.0","isInit":true,"language":"en-us","authMethods":["local"],"authFormData":{"authLoginCustomMessage":""}}`
 		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
 			t.Errorf("%s: status=%d body=%s", path, w.Code, w.Body.String())
 		}

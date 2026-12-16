@@ -281,8 +281,8 @@ type seriesDetail struct {
 
 // accessibleSeries is SeriesController.middleware (js:95-119): an unknown
 // series, one in a library the user may not access, or one without a book the
-// user may see, is a 404. It returns the visible books in sequence order. The
-// library check is stricter than upstream, which only looks at the books.
+// user may see, is a 404 (upstream v2.39.0). It returns the visible books in
+// sequence order.
 func (h *Handler) accessibleSeries(ctx context.Context, user *auth.Principal, id string) (db.Series, []seriesBook, error) {
 	var series db.Series
 	switch err := h.db.Get(ctx, &series, `SELECT * FROM series WHERE id = ?`, id); {

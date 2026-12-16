@@ -177,8 +177,9 @@ func (h *Handler) upsert(ctx context.Context, row db.PlaybackSession) error {
 
 // upsertIfNewer behaves like upsert, except that when an existing row has a
 // strictly newer updatedAt, it leaves the stored row untouched and reports
-// stale = true.
-func (h *Handler) upsertIfNewer(ctx context.Context, row db.PlaybackSession) (stale bool, err error) {
+// stale = true. With anyOwner (an admin syncing, PlaybackSessionManager.js:207)
+// another user's row is updated too; its userId is kept.
+func (h *Handler) upsertIfNewer(ctx context.Context, row db.PlaybackSession, anyOwner bool) (stale bool, err error) {
 	err = h.db.Tx(ctx, func(ctx context.Context) error {
 		var existing struct {
 			UserID    *string `db:"userId"`
@@ -187,7 +188,7 @@ func (h *Handler) upsertIfNewer(ctx context.Context, row db.PlaybackSession) (st
 		err := h.db.Get(ctx, &existing, `SELECT userId, updatedAt FROM playbackSessions WHERE id = ?`, row.ID)
 		switch {
 		case err == nil:
-			if db.Val(existing.UserID) != db.Val(row.UserID) {
+			if !anyOwner && db.Val(existing.UserID) != db.Val(row.UserID) {
 				return errSessionForbidden
 			}
 			if !existing.UpdatedAt.IsZero() && existing.UpdatedAt.Millis() > row.UpdatedAt.Millis() {
@@ -204,12 +205,12 @@ func (h *Handler) upsertIfNewer(ctx context.Context, row db.PlaybackSession) (st
 	return stale, err
 }
 
-func (h *Handler) saveLocal(ctx context.Context, s *session) (stale bool, err error) {
+func (h *Handler) saveLocal(ctx context.Context, s *session, anyOwner bool) (stale bool, err error) {
 	row, err := s.row()
 	if err != nil {
 		return false, err
 	}
-	return h.upsertIfNewer(ctx, row)
+	return h.upsertIfNewer(ctx, row, anyOwner)
 }
 
 func (h *Handler) sessionOwner(ctx context.Context, id string) (stored bool, userID string, err error) {

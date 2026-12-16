@@ -35,7 +35,9 @@
       "method": "GET",
       "path": "/api/items/{{podcast}}",
       "role": "root",
-      "query": {"expanded": "1"},
+      "query": {
+        "expanded": "1"
+      },
       "expect_status": 200
     },
     {
@@ -60,6 +62,90 @@
       "expect_status": 200,
       "check_db": true,
       "check_sockets": true
+    },
+    {
+      "name": "batch-get-podcast-episodes",
+      "method": "POST",
+      "path": "/api/podcasts/episodes/batch/get",
+      "role": "root",
+      "body": {
+        "episodes": [
+          {
+            "libraryItemId": "{{podcast}}",
+            "episodeId": "{{ep3}}"
+          },
+          {
+            "libraryItemId": "{{podcast}}",
+            "episodeId": "missing-episode"
+          },
+          {
+            "libraryItemId": "{{podcast}}",
+            "episodeId": "{{ep1}}"
+          }
+        ]
+      },
+      "expect_status": 200
+    },
+    {
+      "name": "batch-get-podcast-episodes-duplicate",
+      "method": "POST",
+      "path": "/api/podcasts/episodes/batch/get",
+      "role": "root",
+      "body": {
+        "episodes": [
+          {
+            "libraryItemId": "{{podcast}}",
+            "episodeId": "{{ep1}}"
+          },
+          {
+            "libraryItemId": "{{podcast}}",
+            "episodeId": "{{ep1}}"
+          }
+        ]
+      },
+      "expect_status": 400
+    },
+    {
+      "name": "batch-update-podcast-episodes",
+      "method": "POST",
+      "path": "/api/podcasts/episodes/batch/update",
+      "role": "root",
+      "body": [
+        {
+          "libraryItemId": "{{podcast}}",
+          "episodeId": "{{ep3}}",
+          "payload": {
+            "title": "Oracle Batch Title",
+            "chapters": [
+              {
+                "id": 0,
+                "start": 0,
+                "end": 5,
+                "title": "Intro"
+              }
+            ]
+          }
+        }
+      ],
+      "expect_status": 200,
+      "check_db": true,
+      "check_sockets": true
+    },
+    {
+      "name": "batch-update-podcast-episodes-not-found",
+      "method": "POST",
+      "path": "/api/podcasts/episodes/batch/update",
+      "role": "root",
+      "body": [
+        {
+          "libraryItemId": "{{podcast}}",
+          "episodeId": "missing-episode",
+          "payload": {
+            "title": "x"
+          }
+        }
+      ],
+      "expect_status": 404
     },
     {
       "name": "get-podcast-downloads",
@@ -96,7 +182,9 @@
         }
       },
       "expect_status": 200,
-      "capture": {"new_pod": "id"},
+      "capture": {
+        "new_pod": "id"
+      },
       "check_db": true,
       "check_sockets": true
     },
@@ -105,7 +193,9 @@
       "method": "GET",
       "path": "/api/items/{{new_pod}}",
       "role": "root",
-      "query": {"expanded": "1"},
+      "query": {
+        "expanded": "1"
+      },
       "expect_status": 200
     },
     {
@@ -113,6 +203,42 @@
       "method": "DELETE",
       "path": "/api/items/{{new_pod}}",
       "role": "root",
+      "expect_status": 200,
+      "check_db": true,
+      "check_sockets": true
+    },
+    {
+      "name": "batch-download-podcast-episodes",
+      "method": "POST",
+      "path": "/api/podcasts/episodes/batch/download",
+      "role": "root",
+      "body": {
+        "episodes": [
+          {
+            "libraryItemId": "{{podcast}}",
+            "episodeId": "{{ep1}}"
+          },
+          {
+            "libraryItemId": "{{podcast}}",
+            "episodeId": "{{ep3}}"
+          }
+        ]
+      },
+      "expect_status": 200
+    },
+    {
+      "name": "batch-delete-podcast-episodes",
+      "method": "POST",
+      "path": "/api/podcasts/episodes/batch/delete",
+      "role": "root",
+      "body": {
+        "episodes": [
+          {
+            "libraryItemId": "{{podcast}}",
+            "episodeId": "{{ep3}}"
+          }
+        ]
+      },
       "expect_status": 200,
       "check_db": true,
       "check_sockets": true

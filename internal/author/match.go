@@ -12,6 +12,7 @@ import (
 	"monstrobook/internal/db"
 	"monstrobook/internal/httpx"
 	"monstrobook/internal/metadata"
+	"monstrobook/internal/text"
 )
 
 var asinPattern = regexp.MustCompile(`^[A-Z0-9]{10}$`)
@@ -64,9 +65,11 @@ func (h *Handler) match(w http.ResponseWriter, r *http.Request, user *auth.Princ
 			}
 		}
 	}
-	if found.Description != "" && db.Val(a.Description) != found.Description {
-		a.Description, updated = db.Ptr(found.Description), true
-		cols = append(cols, "description")
+	if found.Description != "" {
+		if description := text.SanitizeOptional(&found.Description); !same(a.Description, description) {
+			a.Description, updated = description, true
+			cols = append(cols, "description")
+		}
 	}
 	if updated {
 		if len(cols) > 0 {

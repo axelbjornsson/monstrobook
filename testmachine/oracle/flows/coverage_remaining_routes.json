@@ -35,11 +35,21 @@
     {"name": "me-stats-year-2026", "method": "GET", "path": "/api/me/stats/year/2026", "role": "listener", "expect_status": 200},
     {"name": "me-listening-stats", "method": "GET", "path": "/api/me/listening-stats", "role": "listener", "expect_status": 200},
     {
-      "name": "me-update-ereader-devices",
+      "name": "me-update-ereader-devices-without-createereader",
       "method": "POST",
       "path": "/api/me/ereader-devices",
       "role": "listener",
       "body": {"ereaderDevices": [{"name": "Listener Kindle", "email": "listener-kindle@example.test", "availabilityOption": "specificUsers", "users": ["{{listener}}"]}]},
+      "expect_status": 403,
+      "check_db": true,
+      "check_sockets": true
+    },
+    {
+      "name": "me-update-ereader-devices",
+      "method": "POST",
+      "path": "/api/me/ereader-devices",
+      "role": "root",
+      "body": {"ereaderDevices": [{"name": "Root Kindle", "email": "root-kindle@example.test", "availabilityOption": "specificUsers", "users": ["{{root}}"]}]},
       "expect_status": 200,
       "check_db": true,
       "check_sockets": true

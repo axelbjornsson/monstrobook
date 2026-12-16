@@ -414,7 +414,7 @@ func TestImageRead(t *testing.T) {
 		"/api/authors/" + ada + "/image?raw=1":                    404,
 		"/api/authors/" + ada + "/image?format=gif":               400,
 		"/api/authors/not-a-uuid/image":                           400, // fails the cache name validation
-		"/api/authors/not-a-uuid/image?raw=1":                     404, // just an unknown author
+		"/api/authors/not-a-uuid/image?raw=1":                     400, // not a UUID (v2.39.0)
 	} {
 		testassert.CheckStatus(t, get(target), code, "%s", target)
 	}

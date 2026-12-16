@@ -303,6 +303,24 @@
       "client_impact": "positive — libraryItems.size reflects remaining files immediately without requiring a rescan"
     },
     {
+      "id": "adj-podcast-batch-delete-atomic-socket-numfiles",
+      "scope": "adjudication",
+      "surface": "socket",
+      "step_pattern": "batch-delete-podcast-episodes",
+      "path_pattern": "*libraryItem.numFiles",
+      "reason": "Same as adj-podcast-delete-atomic-socket-payload for POST /api/podcasts/episodes/batch/delete: upstream emits playlist_updated before updating libraryFiles (stale numFiles); Go emits it after the atomic delete.",
+      "client_impact": "positive — clients immediately receive accurate numFiles after a batch episode deletion"
+    },
+    {
+      "id": "adj-podcast-batch-delete-atomic-socket-size",
+      "scope": "adjudication",
+      "surface": "socket",
+      "step_pattern": "batch-delete-podcast-episodes",
+      "path_pattern": "*size",
+      "reason": "Same as adj-podcast-delete-recalculates-item-size-sqlite for POST /api/podcasts/episodes/batch/delete: upstream leaves libraryItem.size stale in item_updated and playlist_updated; Go recalculates it in the delete transaction.",
+      "client_impact": "positive — clients immediately receive accurate size after a batch episode deletion"
+    },
+    {
       "id": "adj-podcast-delete-atomic-socket-payload",
       "scope": "adjudication",
       "surface": "socket",

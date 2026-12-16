@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 #
-# Monstrobook: drop-in Go server implementing the Audiobookshelf v2.38.0
-# protocol & SQLite schema, paired with the official v2.38.0 web client.
+# Monstrobook: drop-in Go server implementing the Audiobookshelf v2.39.0
+# protocol & SQLite schema, paired with the official v2.39.0 web client.
 # Same runtime contract as the stock image: PORT=80, /config, /metadata,
 # SOURCE=docker. Existing installs can switch images and keep their volumes.
 
-### STAGE 0: Official Audiobookshelf web UI (default v2.38.0; override with WEBUI_IMAGE=...:v3) ###
-ARG WEBUI_IMAGE=ghcr.io/advplyr/audiobookshelf:2.38.0
+### STAGE 0: Official Audiobookshelf web UI (default v2.39.0; override with WEBUI_IMAGE=...:v3) ###
+ARG WEBUI_IMAGE=ghcr.io/advplyr/audiobookshelf:2.39.0
 FROM ${WEBUI_IMAGE} AS upstream-webui
 
 ### STAGE 1: Cross-compile the Go server on the builder CPU (no QEMU) ###
@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM alpine:3.22
 
 LABEL org.opencontainers.image.title="Monstrobook" \
-  org.opencontainers.image.description="Drop-in Go server for Audiobookshelf v2.38.0 web & mobile clients" \
+  org.opencontainers.image.description="Drop-in Go server for Audiobookshelf v2.39.0 web & mobile clients" \
   org.opencontainers.image.source="https://github.com/ppoloskov/monstrobook" \
   org.opencontainers.image.licenses="GPL-3.0"
 

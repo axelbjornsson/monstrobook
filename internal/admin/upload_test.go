@@ -31,7 +31,7 @@ func TestUploadRejectsEmptySanitizedTitleAndWritesAtomically(t *testing.T) {
 		t.Fatalf("entries = %v, want only [track.mp3]", entries)
 	}
 
-	// storeUpload propagates errors and leaves no temp file or partial target.
+	// writeUpload propagates errors and leaves no temp file or partial target.
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	part, err := mw.CreateFormFile("file", "bad.mp3")
@@ -45,7 +45,7 @@ func TestUploadRejectsEmptySanitizedTitleAndWritesAtomically(t *testing.T) {
 	hdr := req.MultipartForm.File["file"][0]
 
 	missingDir := filepath.Join(root, "does-not-exist", "bad.mp3")
-	if err := storeUpload(hdr, missingDir); err == nil {
+	if err := writeUpload(hdr, missingDir); err == nil {
 		t.Fatal("expected error writing to nonexistent directory")
 	}
 	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
@@ -56,5 +56,40 @@ func TestUploadRejectsEmptySanitizedTitleAndWritesAtomically(t *testing.T) {
 		if strings.HasPrefix(entry.Name(), "upload-") {
 			t.Errorf("leftover temp file %s", entry.Name())
 		}
+	}
+}
+
+// The library item lookups of an upload run on Linux and in their macOS
+// (case-insensitive, lower() on both sides like upstream) form.
+func TestUploadPathLookupsPerPlatform(t *testing.T) {
+	e := newEnv(t)
+	h := &Handler{db: e.d}
+	root := t.TempDir()
+	itemDir := filepath.ToSlash(filepath.Join(root, "Author A", "Book B"))
+	var id string
+	if err := e.d.Get(t.Context(), &id, `SELECT id FROM libraryItems WHERE mediaType = 'book' LIMIT 1`); err != nil {
+		t.Fatal(err)
+	}
+	e.exec("UPDATE libraryItems SET path = ? WHERE id = ?", itemDir, id)
+	upper := filepath.Join(root, "AUTHOR A", "BOOK B")
+	for _, tc := range []struct {
+		goos      string
+		caseFolds bool
+	}{{"linux", false}, {"darwin", true}} {
+		t.Run(tc.goos, func(t *testing.T) {
+			old := pathGOOS
+			pathGOOS = tc.goos
+			t.Cleanup(func() { pathGOOS = old })
+
+			if _, found, err := h.itemAccessAt(t.Context(), itemDir); err != nil || !found {
+				t.Fatalf("exact path: found=%v err=%v", found, err)
+			}
+			if _, found, err := h.itemAccessAt(t.Context(), upper); err != nil || found != tc.caseFolds {
+				t.Fatalf("other case: found=%v err=%v, want found=%v", found, err, tc.caseFolds)
+			}
+			if _, found, err := h.parentLibraryItem(t.Context(), root, filepath.Join(upper, "Extra")); err != nil || found != tc.caseFolds {
+				t.Fatalf("nested upload: found=%v err=%v, want found=%v", found, err, tc.caseFolds)
+			}
+		})
 	}
 }

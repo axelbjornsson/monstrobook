@@ -47,6 +47,9 @@ func (p *Principal) CanDownload() bool { return p.active() && p.perms().Download
 // CanUpload is the upload permission of an active user (User.canUpload).
 func (p *Principal) CanUpload() bool { return p.active() && p.perms().Upload }
 
+// CanCreateEreader is the createEreader permission (MeController.updateUserEReaderDevices).
+func (p *Principal) CanCreateEreader() bool { return p != nil && p.perms().CreateEreader }
+
 // CanAccessLibrary is User.checkCanAccessLibrary: accessAllLibraries or a
 // listed library. It has no admin bypass; admins hold accessAllLibraries.
 func (p *Principal) CanAccessLibrary(libraryID string) bool {

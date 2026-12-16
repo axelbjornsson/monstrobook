@@ -823,3 +823,14 @@ func TestRSSFeedSocketAdminOnlyLedgerRule(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeTimestampedFilename(t *testing.T) {
+	ts := `attachment; filename="PodcastEpisodes-1765612345678.zip"`
+	goV := `attachment; filename="PodcastEpisodes-1765612349999.zip"`
+	if normalizeTimestampedFilename(ts) != normalizeTimestampedFilename(goV) {
+		t.Fatalf("stamps not normalized: %q vs %q", normalizeTimestampedFilename(ts), normalizeTimestampedFilename(goV))
+	}
+	if got := normalizeTimestampedFilename(`attachment; filename="Saga.zip"`); got != `attachment; filename="Saga.zip"` {
+		t.Fatalf("plain name changed: %q", got)
+	}
+}

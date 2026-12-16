@@ -20,6 +20,7 @@ import (
 	"net/mail"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -501,6 +502,9 @@ func (d *Differ) diffHTTPHeaders(step string, tsResp, goResp Response) []Finding
 	for _, name := range contractHeaders {
 		tsVal := d.Corr.NormalizeString("ts", headerGet(tsResp.Header, name))
 		goVal := d.Corr.NormalizeString("go", headerGet(goResp.Header, name))
+		if name == "Content-Disposition" {
+			tsVal, goVal = normalizeTimestampedFilename(tsVal), normalizeTimestampedFilename(goVal)
+		}
 		if tsVal != goVal {
 			findings = append(findings, Finding{
 				Step:    step,
@@ -514,6 +518,16 @@ func (d *Differ) diffHTTPHeaders(step string, tsResp, goResp Response) []Finding
 	}
 
 	return append(findings, d.diffCookies(step, extractCookies(tsResp), extractCookies(goResp))...)
+}
+
+// timestampedFilename matches the Date.now() suffix of batch download names
+// (PodcastController.batchDownloadEpisodes: PodcastEpisodes-<ms>.zip).
+var timestampedFilename = regexp.MustCompile(`(PodcastEpisodes-)\d{10,}(\.zip)`)
+
+// normalizeTimestampedFilename replaces the millisecond stamp of a batch
+// download file name, which differs between two servers answering a step.
+func normalizeTimestampedFilename(s string) string {
+	return timestampedFilename.ReplaceAllString(s, "${1}<ms>${2}")
 }
 
 func extractCookies(resp Response) []*http.Cookie {

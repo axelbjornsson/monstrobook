@@ -10,7 +10,7 @@ import (
 )
 
 // Defaults of a fresh server (ServerSettings constructor and the upstream
-// v2.38.0 database init). Version and build number are those of the pinned
+// v2.39.0 database init). Version and build number are those of the pinned
 // upstream release, which the database is compatible with.
 const (
 	defaultBuildNumber = 1

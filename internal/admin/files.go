@@ -41,7 +41,8 @@ func (h *Handler) filesystem(w http.ResponseWriter, r *http.Request) error {
 	}{os.PathSeparator == '/', dirs})
 }
 
-// pathExists is FileSystemController.checkPathExists.
+// pathExists is FileSystemController.checkPathExists: the folder exists, or
+// an upload into it would nest inside a library item (uploadPath.checkUploadDirectory).
 func (h *Handler) pathExists(w http.ResponseWriter, r *http.Request) error {
 	user := auth.User(r.Context())
 	if !user.CanUpload() {
@@ -65,7 +66,7 @@ func (h *Handler) pathExists(w http.ResponseWriter, r *http.Request) error {
 	if !user.IsAdmin() && !user.CanAccessLibrary(db.Val(folder.LibraryID)) {
 		return httpx.Forbidden()
 	}
-	base, _ := filepath.Abs(body.FolderPath) // Abs only fails without a working directory
+	base, _ := filepath.Abs(db.Val(folder.Path)) // Abs only fails without a working directory
 	target, _ := filepath.Abs(filepath.Join(base, body.Directory))
 	if rel, err := filepath.Rel(base, target); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return httpx.BadRequest("")
@@ -77,22 +78,11 @@ func (h *Handler) pathExists(w http.ResponseWriter, r *http.Request) error {
 	if _, err := os.Stat(target); err == nil {
 		return httpx.JSON(w, r, reply{Exists: true})
 	}
-	// A new folder two levels below an existing item would nest inside it.
-	if cleaned := filepath.ToSlash(filepath.Clean(body.Directory)); strings.Contains(cleaned, "/") {
-		subdir := filepath.Dir(cleaned)
-		paths := []string{filepath.ToSlash(filepath.Join(body.FolderPath, subdir))}
-		if strings.Contains(subdir, "/") {
-			paths = append(paths, filepath.ToSlash(filepath.Join(body.FolderPath, filepath.Dir(subdir))))
-		}
-		var item db.LibraryItem
-		err := h.db.Get(r.Context(), &item, "SELECT * FROM libraryItems WHERE path IN (?) LIMIT 1", paths)
-		if err == nil {
-			title := db.Val(item.Title)
-			return httpx.JSON(w, r, reply{Exists: true, LibraryItemTitle: &title})
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return httpx.Internal("", err)
-		}
+	// Same rule as the upload: a library item one or two folders above.
+	if title, found, err := h.parentLibraryItem(r.Context(), base, target); err != nil {
+		return err
+	} else if found {
+		return httpx.JSON(w, r, reply{Exists: true, LibraryItemTitle: &title})
 	}
 	return httpx.JSON(w, r, reply{})
 }

@@ -9,4 +9,4 @@ var Monstrobook = "0.1.0"
 // Server is the upstream Audiobookshelf version reported to clients, stored in
 // lastScanVersion, checked against migrationsMeta, and written into backups and
 // sessions.
-const Server = "2.38.0"
+const Server = "2.39.0"

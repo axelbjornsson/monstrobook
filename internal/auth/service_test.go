@@ -10,12 +10,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"monstrobook/internal/config"
 	"monstrobook/internal/db"
 	"monstrobook/internal/db/dbtest"
+	"monstrobook/internal/httpx"
 	"monstrobook/internal/settings"
 
 	"golang.org/x/crypto/bcrypt"
@@ -354,8 +356,8 @@ func TestChangePasswordAndInvalidateSessions(t *testing.T) {
 
 func TestRateLimit(t *testing.T) {
 	_, _, mux := newService(t, func(c *config.Config, _ *db.DB) { c.Auth.RateMax, c.Auth.RateWindow = 3, time.Hour })
-	attempt := func(ip string) int {
-		r := httptest.NewRequest("POST", "/login", strings.NewReader(`{"username":"nobody","password":"x"}`))
+	attempt := func(ip, body string) int {
+		r := httptest.NewRequest("POST", "/login", strings.NewReader(body))
 		r.RemoteAddr = ip + ":1"
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
@@ -364,36 +366,77 @@ func TestRateLimit(t *testing.T) {
 		}
 		return w.Code
 	}
+	const good, bad = `{"username":"trial-listener","password":"shelf"}`, `{"username":"nobody","password":"x"}`
+	// Successful logins cost nothing.
+	for i := range 5 {
+		if code := attempt("10.0.0.1", good); code != 200 {
+			t.Fatalf("good login %d = %d", i, code)
+		}
+	}
 	for i := range 3 {
-		if code := attempt("10.0.0.1"); code != 401 {
+		if code := attempt("10.0.0.1", bad); code != 401 {
 			t.Fatalf("attempt %d = %d", i, code)
 		}
 	}
-	if code := attempt("10.0.0.1"); code != 429 {
+	if code := attempt("10.0.0.1", bad); code != 429 {
 		t.Fatalf("fourth attempt = %d, want 429", code)
 	}
-	if code := attempt("10.0.0.2"); code != 401 {
-		t.Fatalf("another client = %d", code)
+	// One server-wide bucket: another client, even with the right password, is limited too.
+	if code := attempt("10.0.0.2", good); code != 429 {
+		t.Fatalf("another client = %d, want 429", code)
+	}
+	// Refresh is no longer limited.
+	r := httptest.NewRequest("POST", "/auth/refresh", nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	if w.Code == 429 {
+		t.Fatal("refresh is rate limited")
 	}
 	l := newLimiter(0, time.Minute)
 	for range 100 {
-		if !l.allow("x") {
-			t.Fatal("disabled limiter refused")
+		l.fail("x")
+	}
+	if l.blocked("x") {
+		t.Fatal("disabled limiter refused")
+	}
+}
+
+func TestPasswordChangeLimitIsPerUser(t *testing.T) {
+	s, _, _ := newService(t, func(c *config.Config, _ *db.DB) { c.Auth.RateMax, c.Auth.RateWindow = 2, time.Hour })
+	fail := s.LimitPasswordChange(func(http.ResponseWriter, *http.Request, *Principal) error {
+		return errBadPassword
+	})
+	call := func(id string) int {
+		w := httptest.NewRecorder()
+		httpx.Handler(func(w http.ResponseWriter, r *http.Request) error {
+			return fail(w, r, &Principal{User: db.User{ID: id}})
+		}).ServeHTTP(w, httptest.NewRequest("PATCH", "/api/me/password", nil))
+		return w.Code
+	}
+	for range 2 {
+		if code := call("a"); code != 400 {
+			t.Fatalf("failure = %d", code)
 		}
+	}
+	if code := call("a"); code != 429 {
+		t.Fatalf("third failure = %d, want 429", code)
+	}
+	if code := call("b"); code != 400 {
+		t.Fatalf("another user = %d, want 400", code)
 	}
 }
 
 func TestLimiterForgetsIdleClients(t *testing.T) {
 	l := newLimiter(4, 50*time.Millisecond)
-	for _, ip := range []string{"a", "b", "c"} {
-		l.allow(ip)
+	for _, key := range []string{"a", "b", "c"} {
+		l.fail(key)
 	}
 	time.Sleep(120 * time.Millisecond)
-	l.allow("d")
+	l.fail("d")
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.clients) != 1 {
-		t.Fatalf("tracked %d clients, want 1", len(l.clients))
+		t.Fatalf("tracked %d buckets, want 1", len(l.clients))
 	}
 }
 
@@ -516,30 +559,31 @@ func TestRateLimiterCapsClients(t *testing.T) {
 	l.mu.Unlock()
 
 	for i := range maxLimiterClients {
-		if !l.allow(fmt.Sprintf("ip-%d", i)) {
-			t.Fatalf("client %d unexpectedly rejected", i)
+		key := fmt.Sprintf("user-%d", i)
+		if l.fail(key); l.blocked(key) {
+			t.Fatalf("key %d unexpectedly blocked", i)
 		}
 	}
-	// Make ip-0 more recently seen than ip-1 so ip-1 is the oldest-idle entry.
-	if !l.allow("ip-0") {
-		t.Fatal("existing client ip-0 unexpectedly rejected")
+	// Make user-0 more recently seen than user-1 so user-1 is the oldest-idle entry.
+	if l.blocked("user-0") {
+		t.Fatal("existing key user-0 unexpectedly blocked")
 	}
-	if !l.allow("ip-overflow") {
-		t.Fatal("expected new client to be allowed after evicting oldest-idle entry")
+	if l.blocked("overflow") {
+		t.Fatal("expected a new key to be tracked after evicting the oldest-idle entry")
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.clients) != maxLimiterClients {
 		t.Fatalf("clients map size = %d, want %d", len(l.clients), maxLimiterClients)
 	}
-	if _, ok := l.clients["ip-1"]; ok {
-		t.Fatal("expected oldest-idle client ip-1 to be evicted")
+	if _, ok := l.clients["user-1"]; ok {
+		t.Fatal("expected oldest-idle key user-1 to be evicted")
 	}
-	if _, ok := l.clients["ip-0"]; !ok {
-		t.Fatal("expected recently seen client ip-0 to be retained")
+	if _, ok := l.clients["user-0"]; !ok {
+		t.Fatal("expected recently seen key user-0 to be retained")
 	}
-	if _, ok := l.clients["ip-overflow"]; !ok {
-		t.Fatal("expected new client ip-overflow to be present")
+	if _, ok := l.clients["overflow"]; !ok {
+		t.Fatal("expected new key overflow to be present")
 	}
 	if !l.swept.Equal(initialSwept) {
 		t.Fatalf("full sweep ran prematurely at capacity before sweepInterval elapsed")
@@ -660,6 +704,65 @@ func TestRefreshReturns401WhenSessionConcurrentlyLoggedOut(t *testing.T) {
 			if code != 200 && code != 401 {
 				t.Fatalf("concurrent refresh/logout returned %d (want 200 or 401)", code)
 			}
+		}
+	}
+}
+
+// Requests that run at the same time cannot all pass on the last failure left:
+// each one takes a failure before its handler runs (upstream counts first).
+func TestLimiterCountsConcurrentFailures(t *testing.T) {
+	l := newLimiter(3, time.Hour)
+	release := make(chan struct{})
+	var started sync.WaitGroup
+	var ran atomic.Int32
+	slowFailure := func(w http.ResponseWriter, _ *http.Request) error {
+		if ran.Add(1) <= 3 { // the old limiter let more through; count them, do not panic
+			started.Done()
+		}
+		<-release
+		return httpx.BadRequest("bad")
+	}
+	codes := make(chan int, 10)
+	var done sync.WaitGroup
+	started.Add(3)
+	for range 10 {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			w := httptest.NewRecorder()
+			httpx.Handler(func(w http.ResponseWriter, r *http.Request) error {
+				return l.limit(w, r, "k", "Too many", slowFailure)
+			}).ServeHTTP(w, httptest.NewRequest("POST", "/login", nil))
+			codes <- w.Code
+		}()
+	}
+	started.Wait()
+	time.Sleep(50 * time.Millisecond) // let the other seven reach the limiter
+	close(release)
+	done.Wait()
+	close(codes)
+	limited := 0
+	for code := range codes {
+		if code == 429 {
+			limited++
+		}
+	}
+	if got := ran.Load(); got != 3 || limited != 7 {
+		t.Fatalf("handlers ran %d times with %d answered 429, want 3 and 7", got, limited)
+	}
+}
+
+// A successful request gives its failure back, so it never uses up the limit.
+func TestLimiterRefundsSuccess(t *testing.T) {
+	l := newLimiter(2, time.Hour)
+	ok := func(w http.ResponseWriter, _ *http.Request) error { return httpx.Status(w, http.StatusOK) }
+	for i := range 10 {
+		w := httptest.NewRecorder()
+		httpx.Handler(func(w http.ResponseWriter, r *http.Request) error {
+			return l.limit(w, r, "k", "Too many", ok)
+		}).ServeHTTP(w, httptest.NewRequest("POST", "/login", nil))
+		if w.Code != 200 {
+			t.Fatalf("success %d = %d, want 200", i, w.Code)
 		}
 	}
 }

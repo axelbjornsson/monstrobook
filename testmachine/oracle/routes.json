@@ -878,6 +878,30 @@
     },
     {
       "method": "POST",
+      "path": "/api/podcasts/episodes/batch/delete",
+      "auth": "user",
+      "mutates": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/podcasts/episodes/batch/download",
+      "auth": "user",
+      "mutates": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/podcasts/episodes/batch/get",
+      "auth": "user",
+      "mutates": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/podcasts/episodes/batch/update",
+      "auth": "user",
+      "mutates": true
+    },
+    {
+      "method": "POST",
       "path": "/api/podcasts/feed",
       "auth": "admin"
     },

@@ -61,6 +61,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request, user *auth.Prin
 	if !body.Name.Set && !body.Description.Set && !body.ASIN.Set {
 		return httpx.BadRequest("Invalid request payload. No valid keys found")
 	}
+	body.Description.Val = text.SanitizeOptional(body.Description.Val) // upstream v2.39.0
 	renamed := body.Name.Set && !same(body.Name.Val, a.Name)
 	if renamed {
 		var other string

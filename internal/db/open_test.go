@@ -138,6 +138,19 @@ func TestOpenRefusesOtherMigrationState(t *testing.T) {
 	}
 }
 
+// Releases that share the pinned schema open, so an upgrade from v2.38.0 works.
+func TestOpenAcceptsReleasesWithThePinnedSchema(t *testing.T) {
+	for _, v := range []string{"2.37.2", "2.38.0", "2.39.0"} {
+		path := createdCopy(t)
+		exec(t, path, "UPDATE migrationsMeta SET value = '"+v+"'")
+		d, err := db.Open(path)
+		if err != nil {
+			t.Fatalf("%s: Open = %v", v, err)
+		}
+		d.Close()
+	}
+}
+
 func TestOpenRefusesAMissingColumnButAcceptsExtraOnes(t *testing.T) {
 	path := createdCopy(t)
 	exec(t, path, "ALTER TABLE users ADD COLUMN futureColumn TEXT")

@@ -198,10 +198,10 @@ func copyFixture(ctx context.Context, root, dest string) (err error) {
 			}
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE migrationsMeta SET value = '2.38.0' WHERE key IN ('version', 'maxVersion')`); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE migrationsMeta SET value = '2.39.0' WHERE key IN ('version', 'maxVersion')`); err != nil {
 		return fmt.Errorf("stamp fixture migrationsMeta: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE settings SET value = json_set(value, '$.version', '2.38.0') WHERE key = 'server-settings'`); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE settings SET value = json_set(value, '$.version', '2.39.0') WHERE key = 'server-settings'`); err != nil {
 		return fmt.Errorf("stamp fixture server-settings version: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

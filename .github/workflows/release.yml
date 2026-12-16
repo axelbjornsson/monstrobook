@@ -2,7 +2,7 @@ name: Release (Linux & Darwin Binaries + Docker Image)
 
 # Triggered on v* tags (without path filters so tagging any commit always runs).
 # Verifies via the Twin-Server Differential Oracle, then in parallel:
-#   1. Extracts /app/client/dist from ghcr.io/advplyr/audiobookshelf:2.38.0,
+#   1. Extracts /app/client/dist from ghcr.io/advplyr/audiobookshelf:2.39.0,
 #      builds stripped CGO_ENABLED=0 binaries with -tags embedui for Linux and
 #      macOS (amd64 & arm64), and publishes a GitHub Release with SHA-256 sums.
 #   2. Builds and pushes multi-arch ghcr.io/<owner>/monstrobook:<version> images.
@@ -60,10 +60,10 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
-      - name: Extract official v2.38.0 web UI for embedding
+      - name: Extract official v2.39.0 web UI for embedding
         run: |
           rm -rf internal/webui/dist
-          cid=$(docker create ghcr.io/advplyr/audiobookshelf:2.38.0)
+          cid=$(docker create ghcr.io/advplyr/audiobookshelf:2.39.0)
           trap 'docker rm -f "$cid" >/dev/null' EXIT
           docker cp "$cid:/app/client/dist" internal/webui/dist
           test -f internal/webui/dist/index.html
@@ -107,7 +107,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           NOTES=$(cat <<'EOF'
-          Standalone, stripped `CGO_ENABLED=0` binaries for Linux and macOS (`amd64` and `arm64`) with the official Audiobookshelf **v2.38.0** web UI embedded (`-tags embedui`). Override the web UI directory at runtime with `ABS_GO_CLIENT_PATH`.
+          Standalone, stripped `CGO_ENABLED=0` binaries for Linux and macOS (`amd64` and `arm64`) with the official Audiobookshelf **v2.39.0** web UI embedded (`-tags embedui`). Override the web UI directory at runtime with `ABS_GO_CLIENT_PATH`.
 
           **macOS users:** Release binaries are unsigned. If Gatekeeper blocks execution, clear the quarantine attribute once:
           ```sh

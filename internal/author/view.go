@@ -8,6 +8,7 @@ import (
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
+	"monstrobook/internal/text"
 )
 
 // View is Author.toOldJSON; with NumBooks it is toOldJSONExpanded, the
@@ -28,9 +29,10 @@ type View struct {
 // who can access the author's library.
 func (v View) EventLibraryID() string { return v.LibraryID }
 
-// viewOf is the JSON of a row; numBooks may be nil.
+// viewOf is the JSON of a row; numBooks may be nil. The description is
+// sanitized on the way out too, for rows written before v2.39.0.
 func viewOf(a db.Author, numBooks *int) View {
-	return View{ID: a.ID, ASIN: a.ASIN, Name: a.Name, Description: a.Description, ImagePath: a.ImagePath,
+	return View{ID: a.ID, ASIN: a.ASIN, Name: a.Name, Description: text.SanitizeOptional(a.Description), ImagePath: a.ImagePath,
 		LibraryID: db.Val(a.LibraryID), AddedAt: a.CreatedAt.Millis(), UpdatedAt: a.UpdatedAt.Millis(), NumBooks: numBooks}
 }
 

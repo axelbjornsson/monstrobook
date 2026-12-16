@@ -31,7 +31,7 @@ upstream:
 	$(ORACLE_NODE_CMD) testmachine/oracle/fetch-upstream.mjs
 
 # Authoritative verification gate: live Twin-Server Differential Oracle (pinned
-# TS v2.37.2 vs Go across HTTP, 26 SQLite tables, 3-audience Socket.IO, FS,
+# TS (testmachine/oracle/upstream.json) vs Go across HTTP, 26 SQLite tables, 3-audience Socket.IO, FS,
 # stubs, bidirectional rollback, plus TS V8 & Go coverage + client audit).
 check: verify
 

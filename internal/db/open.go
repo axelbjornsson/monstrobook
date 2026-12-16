@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -270,10 +271,14 @@ func (d *DB) Close() error {
 	return errors.Join(errs...)
 }
 
+// schemaVersions are the upstream releases whose SQLite schema is the pinned
+// one: v2.38.0 and v2.39.0 added no migration after v2.37.2.
+var schemaVersions = []string{"2.37.2", "2.38.0", "2.39.0"}
+
 // compatibleMigrationVersion reports whether a migrationsMeta version matches
-// the pinned schema (v2.37.2 and v2.38.0 share the exact same SQLite schema).
+// the pinned schema.
 func compatibleMigrationVersion(v string) bool {
-	return v == version.Server || v == "2.37.2"
+	return v == version.Server || slices.Contains(schemaVersions, v)
 }
 
 func (d *DB) validate(ctx context.Context) error {

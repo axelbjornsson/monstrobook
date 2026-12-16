@@ -123,7 +123,7 @@ var stripGolden = []struct{ in, want string }{
 	{"<h1>heading</h1>text", "headingtext"},
 	{"<div><p>in div</p></div>", "in div"},
 	{"<p>unicode é ☃</p>", "unicode é ☃"},
-	{"<p>&lt;script&gt;x&lt;/script&gt;</p>", "<script>x</script>"},
+	{"<p>&lt;script&gt;x&lt;/script&gt;</p>", ""}, // encoded tags are stripped too (v2.39.0),
 	{"<title>T</title>x", "Tx"},
 	{"<noscript><b>n</b></noscript>", "n"},
 	{"</p>stray", "stray"},
@@ -333,6 +333,28 @@ func TestSanitizeMatchesUpstreamSanitizeHTML(t *testing.T) {
 	for _, tc := range sanitizeUpstreamCases {
 		if got := Sanitize(tc.in); got != tc.want {
 			t.Errorf("Sanitize(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// stripEncodedCases are upstream v2.39.0 stripAllTags results for tags that
+// were only entity-encoded (computed with the pinned htmlSanitizer.js).
+var stripEncodedCases = []struct{ in, want string }{
+	{"&lt;b&gt;x&lt;/b&gt;", "x"},
+	{"&lt;script&gt;alert(1)&lt;/script&gt;ok", "ok"},
+	{"a &amp;amp; b", "a & b"},
+	{"5 < 6", "5 < 6"},
+	{"5 &lt; 6", "5 < 6"},
+	{"&amp;lt;i&amp;gt;y&amp;lt;/i&amp;gt;", "y"},
+	{"Tom &amp; Jerry", "Tom & Jerry"},
+	{"&lt;3 love", "<3 love"},
+	{"a &lt;b c", "a"},
+}
+
+func TestStripRemovesEncodedTags(t *testing.T) {
+	for _, tc := range stripEncodedCases {
+		if got := Strip(tc.in); got != tc.want {
+			t.Errorf("Strip(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

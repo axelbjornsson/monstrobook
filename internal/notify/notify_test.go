@@ -287,7 +287,7 @@ func TestTestNotificationRoute(t *testing.T) {
 	if w := e.admin("GET", "/api/notifications/"+n.ID+"/test", ""); w.Code != 200 || w.Body.String() != "OK" {
 		t.Fatalf("test: %d %q", w.Code, w.Body)
 	}
-	if got := a.received(); len(got) != 1 || got[0].Title != "Version v2.38.0" || got[0].Body != "Hi v2.38.0" {
+	if got := a.received(); len(got) != 1 || got[0].Title != "Version v2.39.0" || got[0].Body != "Hi v2.39.0" {
 		t.Fatalf("payload: %#v", got)
 	}
 	a.setStatus(503)
@@ -312,7 +312,7 @@ func TestTestEventRoute(t *testing.T) {
 	if w := e.admin("GET", "/api/notifications/test", ""); w.Code != 200 || w.Body.String() != "OK" {
 		t.Fatalf("test event: %d %q", w.Code, w.Body)
 	}
-	if got := a.received(); len(got) != 1 || got[0].Title != "v2.38.0" {
+	if got := a.received(); len(got) != 1 || got[0].Title != "v2.39.0" {
 		t.Fatalf("payload: %#v", got)
 	}
 	// ?fail=1 records a failed attempt without sending.

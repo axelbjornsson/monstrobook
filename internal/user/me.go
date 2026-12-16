@@ -128,8 +128,12 @@ type ereaderDevicesRequest struct {
 	Devices *[]settings.EreaderDevice `json:"ereaderDevices"`
 }
 
-// updateEreaderDevices is POST /api/me/ereader-devices: it replaces the devices only this user may use.
+// updateEreaderDevices is POST /api/me/ereader-devices (createEreader permission): it replaces the devices only this user may use.
 func (h *Handler) updateEreaderDevices(w http.ResponseWriter, r *http.Request, me *auth.Principal) error {
+	if !me.CanCreateEreader() {
+		slog.Warn("user attempted to update e-reader devices without permission", "username", db.Val(me.Username))
+		return httpx.Forbidden()
+	}
 	req, err := httpx.Decode[ereaderDevicesRequest](w, r)
 	if err != nil || req.Devices == nil {
 		return httpx.BadRequest("Invalid payload. ereaderDevices array required")

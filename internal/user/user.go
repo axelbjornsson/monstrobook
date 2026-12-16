@@ -62,7 +62,7 @@ func admin(next userHandler) http.Handler { return auth.Admin(member(next)) }
 func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/me", member(h.getMe))
 	mux.Handle("GET /api/me/sessions", member(h.listSessions))
-	mux.Handle("PATCH /api/me/password", member(h.changePassword))
+	mux.Handle("PATCH /api/me/password", member(h.auth.LimitPasswordChange(h.changePassword)))
 	mux.Handle("DELETE /api/me/sessions/{id}", member(h.deleteSession))
 	mux.Handle("POST /api/me/ereader-devices", member(h.updateEreaderDevices))
 	mux.Handle("GET /api/me/listening-sessions", member(own(h.listeningSessions)))

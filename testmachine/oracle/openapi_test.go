@@ -161,7 +161,7 @@ func TestOpenAPIBuildDocumentFromManifest(t *testing.T) {
 	if doc.OpenAPI != "3.0.3" {
 		t.Errorf("doc.OpenAPI = %q, want 3.0.3", doc.OpenAPI)
 	}
-	if doc.Info.Title != "Monstrobook / Audiobookshelf API" || doc.Info.Version != "2.38.0" {
+	if doc.Info.Title != "Monstrobook / Audiobookshelf API" || doc.Info.Version != "2.39.0" {
 		t.Errorf("unexpected doc.Info: %+v", doc.Info)
 	}
 	if _, ok := doc.Components.SecuritySchemes["bearerAuth"]; !ok {

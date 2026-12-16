@@ -448,7 +448,10 @@ func TestEpisodePatchAndDelete(t *testing.T) {
 	}{
 		{`{}`, "Pilot Episode", 0},
 		{`{"title":"Pilot Episode"}`, "Pilot Episode", 0},
-		{`{"chapters":[{"title":"bad","start":0}]}`, "Pilot Episode", 0},
+		{`{"chapters":[{"title":"bad"}]}`, "Pilot Episode", 0},             // no start
+		{`{"chapters":[{"title":"","start":2}]}`, "Pilot Episode", 0},      // empty title
+		{`{"chapters":[{"title":"intro","start":0}]}`, "Pilot Episode", 1}, // start 0 is valid since v2.39.0
+		{`{"enclosure":{"url":"http://x/e.mp3","length":"12.7"}}`, "Pilot Episode", 1},
 		{`{"title":"","description":"<p>x</p><script>bad</script>","chapters":[{"title":"part","start":1}]}`, "", 1},
 	} {
 		if w := r.serve(t, "trial-root", "PATCH", path, tc.body); w.Code != 200 || strings.Contains(w.Body.String(), "<script>") {
@@ -783,10 +786,10 @@ func TestStalledEpisodeDownloadTimesOutAndQueueContinues(t *testing.T) {
 	}
 }
 
-func TestHardDeleteRejectsPathsOutsideItemDir(t *testing.T) {
+func TestHardDeleteRemovesStoredPath(t *testing.T) {
 	r := newRig(t)
 	outside := filepath.Join(t.TempDir(), "outside.mp3")
-	testassert.NoError(t, os.WriteFile(outside, []byte("keep-me"), 0o600))
+	testassert.NoError(t, os.WriteFile(outside, []byte("delete-me"), 0o600))
 	inside := filepath.Join(r.root, "inside.mp3")
 	testassert.NoError(t, os.WriteFile(inside, []byte("delete-me"), 0o600))
 
@@ -799,13 +802,13 @@ func TestHardDeleteRejectsPathsOutsideItemDir(t *testing.T) {
 		r.sql(t, `UPDATE podcastEpisodes SET audioFile=? WHERE id=?`, string(encoded), epID)
 	}
 
-	// Tampered DB path outside item dir must not be removed.
+	// Like upstream, the stored path is removed wherever it points.
 	setAudioPath(testEpisode, outside)
 	testassert.RequireStatus(t,
 		r.serve(t, "trial-root", "DELETE", "/api/podcasts/"+testItem+"/episode/"+testEpisode+"?hard=1", ""),
 		200, "delete outside")
-	if _, err := os.Stat(outside); err != nil {
-		t.Fatalf("file outside item dir was removed: %v", err)
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("file at stored path survived hard delete: %v", err)
 	}
 
 	// Second episode inside item dir must be removed on ?hard=1.
@@ -1306,8 +1309,12 @@ func TestDeleteEpisodeIgnoresEmptyIno(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ino := files.V[2].Ino
-	if err := r.h.deleteEpisode(ctx, it, testEpisode, ino); err != nil {
+	ep, ok := episodeOf(it, testEpisode)
+	if !ok {
+		t.Fatal("test episode not loaded")
+	}
+	ep.AudioFile.V.Ino = files.V[2].Ino
+	if err := r.h.deleteEpisodes(ctx, []episodeGroup{{it, []item.Episode{ep}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.d.Get(ctx, &files, `SELECT libraryFiles FROM libraryItems WHERE id=?`, testItem); err != nil {
@@ -1317,7 +1324,8 @@ func TestDeleteEpisodeIgnoresEmptyIno(t *testing.T) {
 		t.Errorf("libraryFiles after delete = %d, want 3", len(files.V))
 	}
 	// An empty ino must not drop the entries that have no inode.
-	if err := r.h.deleteEpisode(ctx, it, testEpisode, ""); err != nil {
+	ep.AudioFile.V.Ino = ""
+	if err := r.h.deleteEpisodes(ctx, []episodeGroup{{it, []item.Episode{ep}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.d.Get(ctx, &files, `SELECT libraryFiles FROM libraryItems WHERE id=?`, testItem); err != nil {

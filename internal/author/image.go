@@ -253,7 +253,7 @@ func (h *Handler) image(w http.ResponseWriter, r *http.Request) error {
 			format = "webp"
 		}
 	}
-	if !raw && (format != "webp" && format != "jpeg" && format != "png" || !ids.Valid(id)) {
+	if !ids.Valid(id) || !raw && format != "webp" && format != "jpeg" && format != "png" {
 		return httpx.BadRequest("")
 	}
 	width, height := dimension(query.Get("width")), dimension(query.Get("height"))

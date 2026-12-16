@@ -287,7 +287,7 @@ func (h *Handler) createEntry(ctx context.Context, user *auth.Principal, library
 func (h *Handler) addEntry(ctx context.Context, user *auth.Principal, libraryID string, batch bool, it itemRequest, refs map[string]itemRef) (newEntry, error) {
 	ref, ok := refs[it.LibraryItemID]
 	switch {
-	case !ok && batch:
+	case (!ok || ref.LibraryID != libraryID) && batch: // batch looks items up in the playlist's library (v2.39.0)
 		return newEntry{}, httpx.BadRequest("Invalid request body items")
 	case !ok:
 		return newEntry{}, httpx.BadRequest("Library item not found")

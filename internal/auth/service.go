@@ -22,15 +22,16 @@ import (
 // keys and the OpenID Connect flows. Build it with New and mount its public
 // routes with Routes.
 type Service struct {
-	db       *db.DB
-	settings *settings.Store
-	emit     events.Emitter
-	cfg      config.Config
-	secret   []byte
-	limiter  *limiter
-	client   *http.Client // for the identity provider
-	web      *flows[webFlow]
-	mobile   *flows[string]
+	db        *db.DB
+	settings  *settings.Store
+	emit      events.Emitter
+	cfg       config.Config
+	secret    []byte
+	limiter   *limiter     // failed local logins, process-wide
+	passwords *limiter     // failed password changes, per user
+	client    *http.Client // for the identity provider
+	web       *flows[webFlow]
+	mobile    *flows[string]
 }
 
 // New builds the service. The signing secret is JWT_SECRET_KEY (cfg.JWTSecret),
@@ -44,10 +45,11 @@ func New(d *db.DB, st *settings.Store, emit events.Emitter, cfg config.Config) (
 	}
 	s := &Service{
 		db: d, settings: st, emit: emit, cfg: cfg, secret: []byte(cfg.JWTSecret),
-		limiter: newLimiter(cfg.Auth.RateMax, cfg.Auth.RateWindow),
-		client:  &http.Client{Timeout: 10 * time.Second},
-		web:     newFlows[webFlow](10 * time.Minute),
-		mobile:  newFlows[string](10 * time.Minute),
+		limiter:   newLimiter(cfg.Auth.RateMax, cfg.Auth.RateWindow),
+		passwords: newLimiter(cfg.Auth.RateMax, cfg.Auth.RateWindow),
+		client:    &http.Client{Timeout: 10 * time.Second},
+		web:       newFlows[webFlow](10 * time.Minute),
+		mobile:    newFlows[string](10 * time.Minute),
 	}
 	if len(s.secret) > 0 {
 		return s, nil
@@ -77,18 +79,18 @@ func New(d *db.DB, st *settings.Store, emit events.Emitter, cfg config.Config) (
 
 // Routes mounts the public authentication routes. They authenticate
 // themselves where they need to (the runtime must not wrap them in
-// Middleware). The login, refresh and OpenID routes are rate limited per IP.
+// Middleware). Failed local logins share one server-wide limit; refresh and
+// OpenID routes are not limited (upstream v2.39.0).
 func (s *Service) Routes(mux *http.ServeMux) {
-	limited := func(h httpx.Handler) http.Handler { return s.limiter.wrap(h, s.cfg.Auth.RateMessage) }
-	mux.Handle("POST /login", limited(s.login))
-	mux.Handle("POST /auth/refresh", limited(s.refresh))
+	mux.Handle("POST /login", s.limiter.wrap(s.login, s.cfg.Auth.RateMessage))
+	mux.Handle("POST /auth/refresh", httpx.Handler(s.refresh))
 	mux.Handle("POST /logout", httpx.Handler(s.logout))
 	mux.Handle("POST /init", httpx.Handler(s.initialize))
 	mux.Handle("POST /api/authorize", httpx.Handler(s.authorize))
-	mux.Handle("GET /auth/openid", limited(s.oidcStart))
-	mux.Handle("GET /auth/openid/mobile-redirect", limited(s.oidcMobileRedirect))
-	mux.Handle("GET /auth/openid/callback", limited(s.oidcCallback))
-	mux.Handle("GET /auth/openid/config", limited(s.oidcDiscovery))
+	mux.Handle("GET /auth/openid", httpx.Handler(s.oidcStart))
+	mux.Handle("GET /auth/openid/mobile-redirect", httpx.Handler(s.oidcMobileRedirect))
+	mux.Handle("GET /auth/openid/callback", httpx.Handler(s.oidcCallback))
+	mux.Handle("GET /auth/openid/config", httpx.Handler(s.oidcDiscovery))
 }
 
 // methodEnabled reports whether method ("local" or "openid") is an active
