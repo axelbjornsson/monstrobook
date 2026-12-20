@@ -13,32 +13,54 @@ import (
 	"golang.org/x/net/websocket"
 )
 
-// Engine.IO v4 over WebSocket. Only transport=websocket is served; the
-// clients (web client and apps) are configured with transports: ['websocket'].
+// Engine.IO v4 over WebSocket and HTTP long-polling (with WebSocket upgrade).
+// Direct WebSocket clients (e.g. mobile apps with transports: ['websocket'])
+// upgrade immediately; default Socket.IO v4 clients (e.g. the v3.0.0 React web
+// UI) handshake over polling and upgrade to WebSocket via 2probe/3probe/5.
 
 const (
-	defaultPingInterval = 25 * time.Second
-	defaultPingTimeout  = 20 * time.Second
-	maxPayload          = 1000000
-	outBuffer           = 256
-	writeTimeout        = 5 * time.Second
+	defaultPingInterval   = 25 * time.Second
+	defaultPingTimeout    = 20 * time.Second
+	defaultUpgradeTimeout = 10 * time.Second
+	maxPayload            = 1000000
+	outBuffer             = 256
+	writeTimeout          = 5 * time.Second
 )
 
-// conn is one Engine.IO connection: a reader (the HTTP handler goroutine), one
-// writer goroutine draining out, and a heartbeat goroutine.
-type conn struct {
-	ws   *websocket.Conn
-	hub  *Hub
-	path string
-	out  chan string
-	done chan struct{}
-	once sync.Once
+type transportState uint8
 
-	mu      sync.Mutex
-	reason  string
-	aborted bool
-	pong    chan struct{}
-	sock    *Socket
+const (
+	transportWebSocket transportState = iota
+	transportPolling
+	transportUpgrading
+)
+
+// conn is one Engine.IO connection. In direct WebSocket mode it has a reader
+// (the HTTP handler goroutine), one writer goroutine draining out, and a
+// heartbeat goroutine. In polling mode it serves HTTP GET/POST requests by sid
+// and may seamlessly upgrade to WebSocket while preserving the Socket.IO state.
+type conn struct {
+	sid           string
+	hub           *Hub
+	path          string
+	handshakeReq  *http.Request
+	out           chan string
+	done          chan struct{}
+	upgradeNotify chan struct{}
+	once          sync.Once
+	wg            sync.WaitGroup // tracks active polling handlers and upgraded WS I/O
+	readMu        sync.Mutex     // serializes incoming packet processing across POST/WS
+
+	mu            sync.Mutex
+	ws            *websocket.Conn
+	transport     transportState
+	pollingActive bool
+	pollDone      chan struct{}
+	closed        bool
+	reason        string
+	aborted       bool
+	pong          chan struct{}
+	sock          *Socket
 }
 
 func randomID() string {
@@ -47,9 +69,15 @@ func randomID() string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
+func setEngineCORS(w http.ResponseWriter) {
+	if w.Header().Get("Access-Control-Allow-Origin") == "" {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+	}
+}
+
 func engineError(w http.ResponseWriter, code int, message string) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	setEngineCORS(w)
 	w.WriteHeader(http.StatusBadRequest)
 	_ = json.NewEncoder(w).Encode(struct {
 		Code    int    `json:"code"`
@@ -57,15 +85,39 @@ func engineError(w http.ResponseWriter, code int, message string) {
 	}{code, message})
 }
 
-// serveEngine validates the Engine.IO query and upgrades to a WebSocket.
+// serveEngine validates the Engine.IO query and dispatches WebSocket or HTTP
+// long-polling requests.
 func (h *Hub) serveEngine(w http.ResponseWriter, r *http.Request, path string) {
+	if r.Method == http.MethodOptions {
+		setEngineCORS(w)
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST")
+		if hdrs := r.Header.Get("Access-Control-Request-Headers"); hdrs != "" {
+			w.Header().Set("Access-Control-Allow-Headers", hdrs)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	q := r.URL.Query()
-	if q.Get("transport") != "websocket" {
+	transport := q.Get("transport")
+	if transport != "websocket" && transport != "polling" {
 		engineError(w, 0, "Transport unknown")
 		return
 	}
 	if q.Get("EIO") != "4" {
 		engineError(w, 5, "Unsupported protocol version")
+		return
+	}
+	sid := q.Get("sid")
+	if transport == "polling" {
+		if sid == "" {
+			h.servePollingHandshake(w, r, path)
+			return
+		}
+		h.servePollingSession(w, r, sid)
+		return
+	}
+	if sid != "" {
+		h.serveWebSocketUpgrade(w, r, sid)
 		return
 	}
 	// Any Origin is accepted, like the TypeScript server's CORS origin "*".
@@ -76,9 +128,28 @@ func (h *Hub) serveEngine(w http.ResponseWriter, r *http.Request, path string) {
 	server.ServeHTTP(w, r)
 }
 
+func (h *Hub) openPacket(sid string, upgrades []string) string {
+	open, _ := json.Marshal(struct {
+		SID          string   `json:"sid"`
+		Upgrades     []string `json:"upgrades"`
+		PingInterval int64    `json:"pingInterval"`
+		PingTimeout  int64    `json:"pingTimeout"`
+		MaxPayload   int      `json:"maxPayload"`
+	}{sid, upgrades, h.pingInterval.Milliseconds(), h.pingTimeout.Milliseconds(), maxPayload})
+	return "0" + string(open)
+}
+
 func (h *Hub) serveConn(ws *websocket.Conn, r *http.Request, path string) {
 	ws.MaxPayloadBytes = maxPayload // the advertised limit; the library default is 32 MiB
-	c := &conn{ws: ws, hub: h, path: path, out: make(chan string, outBuffer), done: make(chan struct{}), pong: make(chan struct{}, 1)}
+	c := &conn{
+		ws:        ws,
+		hub:       h,
+		path:      path,
+		transport: transportWebSocket,
+		out:       make(chan string, outBuffer),
+		done:      make(chan struct{}),
+		pong:      make(chan struct{}, 1),
+	}
 	if !h.addConn(c) {
 		_ = ws.Close()
 		return
@@ -88,14 +159,7 @@ func (h *Hub) serveConn(ws *websocket.Conn, r *http.Request, path string) {
 	wg.Add(2)
 	go func() { defer wg.Done(); c.writeLoop() }()
 	go func() { defer wg.Done(); c.heartbeat() }()
-	open, _ := json.Marshal(struct {
-		SID          string   `json:"sid"`
-		Upgrades     []string `json:"upgrades"`
-		PingInterval int64    `json:"pingInterval"`
-		PingTimeout  int64    `json:"pingTimeout"`
-		MaxPayload   int      `json:"maxPayload"`
-	}{randomID(), []string{}, h.pingInterval.Milliseconds(), h.pingTimeout.Milliseconds(), maxPayload})
-	c.send("0" + string(open))
+	c.send(h.openPacket(randomID(), []string{}))
 	c.readLoop(r)
 	c.close("transport close")
 	wg.Wait()
@@ -129,6 +193,7 @@ func (c *conn) close(reason string) bool {
 	c.once.Do(func() {
 		c.mu.Lock()
 		c.reason = reason
+		c.closed = true
 		c.mu.Unlock()
 		close(c.done)
 		closed = true
@@ -215,6 +280,27 @@ func (c *conn) heartbeat() {
 	}
 }
 
+func (c *conn) handleEnginePacket(msg string, r *http.Request) bool {
+	if msg == "" {
+		return true
+	}
+	switch msg[0] {
+	case '3':
+		select {
+		case c.pong <- struct{}{}:
+		default:
+		}
+	case '1':
+		c.close("transport close")
+		return false
+	case '4':
+		if !c.handleSocketPacket(msg[1:], r) {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *conn) readLoop(r *http.Request) {
 	for {
 		var msg string
@@ -226,22 +312,11 @@ func (c *conn) readLoop(r *http.Request) {
 			return
 		default:
 		}
-		if msg == "" {
-			continue
-		}
-		switch msg[0] {
-		case '3':
-			select {
-			case c.pong <- struct{}{}:
-			default:
-			}
-		case '1':
-			c.close("transport close")
+		c.readMu.Lock()
+		ok := c.handleEnginePacket(msg, r)
+		c.readMu.Unlock()
+		if !ok {
 			return
-		case '4':
-			if !c.handleSocketPacket(msg[1:], r) {
-				return
-			}
 		}
 	}
 }

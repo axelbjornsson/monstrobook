@@ -1,12 +1,15 @@
 # Realtime adapter
 
 `Hub` implements a minimal Socket.IO v4 / Engine.IO v4 server (`eio.go`,
-`sio.go`; websocket transport and the default namespace only, built on
-`golang.org/x/net/websocket`) and reproduces the pinned
-`server/SocketAuthority.js` connection boundary. A connection is registered
-and its event handlers attached before the CONNECT acknowledgement is sent,
-so an event sent right after the acknowledgement always finds its handler.
-Polling requests get Engine.IO's 400 "Transport unknown" answer. It serves `/socket.io` and,
+`polling.go`, `sio.go`; WebSocket and HTTP long-polling with WebSocket upgrade,
+default namespace only, built on `golang.org/x/net/websocket`) and reproduces
+the pinned `server/SocketAuthority.js` connection boundary. A connection is
+registered and its event handlers attached before the CONNECT acknowledgement is
+sent, so an event sent right after the acknowledgement always finds its handler.
+Direct WebSocket clients (such as mobile apps configured with
+`transports: ['websocket']`) upgrade immediately; default Socket.IO v4 clients
+(such as the v3.0.0 React web UI) handshake over HTTP long-polling and upgrade
+to WebSocket via Engine.IO `2probe`/`3probe`/`5`. It serves `/socket.io` and,
 when `config.Config.RouterBasePath` is set, the additional prefixed path.
 Clients authenticate after connection by sending the existing access token in
 the `auth` event. `New` delegates token validation and active-user lookup to

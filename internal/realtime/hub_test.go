@@ -164,14 +164,22 @@ async function connect(path, token, opts, id, username) {
     const engine = client.io.engine;
     throw new Error(error.message + '; path=' + path + '; user=' + id + '; connected=' + client.connected + '; transport=' + engine?.transport?.name + '; readyState=' + engine?.readyState + '; events=' + JSON.stringify(seen) + '; diagnostics=' + JSON.stringify(diagnostics));
   });
-  console.log('pong', path);
-  assert.equal(client.io.engine.transport.name, 'websocket');
+  console.log('pong', path, client.io.engine.transport.name);
+  if (!opts.transports || opts.transports.includes('websocket')) {
+    if (client.io.engine.transport.name !== 'websocket') {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout waiting for websocket upgrade')), 4000);
+        client.io.engine.once('upgrade', () => { clearTimeout(timer); resolve(); });
+      });
+    }
+    assert.equal(client.io.engine.transport.name, 'websocket');
+  }
   return { client, seen, diagnostics };
 }
 (async () => {
-  const admin = await connect('/socket.io', process.env.ABS_ADMIN_TOKEN, { transports: ['websocket'] }, 'admin-1', 'root');
+  const admin = await connect('/socket.io', process.env.ABS_ADMIN_TOKEN, {}, 'admin-1', 'root');
   const alice = await connect('/abs/socket.io', process.env.ABS_USER_TOKEN, { transports: ['websocket'] }, 'user-1', 'alice');
-  const restricted = await connect('/socket.io', process.env.ABS_LIMITED_TOKEN, { transports: ['websocket'] }, 'limited-1', 'bob');
+  const restricted = await connect('/socket.io', process.env.ABS_LIMITED_TOKEN, { transports: ['polling'] }, 'limited-1', 'bob');
   await new Promise(resolve => setTimeout(resolve, 100));
   assert(admin.seen.some(event => event === 'user_online'), 'admin did not receive user_online');
   assert(!alice.seen.includes('user_online'), 'non-admin received admin-only user_online');
@@ -188,11 +196,12 @@ async function connect(path, token, opts, id, username) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "-e", probe)
+	exp := time.Now().Add(time.Hour).Unix()
 	cmd.Env = append(cmd.Environ(),
 		"ABS_PROBE_URL="+server.URL,
-		"ABS_ADMIN_TOKEN="+signedToken(t, secret, map[string]any{"type": "access", "userId": "admin-1", "username": "root", "jti": "admin-jti"}),
-		"ABS_USER_TOKEN="+signedToken(t, secret, map[string]any{"type": "access", "userId": "user-1", "username": "alice", "jti": "user-jti"}),
-		"ABS_LIMITED_TOKEN="+signedToken(t, secret, map[string]any{"type": "access", "userId": "limited-1", "username": "bob", "jti": "limited-jti"}),
+		"ABS_ADMIN_TOKEN="+signedToken(t, secret, map[string]any{"type": "access", "userId": "admin-1", "username": "root", "jti": "admin-jti", "exp": exp}),
+		"ABS_USER_TOKEN="+signedToken(t, secret, map[string]any{"type": "access", "userId": "user-1", "username": "alice", "jti": "user-jti", "exp": exp}),
+		"ABS_LIMITED_TOKEN="+signedToken(t, secret, map[string]any{"type": "access", "userId": "limited-1", "username": "bob", "jti": "limited-jti", "exp": exp}),
 	)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("Socket.IO client probe failed: %v (ctx error: %v)\n%s", err, ctx.Err(), output)

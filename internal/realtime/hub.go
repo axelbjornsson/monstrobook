@@ -65,12 +65,14 @@ type Hub struct {
 	resetGen uint64
 	userGen  map[string]uint64
 
-	paths        []string
-	pingInterval time.Duration
-	pingTimeout  time.Duration
+	paths          []string
+	pingInterval   time.Duration
+	pingTimeout    time.Duration
+	upgradeTimeout time.Duration
 
 	connMu sync.Mutex
 	conns  map[*conn]struct{}
+	bySID  map[string]*conn
 	closed bool
 	wg     sync.WaitGroup
 }
@@ -81,10 +83,12 @@ type Hub struct {
 func New(cfg config.Config, backend func() Backend) *Hub {
 	h := &Hub{
 		backend: backend,
-		clients: make(map[string]*client), conns: make(map[*conn]struct{}),
-		userGen:      make(map[string]uint64),
-		pingInterval: defaultPingInterval, pingTimeout: defaultPingTimeout,
-		paths: []string{"/socket.io"},
+		clients: make(map[string]*client), conns: make(map[*conn]struct{}), bySID: make(map[string]*conn),
+		userGen:        make(map[string]uint64),
+		pingInterval:   defaultPingInterval,
+		pingTimeout:    defaultPingTimeout,
+		upgradeTimeout: defaultUpgradeTimeout,
+		paths:          []string{"/socket.io"},
 	}
 	base := strings.TrimRight(strings.TrimSpace(cfg.RouterBasePath), "/")
 	if base != "" && base != "/" {
@@ -130,6 +134,9 @@ func (h *Hub) addConn(c *conn) bool {
 		return false
 	}
 	h.conns[c] = struct{}{}
+	if c.sid != "" {
+		h.bySID[c.sid] = c
+	}
 	h.wg.Add(1)
 	return true
 }
@@ -137,8 +144,17 @@ func (h *Hub) addConn(c *conn) bool {
 func (h *Hub) removeConn(c *conn) {
 	h.connMu.Lock()
 	delete(h.conns, c)
+	if c.sid != "" {
+		delete(h.bySID, c.sid)
+	}
 	h.connMu.Unlock()
 	h.wg.Done()
+}
+
+func (h *Hub) connBySID(sid string) *conn {
+	h.connMu.Lock()
+	defer h.connMu.Unlock()
+	return h.bySID[sid]
 }
 
 func (h *Hub) connected(s *Socket, path string) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -414,29 +415,267 @@ func TestAnsweredPingsKeepConnectionOpen(t *testing.T) {
 func TestEngineRejectsOtherTransportsAndVersions(t *testing.T) {
 	srv := testServer(t)
 	cases := []struct {
-		query string
-		code  int
-		msg   string
+		method string
+		query  string
+		code   int
+		msg    string
 	}{
-		{"EIO=4&transport=polling", 0, "Transport unknown"},
-		{"EIO=4&transport=webtransport", 0, "Transport unknown"},
-		{"EIO=4", 0, "Transport unknown"},
-		{"transport=websocket", 5, "Unsupported protocol version"},
-		{"EIO=3&transport=websocket", 5, "Unsupported protocol version"},
+		{http.MethodGet, "EIO=4&transport=webtransport", 0, "Transport unknown"},
+		{http.MethodGet, "EIO=4", 0, "Transport unknown"},
+		{http.MethodGet, "transport=websocket", 5, "Unsupported protocol version"},
+		{http.MethodGet, "EIO=3&transport=websocket", 5, "Unsupported protocol version"},
+		{http.MethodGet, "EIO=3&transport=polling", 5, "Unsupported protocol version"},
+		{http.MethodPost, "EIO=4&transport=polling", 2, "Bad handshake method"},
+		{http.MethodGet, "EIO=4&transport=polling&sid=unknown", 1, "Session ID unknown"},
+		{http.MethodPost, "EIO=4&transport=polling&sid=unknown", 1, "Session ID unknown"},
+		{http.MethodGet, "EIO=4&transport=websocket&sid=unknown", 1, "Session ID unknown"},
 	}
 	for _, tc := range cases {
 		rec := httptest.NewRecorder()
-		srv.hub.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/socket.io/?"+tc.query, nil))
+		srv.hub.ServeHTTP(rec, httptest.NewRequest(tc.method, "/socket.io/?"+tc.query, nil))
 		var body map[string]any
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("%s: %v", tc.query, err)
+			t.Fatalf("%s %s: %v", tc.method, tc.query, err)
 		}
 		if rec.Code != http.StatusBadRequest || body["code"] != float64(tc.code) || body["message"] != tc.msg {
-			t.Errorf("%s: %d %v", tc.query, rec.Code, body)
+			t.Errorf("%s %s: %d %v", tc.method, tc.query, rec.Code, body)
 		}
 		if rec.Header().Get("Access-Control-Allow-Origin") != "*" {
-			t.Errorf("%s: missing CORS header", tc.query)
+			t.Errorf("%s %s: missing CORS header", tc.method, tc.query)
 		}
+	}
+}
+
+func httpBaseURL(wsURL string) string {
+	return "http" + strings.TrimPrefix(strings.Split(wsURL, "/socket.io")[0], "ws")
+}
+
+func pollGET(t *testing.T, url string) (int, string) {
+	t.Helper()
+	resp, err := http.Get(url) //nolint:noctx // test helper hitting local httptest server
+	testassert.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	testassert.NoError(t, err)
+	return resp.StatusCode, string(raw)
+}
+
+func pollPOST(t *testing.T, url, body string) (int, string) {
+	t.Helper()
+	resp, err := http.Post(url, "text/plain;charset=UTF-8", strings.NewReader(body)) //nolint:noctx // test helper hitting local httptest server
+	testassert.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	testassert.NoError(t, err)
+	return resp.StatusCode, string(raw)
+}
+
+func TestPollingHandshakeAuthEmitAndDisconnect(t *testing.T) {
+	srv := testServer(t)
+	base := httpBaseURL(srv.url) + "/socket.io/?EIO=4&transport=polling"
+
+	// Handshake returns Engine.IO open packet advertising websocket upgrade.
+	status, body := pollGET(t, base)
+	if status != http.StatusOK || !strings.HasPrefix(body, "0{") {
+		t.Fatalf("handshake = %d %q", status, body)
+	}
+	var openInfo struct {
+		SID      string   `json:"sid"`
+		Upgrades []string `json:"upgrades"`
+	}
+	testassert.NoError(t, json.Unmarshal([]byte(body[1:]), &openInfo))
+	if openInfo.SID == "" || len(openInfo.Upgrades) != 1 || openInfo.Upgrades[0] != "websocket" {
+		t.Fatalf("openInfo = %+v", openInfo)
+	}
+	sessionURL := base + "&sid=" + openInfo.SID
+
+	// Send Socket.IO CONNECT and auth batched in one Engine.IO v4 payload (\x1e).
+	status, body = pollPOST(t, sessionURL, "40\x1e"+`42["auth","tok-alice"]`)
+	if status != http.StatusOK || body != "ok" {
+		t.Fatalf("post connect+auth = %d %q", status, body)
+	}
+
+	// Receive connect ack and init event over polling GET.
+	var frames []string
+	for len(frames) < 2 {
+		status, body = pollGET(t, sessionURL)
+		if status != http.StatusOK {
+			t.Fatalf("poll get = %d %q", status, body)
+		}
+		frames = append(frames, strings.Split(body, "\x1e")...)
+	}
+	var ack struct{ Sid string }
+	if !strings.HasPrefix(frames[0], "40{") || json.Unmarshal([]byte(frames[0][2:]), &ack) != nil || ack.Sid == "" {
+		t.Fatalf("connect ack = %q", frames[0])
+	}
+	if !strings.HasPrefix(frames[1], `42["init",`) {
+		t.Fatalf("init frame = %q", frames[1])
+	}
+
+	// Server emit reaches polling client.
+	srv.hub.Emit("user-1", "hello", map[string]any{"n": 42})
+	status, body = pollGET(t, sessionURL)
+	if status != http.StatusOK || body != `42["hello",{"n":42}]` {
+		t.Fatalf("emit poll = %d %q", status, body)
+	}
+
+	// Client namespace disconnect tears down session and fires disconnect reason.
+	status, body = pollPOST(t, sessionURL, "41")
+	if status != http.StatusOK || body != "ok" {
+		t.Fatalf("post disconnect = %d %q", status, body)
+	}
+	srv.waitDisconnect(t, ack.Sid)
+	if got := srv.reasonFor(t, ack.Sid); got != "client namespace disconnect" {
+		t.Fatalf("reason = %q, want client namespace disconnect", got)
+	}
+
+	// Subsequent polling on closed session returns Engine.IO unknown sid (code 1).
+	status, body = pollGET(t, sessionURL)
+	if status != http.StatusBadRequest || !strings.Contains(body, `"code":1`) {
+		t.Fatalf("closed poll = %d %q", status, body)
+	}
+}
+
+func TestPollingUpgradeToWebSocketPreservesSocket(t *testing.T) {
+	srv := testServer(t)
+	base := httpBaseURL(srv.url)
+	pollURL := base + "/socket.io/?EIO=4&transport=polling"
+
+	status, body := pollGET(t, pollURL)
+	if status != http.StatusOK || !strings.HasPrefix(body, "0{") {
+		t.Fatalf("handshake = %d %q", status, body)
+	}
+	var openInfo struct {
+		SID string `json:"sid"`
+	}
+	testassert.NoError(t, json.Unmarshal([]byte(body[1:]), &openInfo))
+	sessionURL := pollURL + "&sid=" + openInfo.SID
+
+	// Connect and authenticate over polling first.
+	status, _ = pollPOST(t, sessionURL, "40\x1e"+`42["auth","tok-alice"]`)
+	if status != http.StatusOK {
+		t.Fatalf("post = %d", status)
+	}
+	var frames []string
+	for len(frames) < 2 {
+		status, body = pollGET(t, sessionURL)
+		if status != http.StatusOK {
+			t.Fatalf("poll get = %d %q", status, body)
+		}
+		frames = append(frames, strings.Split(body, "\x1e")...)
+	}
+	var ack struct{ Sid string }
+	testassert.NoError(t, json.Unmarshal([]byte(frames[0][2:]), &ack))
+
+	// Hold an active long-poll GET while starting the WebSocket upgrade.
+	pollCh := make(chan string, 1)
+	go func() {
+		_, b := pollGET(t, sessionURL)
+		pollCh <- b
+	}()
+	time.Sleep(25 * time.Millisecond)
+
+	// Open WebSocket upgrade for the same Engine.IO sid and run 2probe -> 3probe -> 5.
+	wsUpgradeURL := srv.url + "&sid=" + openInfo.SID
+	ws := dial(t, wsUpgradeURL)
+	send(t, ws, "2probe")
+	if got := recv(t, ws); got != "3probe" {
+		t.Fatalf("probe reply = %q, want 3probe", got)
+	}
+	// Active polling GET must be flushed with Engine.IO noop ("6").
+	select {
+	case got := <-pollCh:
+		if got != "6" {
+			t.Fatalf("poll during upgrade = %q, want 6", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight poll GET was not unblocked by upgrade probe")
+	}
+
+	// Queue an event during upgrade before "5" arrives; it must be delivered on WebSocket after upgrade.
+	srv.hub.Emit("user-1", "during_upgrade", "ok")
+	send(t, ws, "5")
+
+	if e := next(t, ws); e.name != "during_upgrade" || string(e.payload) != `"ok"` {
+		t.Fatalf("post-upgrade event = %s %s, want during_upgrade", e.name, e.payload)
+	}
+
+	// Client event over upgraded WebSocket works with the same authenticated Socket ID.
+	send(t, ws, `42["ping"]`)
+	if got := recv(t, ws); got != `42["pong"]` {
+		t.Fatalf("pong after upgrade = %q", got)
+	}
+
+	// Polling is now rejected because the transport upgraded to WebSocket.
+	status, body = pollGET(t, sessionURL)
+	if status != http.StatusBadRequest || !strings.Contains(body, `"code":3`) {
+		t.Fatalf("post-upgrade poll = %d %q, want 400 code 3", status, body)
+	}
+
+	// Closing the upgraded WebSocket disconnects the original Socket.IO socket.
+	_ = ws.Close()
+	srv.waitDisconnect(t, ack.Sid)
+	if got := srv.reasonFor(t, ack.Sid); got != "transport close" {
+		t.Fatalf("reason = %q, want transport close", got)
+	}
+}
+
+func TestPollingFailedUpgradeFallsBackToPolling(t *testing.T) {
+	srv := testServer(t)
+	base := httpBaseURL(srv.url)
+	pollURL := base + "/socket.io/?EIO=4&transport=polling"
+
+	_, body := pollGET(t, pollURL)
+	var openInfo struct {
+		SID string `json:"sid"`
+	}
+	testassert.NoError(t, json.Unmarshal([]byte(body[1:]), &openInfo))
+	sessionURL := pollURL + "&sid=" + openInfo.SID
+
+	pollPOST(t, sessionURL, "40")
+	_, ackFrame := pollGET(t, sessionURL)
+	if !strings.HasPrefix(ackFrame, "40{") {
+		t.Fatalf("ackFrame = %q", ackFrame)
+	}
+
+	// Start a WebSocket probe, then drop it without sending "5".
+	ws := dial(t, srv.url+"&sid="+openInfo.SID)
+	send(t, ws, "2probe")
+	if got := recv(t, ws); got != "3probe" {
+		t.Fatalf("probe reply = %q", got)
+	}
+	_ = ws.Close()
+	time.Sleep(30 * time.Millisecond)
+
+	// Polling session must remain alive and responsive.
+	pollPOST(t, sessionURL, `42["ping"]`)
+	status, got := pollGET(t, sessionURL)
+	if status != http.StatusOK || got != `42["pong"]` {
+		t.Fatalf("polling after aborted upgrade = %d %q, want 200 42[\"pong\"]", status, got)
+	}
+}
+
+func TestPollingPingTimeout(t *testing.T) {
+	srv := testServer(t)
+	srv.hub.pingInterval, srv.hub.pingTimeout = 20*time.Millisecond, 60*time.Millisecond
+	base := httpBaseURL(srv.url) + "/socket.io/?EIO=4&transport=polling"
+
+	_, body := pollGET(t, base)
+	var openInfo struct {
+		SID string `json:"sid"`
+	}
+	testassert.NoError(t, json.Unmarshal([]byte(body[1:]), &openInfo))
+	sessionURL := base + "&sid=" + openInfo.SID
+
+	pollPOST(t, sessionURL, "40")
+	_, ackFrame := pollGET(t, sessionURL)
+	var ack struct{ Sid string }
+	testassert.NoError(t, json.Unmarshal([]byte(ackFrame[2:]), &ack))
+
+	// Never answer ping -> session closes cleanly on ping timeout.
+	srv.waitDisconnect(t, ack.Sid)
+	if got := srv.reasonFor(t, ack.Sid); got != "ping timeout" {
+		t.Fatalf("reason = %q, want ping timeout", got)
 	}
 }
 
