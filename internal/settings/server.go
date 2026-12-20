@@ -192,9 +192,13 @@ func (s *Server) openIDValid() bool {
 }
 
 // Public is the document browsers receive (toJSONForBrowser): no token
-// secret and none of the private auth keys. The host time zone is filled in.
+// secret and none of the private auth keys. The host time zone and running
+// server version are filled in (upstream Database.js updates
+// serverSettings.version on boot; Go reports version.Server here without
+// mutating an existing database row so rollback stays clean).
 func (s Server) Public() ServerPublic {
 	view := s.clone().ServerPublic
+	view.Version = version.Server
 	view.TimeZone = hostTimeZone()
 	return view
 }

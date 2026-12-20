@@ -15,6 +15,7 @@ import (
 	"monstrobook/internal/db/dbtest"
 	"monstrobook/internal/settings"
 	"monstrobook/internal/testassert"
+	"monstrobook/internal/version"
 )
 
 const backups = "/data/backups"
@@ -117,6 +118,13 @@ func TestDefaultsForMissingKeysAndUnknownKeyDropped(t *testing.T) {
 	}
 	if string(server.BackupSchedule) != "0 2 * * *" {
 		t.Fatalf("schedule %q", server.BackupSchedule)
+	}
+	// Public() always reports the running compatible server version even when
+	// the DB row was written by an older release on the same schema.
+	put(t, d, settings.ServerKey, `{"id":"server-settings","version":"2.39.0"}`)
+	testassert.NoError(t, store.Reload(context.Background()))
+	if got := store.Server().Public().Version; got != version.Server {
+		t.Fatalf("Public().Version = %q, want %q", got, version.Server)
 	}
 	// openid is dropped while its settings are incomplete, unknown values too
 	if !reflect.DeepEqual(server.ActiveAuthMethods, []string{"local"}) {
