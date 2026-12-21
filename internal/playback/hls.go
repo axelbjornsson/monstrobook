@@ -25,7 +25,13 @@ import (
 )
 
 // segmentSeconds is the HLS segment length (Stream.js hls_time).
-const segmentSeconds = 6
+const (
+	segmentSeconds          = 6
+	hlsStartupPollInterval  = 200 * time.Millisecond
+	hlsProgressPollInterval = 2 * time.Second
+	hlsSegmentWaitTimeout   = 2 * time.Second
+	hlsSegmentWaitPoll      = 40 * time.Millisecond
+)
 
 // streamState is the lifecycle state of an HLS transcode stream.
 type streamState int
@@ -126,7 +132,7 @@ func (h *Handler) startStream(sessionID, userID string, libraryItem item.Expande
 		}
 	}
 	codec := transcodeAudioCodec(files)
-	resetDelay := 500 * time.Millisecond
+	resetDelay := 100 * time.Millisecond
 	encodable := false
 	if len(files) > 0 {
 		ext := strings.ToLower(strings.TrimPrefix(files[0].Metadata.Ext, "."))
@@ -289,11 +295,20 @@ func (t *stream) supervise(ctx context.Context, cancel context.CancelFunc, done 
 	}()
 	var ticker *time.Ticker
 	var tick <-chan time.Time
+	fastPoll := false
 	var delayed *time.Timer
 	var delayedTick <-chan time.Time
 	startLoop := func() {
 		t.emit("stream_progress", streamProgress{Stream: t.id(), Percent: "0%", Chunks: []any{}, NumSegments: 0})
-		ticker = time.NewTicker(2 * time.Second)
+		t.mu.Lock()
+		inited := t.initialized
+		t.mu.Unlock()
+		interval := hlsProgressPollInterval
+		if !inited {
+			interval = hlsStartupPollInterval
+			fastPoll = true
+		}
+		ticker = time.NewTicker(interval)
 		tick = ticker.C
 	}
 	defer func() {
@@ -332,7 +347,10 @@ func (t *stream) supervise(ctx context.Context, cancel context.CancelFunc, done 
 				t.emit("stream_ready", nil)
 				return
 			}
-			t.reportFiles()
+			if t.reportFiles() && fastPoll && ticker != nil {
+				fastPoll = false
+				ticker.Reset(hlsProgressPollInterval)
+			}
 		case err := <-finished:
 			if errors.Is(err, context.Canceled) || killed(err) {
 				return
@@ -414,15 +432,17 @@ func (t *stream) openPayloadLocked() streamOpen {
 		StartTime: t.startTime, SegmentStartNumber: segmentOf(t.startTime), Complete: t.state == streamComplete}
 }
 
-func (t *stream) reportFiles() {
+// reportFiles scans written HLS segments, emits stream_open once 7 segments
+// exist, emits stream_progress, and reports whether the stream is initialized.
+func (t *stream) reportFiles() bool {
 	entries, err := os.ReadDir(t.root)
 	if err != nil {
-		return
+		return false
 	}
 	t.mu.Lock()
 	if t.isTerminal() {
 		t.mu.Unlock()
-		return
+		return true
 	}
 	for _, entry := range entries {
 		if n, ok := segmentNumber(entry.Name()); ok && filepath.Ext(entry.Name()) == ".ts" {
@@ -434,14 +454,16 @@ func (t *stream) reportFiles() {
 		segments = append(segments, n)
 	}
 	if len(segments) == 0 {
+		inited := t.initialized
 		t.mu.Unlock()
-		return
+		return inited
 	}
 	slices.Sort(segments)
 	open := len(segments) > 6 && !t.initialized
 	if open {
 		t.initialized = true
 	}
+	inited := t.initialized
 	chunks := make([]any, 0, len(segments)) // numbers for singletons, string ranges for adjacent segments
 	for i := 0; i < len(segments); {
 		j := i
@@ -470,6 +492,7 @@ func (t *stream) reportFiles() {
 		t.emit("stream_open", openPayload)
 	}
 	t.emit("stream_progress", payload)
+	return inited
 }
 
 func (t *stream) fail() {
@@ -588,8 +611,57 @@ func segmentNumber(name string) (int, bool) {
 	return n, found && err == nil && n >= 0
 }
 
+// waitForSegment waits briefly for an imminent in-flight HLS segment (within 2
+// segments of the active ffmpeg frontier) so players do not hit unnecessary
+// 404 retry backoff while ffmpeg is still writing the next chunk.
+func (t *stream) waitForSegment(ctx context.Context, path string, seg int) bool {
+	t.mu.Lock()
+	if t.state != streamRunning || t.isTerminal() || seg < t.segmentStart {
+		t.mu.Unlock()
+		return false
+	}
+	done := t.done
+	startSeg := t.segmentStart
+	t.mu.Unlock()
+
+	furthest := -1
+	if entries, err := os.ReadDir(t.root); err == nil {
+		for _, entry := range entries {
+			if n, ok := segmentNumber(entry.Name()); ok && filepath.Ext(entry.Name()) == ".ts" {
+				furthest = max(furthest, n)
+			}
+		}
+	}
+	frontier := max(furthest, startSeg-1)
+	if seg > frontier+2 {
+		return false
+	}
+
+	deadline := time.NewTimer(hlsSegmentWaitTimeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(hlsSegmentWaitPoll)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-done:
+			_, err := os.Stat(path)
+			return err == nil
+		case <-deadline.C:
+			_, err := os.Stat(path)
+			return err == nil
+		case <-ticker.C:
+		}
+	}
+}
+
 // hls is /hls/{id}/{name}: playlist and segments of a transcoded session, a
-// capability URL that needs no user. A missing segment may restart ffmpeg.
+// capability URL that needs no user. A missing segment may restart ffmpeg or
+// wait briefly if ffmpeg is actively encoding it.
 func (h *Handler) hls(w http.ResponseWriter, r *http.Request) error {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return httpx.Error(http.StatusMethodNotAllowed, "")
@@ -608,9 +680,14 @@ func (h *Handler) hls(w http.ResponseWriter, r *http.Request) error {
 		if seg, isSegment := segmentNumber(name); isSegment && ext == ".ts" {
 			if at := s.stream.checkSegment(seg); at > 0 {
 				h.emit.ToUser(s.UserID, "stream_reset", streamReset{StartTime: at, StreamID: id})
+				return httpx.NotFound()
 			}
+			if !s.stream.waitForSegment(r.Context(), path, seg) {
+				return httpx.NotFound()
+			}
+		} else {
+			return httpx.NotFound()
 		}
-		return httpx.NotFound()
 	}
 	w.Header().Set("Content-Type", "video/mp2t")
 	if ext == ".m3u8" {

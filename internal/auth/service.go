@@ -32,6 +32,7 @@ type Service struct {
 	client    *http.Client // for the identity provider
 	web       *flows[webFlow]
 	mobile    *flows[string]
+	cache     *principalCache
 }
 
 // New builds the service. The signing secret is JWT_SECRET_KEY (cfg.JWTSecret),
@@ -43,6 +44,10 @@ func New(d *db.DB, st *settings.Store, emit events.Emitter, cfg config.Config) (
 	if cfg.Auth == (config.Auth{}) {
 		cfg.Auth = config.DefaultAuth()
 	}
+	cache := newPrincipalCache()
+	if d != nil {
+		d.AddWriteHook(cache.onDBWrite)
+	}
 	s := &Service{
 		db: d, settings: st, emit: emit, cfg: cfg, secret: []byte(cfg.JWTSecret),
 		limiter:   newLimiter(cfg.Auth.RateMax, cfg.Auth.RateWindow),
@@ -50,6 +55,7 @@ func New(d *db.DB, st *settings.Store, emit events.Emitter, cfg config.Config) (
 		client:    &http.Client{Timeout: 10 * time.Second},
 		web:       newFlows[webFlow](10 * time.Minute),
 		mobile:    newFlows[string](10 * time.Minute),
+		cache:     cache,
 	}
 	if len(s.secret) > 0 {
 		return s, nil

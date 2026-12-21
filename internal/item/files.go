@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
@@ -73,8 +74,80 @@ func audioType(w http.ResponseWriter, path string) {
 	}
 }
 
+const maxFilePathCached = 10000
+
+type fileCacheKey struct {
+	itemID string
+	ino    string
+}
+
+type fileCacheEntry struct {
+	path   string // "" when ino is absent or outside the library folder
+	access Access
+}
+
+// filePathCache caches (itemID, ino) -> validated file path and item access
+// attributes so DirectPlay audio Range requests skip 4 SQLite queries,
+// libraryFiles JSON decoding, and symlink checks on every byte-range chunk.
+type filePathCache struct {
+	mu      sync.RWMutex
+	version uint64
+	entries map[fileCacheKey]fileCacheEntry
+}
+
+func newFilePathCache() *filePathCache {
+	return &filePathCache{entries: make(map[fileCacheKey]fileCacheEntry)}
+}
+
+func (c *filePathCache) onDBWrite(_ context.Context, table, _ string) {
+	switch table {
+	case "libraryitems", "books", "podcasts", "libraryfolders", "":
+		c.mu.Lock()
+		c.version++
+		clear(c.entries)
+		c.mu.Unlock()
+	}
+}
+
+func (c *filePathCache) get(key fileCacheKey) (fileCacheEntry, bool, uint64) {
+	if c == nil {
+		return fileCacheEntry{}, false, 0
+	}
+	c.mu.RLock()
+	ver := c.version
+	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+	return entry, ok, ver
+}
+
+func (c *filePathCache) set(key fileCacheKey, entry fileCacheEntry, startVersion uint64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.version != startVersion {
+		return
+	}
+	if len(c.entries) >= maxFilePathCached {
+		clear(c.entries)
+	}
+	c.entries[key] = entry
+}
+
 // openLibraryFile verifies read access and returns the path of the item's file with inode ino.
 func (h *Handler) openLibraryFile(ctx context.Context, user *auth.Principal, itemID, ino string) (string, error) {
+	key := fileCacheKey{itemID: itemID, ino: ino}
+	cached, ok, startVer := h.filePaths.get(key)
+	if ok {
+		if !user.CanAccessItem(cached.access.LibraryID, cached.access.Explicit, cached.access.Tags) {
+			return "", httpx.Forbidden()
+		}
+		if cached.path == "" {
+			return "", httpx.NotFound()
+		}
+		return cached.path, nil
+	}
 	ref, err := h.readable(ctx, user, itemID)
 	if err != nil {
 		return "", err
@@ -83,7 +156,28 @@ func (h *Handler) openLibraryFile(ctx context.Context, user *auth.Principal, ite
 	if err != nil {
 		return "", err
 	}
+	if access, ok, err := h.mediaAccessOf(ctx, ref); err == nil && ok {
+		h.filePaths.set(key, fileCacheEntry{
+			path:   file.Metadata.Path,
+			access: access,
+		}, startVer)
+	}
 	return file.Metadata.Path, nil
+}
+
+func (h *Handler) mediaAccessOf(ctx context.Context, ref itemRef) (Access, bool, error) {
+	table := ref.mediaTable()
+	if table == "" {
+		return Access{}, false, nil
+	}
+	var row struct {
+		Explicit db.Bool           `db:"explicit"`
+		Tags     db.JSON[[]string] `db:"tags"`
+	}
+	if err := h.db.Get(ctx, &row, `SELECT explicit, tags FROM `+table+` WHERE id = ?`, ref.MediaID); err != nil {
+		return Access{}, false, err
+	}
+	return Access{LibraryID: ref.LibraryID, Explicit: bool(row.Explicit), Tags: slices.Clone(row.Tags.V)}, true, nil
 }
 
 // serveFile is LibraryItemController.getLibraryFile: one file of the item,

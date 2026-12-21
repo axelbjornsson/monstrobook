@@ -123,6 +123,7 @@ type Handler struct {
 	deps       Deps
 	client     *http.Client // fetches cover URLs; refuses private addresses
 	coverPaths *coverPathCache
+	filePaths  *filePathCache
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -135,8 +136,10 @@ type Handler struct {
 func New(d *db.DB, settings *settings.Store, emit events.Emitter, deps Deps) *Handler {
 	ctx, cancel := context.WithCancel(context.Background())
 	covers := newCoverPathCache()
+	files := newFilePathCache()
 	if d != nil {
 		d.AddWriteHook(covers.onDBWrite)
+		d.AddWriteHook(files.onDBWrite)
 	}
 	return &Handler{
 		db:         d,
@@ -145,6 +148,7 @@ func New(d *db.DB, settings *settings.Store, emit events.Emitter, deps Deps) *Ha
 		deps:       deps,
 		client:     httpx.NewSafeClient(),
 		coverPaths: covers,
+		filePaths:  files,
 		ctx:        ctx,
 		cancel:     cancel,
 	}
