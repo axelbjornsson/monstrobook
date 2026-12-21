@@ -88,7 +88,7 @@ func TestAPICacheSkipsUncacheableRoutes(t *testing.T) {
 		"/api/libraries/lib-1/download?ids=a",
 		"/api/libraries/lib-1/episode-downloads",
 		"/api/libraries/lib-1/opml",
-		"/api/me/listening-stats",
+		"/api/me",
 	}
 	for _, p := range skipPaths {
 		before := calls.Load()
@@ -117,31 +117,46 @@ func TestAPICachePerUserAndSelectiveWriteInvalidation(t *testing.T) {
 	pers := "/api/libraries/lib-1/personalized"
 	progFilter := "/api/libraries/lib-1/items?filter=progress.in-progress"
 	seriesOne := "/api/libraries/lib-1/series/ser-1?include=progress"
+	meInProg := "/api/me/items-in-progress"
+	meStats := "/api/me/listening-stats"
 
 	// Prime u1 and u2.
-	for _, p := range []string{grid, pers, progFilter, seriesOne} {
+	for _, p := range []string{grid, pers, progFilter, seriesOne, meInProg, meStats} {
 		if hit("u1", p) != 1 {
 			t.Fatalf("expected miss for u1 %s", p)
 		}
 	}
-	if hit("u2", pers) != 1 {
-		t.Fatal("expected miss for u2 personalized")
+	for _, p := range []string{pers, meStats} {
+		if hit("u2", p) != 1 {
+			t.Fatalf("expected miss for u2 %s", p)
+		}
 	}
 
 	// High-churn non-library writes & users.lastSeen-only must NOT invalidate anything.
 	bg := context.Background()
 	cache.OnDBWrite(bg, "sessions", "UPDATE sessions SET refreshToken = ?")
 	cache.OnDBWrite(bg, "devices", "INSERT INTO devices (id) VALUES (?)")
-	cache.OnDBWrite(bg, "playbacksessions", "UPDATE playbackSessions SET currentTime = ?")
 	cache.OnDBWrite(bg, "apikeys", "UPDATE apiKeys SET isActive = 0")
 	cache.OnDBWrite(bg, "users", "UPDATE users SET lastSeen = ?, updatedAt = ? WHERE id = ?")
-	for _, p := range []string{grid, pers, progFilter, seriesOne} {
+	for _, p := range []string{grid, pers, progFilter, seriesOne, meInProg, meStats} {
 		if hit("u1", p) != 0 {
 			t.Fatalf("high-churn write unexpectedly cleared u1 %s", p)
 		}
 	}
 
-	// Single-user mediaProgresses write clears ONLY u1's progress slices; u2's personalized and u1's grid stay warm!
+	// Single-user playbackSessions write clears ONLY u1's listening-stats; u2's stats and u1's grid/personalized stay warm!
+	cache.OnDBWrite(ctxWithUser("u1"), "playbacksessions", "UPDATE `playbackSessions` SET `currentTime` = ? WHERE `id` = ?")
+	if hit("u1", meStats) != 1 {
+		t.Fatal("u1 playbackSessions write did not clear u1 listening-stats")
+	}
+	if hit("u2", meStats) != 0 {
+		t.Fatal("u1 playbackSessions write should not clear u2 listening-stats")
+	}
+	if hit("u1", grid) != 0 || hit("u1", pers) != 0 || hit("u1", meInProg) != 0 {
+		t.Fatal("u1 playbackSessions write should not clear grid, personalized, or items-in-progress")
+	}
+
+	// Single-user mediaProgresses write clears ONLY u1's progress/stats slices; u2's personalized and u1's grid stay warm!
 	cache.OnDBWrite(ctxWithUser("u1"), "mediaprogresses", "UPDATE `mediaProgresses` SET `currentTime` = ? WHERE `id` = ?")
 	if hit("u1", grid) != 0 {
 		t.Fatal("u1 mediaProgresses write should not clear normal library grid")
@@ -149,7 +164,7 @@ func TestAPICachePerUserAndSelectiveWriteInvalidation(t *testing.T) {
 	if hit("u2", pers) != 0 {
 		t.Fatal("u1 mediaProgresses write should not clear u2's personalized cache")
 	}
-	for _, p := range []string{pers, progFilter, seriesOne} {
+	for _, p := range []string{pers, progFilter, seriesOne, meInProg, meStats} {
 		if hit("u1", p) != 1 {
 			t.Fatalf("u1 mediaProgresses write did not clear u1 %s", p)
 		}
@@ -227,8 +242,8 @@ func TestAPICachePreGzippedAndGzipJSONMiddleware(t *testing.T) {
 		t.Fatalf("plain hit after gzip store failed: status=%d calls=%d ce=%q", recPlainHit.Code, calls.Load(), recPlainHit.Header().Get("Content-Encoding"))
 	}
 
-	// 4. Uncached route (/api/me/listening-stats) with Accept-Encoding: gzip -> compressed by gzipJSON.
-	reqUncached := authedReq(http.MethodGet, "/api/me/listening-stats", "u1")
+	// 4. Uncached route (/api/me) with Accept-Encoding: gzip -> compressed by gzipJSON.
+	reqUncached := authedReq(http.MethodGet, "/api/me", "u1")
 	reqUncached.Header.Set("Accept-Encoding", "gzip")
 	recUncached := httptest.NewRecorder()
 	h.ServeHTTP(recUncached, reqUncached)

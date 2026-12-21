@@ -41,14 +41,17 @@ type apiCacheEntry struct {
 	size              int
 	expiresAt         time.Time
 	progressDependent bool
+	sessionDependent  bool
 }
 
 // apiCache is a bounded in-memory LRU HTTP response cache for GET /api/libraries
-// routes, matching upstream's ApiCacheManager semantics with two improvements:
+// plus /api/me/items-in-progress and /api/me/listening-stats, matching upstream's
+// ApiCacheManager semantics with two improvements:
 //   - Large responses (>= 1 KiB) are stored pre-gzipped once, cutting cache RAM
 //     ~6-8x and serving Accept-Encoding: gzip clients with zero per-hit CPU.
-//   - Single-user mediaProgresses writes invalidate only that user's progress-
-//     dependent entries, so one listener's syncs never evict another user's Home.
+//   - Single-user mediaProgresses / playbackSessions writes invalidate only
+//     that user's progress/stats entries, so one listener's syncs never evict
+//     another user's Home or stats.
 type apiCache struct {
 	mu                  sync.Mutex
 	entries             map[apiCacheKey]*list.Element
@@ -59,7 +62,9 @@ type apiCache struct {
 	maxEntryBytes       int
 	globalVersion       uint64
 	progressVersionAll  uint64
+	sessionVersionAll   uint64
 	userProgressVersion map[string]uint64
+	userSessionVersion  map[string]uint64
 	now                 func() time.Time
 }
 
@@ -71,6 +76,7 @@ func newAPICache() *apiCache {
 		maxBytes:            apiCacheMaxBytes,
 		maxEntryBytes:       apiCacheMaxEntryBytes,
 		userProgressVersion: make(map[string]uint64),
+		userSessionVersion:  make(map[string]uint64),
 		now:                 time.Now,
 	}
 }
@@ -82,7 +88,7 @@ func (c *apiCache) Middleware(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		eligible, progressDep, ttl := classifyCacheRequest(r)
+		eligible, progressDep, sessionDep, ttl := classifyCacheRequest(r)
 		if !eligible {
 			next.ServeHTTP(w, r)
 			return
@@ -98,7 +104,7 @@ func (c *apiCache) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		startVersion := c.versionFor(user.ID, progressDep)
+		startVersion := c.versionFor(user.ID, progressDep, sessionDep)
 		capW := &cacheCaptureWriter{
 			ResponseWriter: w,
 			maxBytes:       c.maxEntryBytes,
@@ -135,6 +141,7 @@ func (c *apiCache) Middleware(next http.Handler) http.Handler {
 			size:              len(storedBody) + len(ct) + len(key.userID) + len(key.uri),
 			expiresAt:         expiresAt,
 			progressDependent: progressDep,
+			sessionDependent:  sessionDep,
 		}, startVersion)
 	})
 }
@@ -142,14 +149,21 @@ func (c *apiCache) Middleware(next http.Handler) http.Handler {
 // OnDBWrite invalidates affected cache slices after a committed database write.
 func (c *apiCache) OnDBWrite(ctx context.Context, table, query string) {
 	switch table {
-	case "sessions", "devices", "playbacksessions", "apikeys":
+	case "sessions", "devices", "apikeys":
+		return
+	case "playbacksessions":
+		if u := auth.User(ctx); u != nil && u.ID != "" && isSingleUserRowWrite(query) {
+			c.invalidateUserSessions(u.ID)
+			return
+		}
+		c.invalidateAllSessions()
 		return
 	case "users":
 		if isUsersLastSeenOnlyUpdate(query) {
 			return
 		}
 	case "mediaprogresses":
-		if u := auth.User(ctx); u != nil && u.ID != "" && isSingleUserProgressWrite(query) {
+		if u := auth.User(ctx); u != nil && u.ID != "" && isSingleUserRowWrite(query) {
 			c.invalidateUserProgress(u.ID)
 			return
 		}
@@ -164,24 +178,31 @@ func isUsersLastSeenOnlyUpdate(query string) bool {
 	return strings.HasPrefix(q, "update users set lastseen = ?, updatedat = ? where id = ?")
 }
 
-// isSingleUserProgressWrite reports whether a mediaProgresses write is scoped
-// to a single user (Insert/Update on a user's progress row or a userId-filtered
-// delete/update), as opposed to multi-user item/episode cleanup deletes.
-func isSingleUserProgressWrite(query string) bool {
+// isSingleUserRowWrite reports whether a mediaProgresses or playbackSessions
+// write is scoped to the authenticated caller's row, as opposed to multi-user
+// admin or item/library cleanup queries.
+func isSingleUserRowWrite(query string) bool {
 	q := strings.ToLower(strings.TrimSpace(query))
-	if strings.HasPrefix(q, "insert") || strings.HasPrefix(q, "update") {
+	if strings.HasPrefix(q, "insert") {
 		return true
+	}
+	if strings.HasPrefix(q, "update") {
+		return !strings.Contains(q, "set userid = null") && !strings.Contains(q, "set libraryid = null")
 	}
 	return strings.Contains(q, "userid")
 }
 
-func (c *apiCache) versionFor(userID string, progressDep bool) uint64 {
+func (c *apiCache) versionFor(userID string, progressDep, sessionDep bool) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	v := c.globalVersion
 	if progressDep {
-		return c.globalVersion + c.progressVersionAll + c.userProgressVersion[userID]
+		v += c.progressVersionAll + c.userProgressVersion[userID]
 	}
-	return c.globalVersion
+	if sessionDep {
+		v += c.sessionVersionAll + c.userSessionVersion[userID]
+	}
+	return v
 }
 
 func (c *apiCache) get(key apiCacheKey) (apiCacheEntry, bool) {
@@ -213,6 +234,9 @@ func (c *apiCache) set(key apiCacheKey, entry apiCacheEntry, startVersion uint64
 	curVersion := c.globalVersion
 	if entry.progressDependent {
 		curVersion += c.progressVersionAll + c.userProgressVersion[key.userID]
+	}
+	if entry.sessionDependent {
+		curVersion += c.sessionVersionAll + c.userSessionVersion[key.userID]
 	}
 	if curVersion != startVersion {
 		return
@@ -259,6 +283,32 @@ func (c *apiCache) invalidateAllProgress() {
 	}
 }
 
+func (c *apiCache) invalidateUserSessions(userID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.userSessionVersion[userID]++
+	for el := c.lru.Front(); el != nil; {
+		next := el.Next()
+		if entry, ok := el.Value.(*apiCacheEntry); ok && entry.sessionDependent && entry.key.userID == userID {
+			c.removeElementLocked(el)
+		}
+		el = next
+	}
+}
+
+func (c *apiCache) invalidateAllSessions() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sessionVersionAll++
+	for el := c.lru.Front(); el != nil; {
+		next := el.Next()
+		if entry, ok := el.Value.(*apiCacheEntry); ok && entry.sessionDependent {
+			c.removeElementLocked(el)
+		}
+		el = next
+	}
+}
+
 func (c *apiCache) clearAll() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -276,38 +326,44 @@ func (c *apiCache) removeElementLocked(el *list.Element) {
 	c.lru.Remove(el)
 }
 
-func classifyCacheRequest(r *http.Request) (eligible, progressDep bool, ttl time.Duration) {
+func classifyCacheRequest(r *http.Request) (eligible, progressDep, sessionDep bool, ttl time.Duration) {
 	if r.Method != http.MethodGet {
-		return false, false, 0
+		return false, false, false, 0
 	}
 	p := r.URL.Path
+	switch p {
+	case "/api/me/items-in-progress":
+		return true, true, false, 0
+	case "/api/me/listening-stats":
+		return true, true, true, 0
+	}
 	if p != "/api/libraries" && !strings.HasPrefix(p, "/api/libraries/") {
-		return false, false, 0
+		return false, false, false, 0
 	}
 	if strings.HasSuffix(p, "/matchall") ||
 		strings.HasSuffix(p, "/download") ||
 		strings.HasSuffix(p, "/episode-downloads") ||
 		strings.HasSuffix(p, "/opml") {
-		return false, false, 0
+		return false, false, false, 0
 	}
 	if strings.EqualFold(r.URL.Query().Get("sort"), "random") {
-		return false, false, 0
+		return false, false, false, 0
 	}
 	if strings.HasSuffix(p, "/personalized") {
-		return true, true, apiCachePersonalizedTTL
+		return true, true, false, apiCachePersonalizedTTL
 	}
 	if strings.HasSuffix(p, "/recent-episodes") {
-		return true, true, 0
+		return true, true, false, 0
 	}
 	// /api/libraries/{id}/series/{seriesId} may embed user progress.
 	if parts := strings.Split(strings.TrimPrefix(p, "/"), "/"); len(parts) == 5 && parts[3] == "series" {
-		return true, true, 0
+		return true, true, false, 0
 	}
 	rawQuery := strings.ToLower(r.URL.RawQuery)
 	if strings.Contains(rawQuery, "progress") || strings.Contains(rawQuery, "numepisodesincomplete") {
-		return true, true, 0
+		return true, true, false, 0
 	}
-	return true, false, 0
+	return true, false, false, 0
 }
 
 func serveCachedEntry(w http.ResponseWriter, r *http.Request, entry apiCacheEntry) {
