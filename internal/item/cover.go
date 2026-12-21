@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"monstrobook/internal/auth"
@@ -25,10 +26,65 @@ import (
 )
 
 const (
-	supportedCovers = "png,jpg,jpeg,webp"
-	maxCoverUpload  = 64 << 20
-	maxCoverSize    = 4096 // largest width or height of a resized cover
+	supportedCovers    = "png,jpg,jpeg,webp"
+	maxCoverUpload     = 64 << 20
+	maxCoverSize       = 4096 // largest width or height of a resized cover
+	maxCoverPathCached = 10000
 )
+
+type coverEntry struct {
+	path      string
+	libraryID string
+}
+
+// coverPathCache maps itemID -> validated cover path and libraryID (path is ""
+// when the item has no cover or its path is outside allowed folders), avoiding
+// 3 SQLite queries per cover request on grid scrolls.
+type coverPathCache struct {
+	mu      sync.RWMutex
+	version uint64
+	paths   map[string]coverEntry
+}
+
+func newCoverPathCache() *coverPathCache {
+	return &coverPathCache{paths: make(map[string]coverEntry)}
+}
+
+func (c *coverPathCache) onDBWrite(_ context.Context, table, _ string) {
+	switch table {
+	case "libraryitems", "books", "podcasts", "libraryfolders", "":
+		c.mu.Lock()
+		c.version++
+		clear(c.paths)
+		c.mu.Unlock()
+	}
+}
+
+func (c *coverPathCache) get(id string) (entry coverEntry, ok bool, version uint64) {
+	if c == nil {
+		return coverEntry{}, false, 0
+	}
+	c.mu.RLock()
+	version = c.version
+	entry, ok = c.paths[id]
+	c.mu.RUnlock()
+	return entry, ok, version
+}
+
+func (c *coverPathCache) set(id string, entry coverEntry, startVersion uint64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.version != startVersion {
+		return
+	}
+	if len(c.paths) >= maxCoverPathCached {
+		clear(c.paths)
+	}
+	c.paths[id] = entry
+}
 
 // sniffedImages maps http.DetectContentType results to file extensions.
 var sniffedImages = map[string]string{
@@ -53,25 +109,31 @@ func (h *Handler) cover(w http.ResponseWriter, r *http.Request) error {
 	if r.URL.Query().Get("ts") != "" { // set before any check, as upstream does
 		w.Header().Set("Cache-Control", "private, max-age=86400")
 	}
-	if !idgen.Valid(r.PathValue("id")) { // upstream v2.39.0 isUUID
+	id := r.PathValue("id")
+	if !idgen.Valid(id) { // upstream v2.39.0 isUUID
 		return httpx.BadRequest("")
 	}
-	ref, err := h.loadRef(ctx, r.PathValue("id"))
-	if err != nil {
-		return err
+	entry, ok, startVer := h.coverPaths.get(id)
+	if !ok {
+		ref, err := h.loadRef(ctx, id)
+		if err != nil {
+			return err
+		}
+		path, err := h.coverPath(ctx, ref)
+		if err != nil {
+			return err
+		}
+		if path != "" && !h.inLibrary(ctx, path, ref.LibraryID) && !(h.deps.ItemMetadataDir != "" && within(path, []string{h.deps.ItemMetadataDir})) {
+			path = ""
+		}
+		entry = coverEntry{path: path, libraryID: ref.LibraryID}
+		h.coverPaths.set(id, entry, startVer)
 	}
-	path, err := h.coverPath(ctx, ref)
-	if err != nil {
-		return err
-	}
-	if path == "" {
-		return httpx.NotFound()
-	}
-	if !h.inLibrary(ctx, path, ref.LibraryID) && !(h.deps.ItemMetadataDir != "" && within(path, []string{h.deps.ItemMetadataDir})) {
+	if entry.path == "" {
 		return httpx.NotFound()
 	}
 	if r.URL.Query().Get("raw") != "" {
-		resolved, err := filepath.EvalSymlinks(path)
+		resolved, err := filepath.EvalSymlinks(entry.path)
 		if err != nil {
 			return httpx.NotFound()
 		}
@@ -79,11 +141,11 @@ func (h *Handler) cover(w http.ResponseWriter, r *http.Request) error {
 		if err != nil || !info.Mode().IsRegular() {
 			return httpx.NotFound()
 		}
-		if !h.inLibrary(ctx, resolved, ref.LibraryID) && !(h.deps.ItemMetadataDir != "" && within(resolved, []string{h.deps.ItemMetadataDir})) {
+		if !h.inLibrary(ctx, resolved, entry.libraryID) && !(h.deps.ItemMetadataDir != "" && within(resolved, []string{h.deps.ItemMetadataDir})) {
 			return httpx.NotFound()
 		}
 		if ext := coverExt(resolved); !isSupportedCoverExt(ext) {
-			slog.Warn("raw cover has unsupported extension", "item", ref.ID, "ext", ext)
+			slog.Warn("raw cover has unsupported extension", "item", id, "ext", ext)
 			return httpx.BadRequest("")
 		}
 		if w.Header().Get("Cache-Control") == "" {
@@ -91,7 +153,7 @@ func (h *Handler) cover(w http.ResponseWriter, r *http.Request) error {
 		}
 		return httpx.ServeFile(w, r, resolved)
 	}
-	return h.resizedCover(w, r, ref.ID, path)
+	return h.resizedCover(w, r, id, entry.path)
 }
 
 // coverPath is the stored cover of the item, "" when it has none.

@@ -35,7 +35,8 @@ var Schema string
 type DB struct {
 	x          *sqlx.DB
 	read       atomic.Pointer[sqlx.DB]
-	onWrite    atomic.Pointer[writeHook]
+	hookMu     sync.Mutex
+	writeHooks atomic.Pointer[[]WriteHook]
 	path       string
 	walEnabled bool
 	cols       sync.Map // reflect.Type -> []column, the memoized writable columns of a row struct

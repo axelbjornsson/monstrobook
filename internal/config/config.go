@@ -22,6 +22,7 @@ type Config struct {
 	ClientPath          string
 	ClientProxyURL      string
 	ClientProxyBasePath string
+	ClientStaticPath    string
 	Source              string
 	JWTSecret           string
 	Auth                Auth
@@ -158,13 +159,21 @@ func LoadArgs(args []string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("resolve ABS_GO_CLIENT_PATH: %w", err)
 	}
+	clientStaticPath := ""
+	if reactDir := strings.TrimSpace(os.Getenv("REACT_CLIENT_PATH")); reactDir != "" {
+		candidate := filepath.Join(reactDir, ".next", "static")
+		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+			clientStaticPath = candidate
+		}
+	}
 	return Config{
 		Port: port, Host: strings.TrimSpace(host),
 		ConfigPath: configPath, MetadataPath: metadataPath,
 		RouterBasePath: base, ClientPath: clientPath,
 		ClientProxyURL: clientProxyURL, ClientProxyBasePath: clientProxyBase,
-		Source:    source,
-		JWTSecret: os.Getenv("JWT_SECRET_KEY"), Auth: authFromEnv(),
+		ClientStaticPath: clientStaticPath,
+		Source:           source,
+		JWTSecret:        os.Getenv("JWT_SECRET_KEY"), Auth: authFromEnv(),
 		MaxFailedEpisodeChecks: envInt("MAX_FAILED_EPISODE_CHECKS", 24, true),
 		PodcastFeedTimeout:     time.Duration(envInt("PODCAST_DOWNLOAD_TIMEOUT", 60_000, false)) * time.Millisecond,
 	}, nil

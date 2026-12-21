@@ -112,7 +112,7 @@ func TestClientProxyPreservesForwardedProto(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	h := clientProxyHandler(upstream.URL, "/audiobookshelf")
+	h := clientProxyHandler(upstream.URL, "/audiobookshelf", "")
 
 	req := httptest.NewRequest(http.MethodGet, "/login", nil)
 	req.Header.Set("X-Forwarded-Proto", "https")
@@ -129,5 +129,40 @@ func TestClientProxyPreservesForwardedProto(t *testing.T) {
 	testassert.RequireStatus(t, rec2, http.StatusOK, "default http")
 	if gotProto != "http" || gotPath != "/audiobookshelf" {
 		t.Fatalf("default proto=%q path=%q, want http /audiobookshelf", gotProto, gotPath)
+	}
+}
+
+func TestClientProxyServesNextStaticDirectly(t *testing.T) {
+	proxyHits := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	staticDir := t.TempDir()
+	chunkDir := filepath.Join(staticDir, "chunks")
+	testassert.NoError(t, os.MkdirAll(chunkDir, 0o755))
+	testassert.NoError(t, os.WriteFile(filepath.Join(chunkDir, "app.js"), []byte("console.log('static')"), 0o600))
+
+	h := clientProxyHandler(upstream.URL, "", staticDir)
+
+	// Existing /_next/static asset is served directly by Go with immutable caching.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_next/static/chunks/app.js", nil))
+	testassert.RequireStatus(t, rec, http.StatusOK, "direct static chunk")
+	if proxyHits != 0 || rec.Body.String() != "console.log('static')" {
+		t.Fatalf("direct static failed: proxyHits=%d body=%q", proxyHits, rec.Body.String())
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+		t.Fatalf("Cache-Control = %q", cc)
+	}
+
+	// Non-static route still proxies to Next.js.
+	recPage := httptest.NewRecorder()
+	h.ServeHTTP(recPage, httptest.NewRequest(http.MethodGet, "/login", nil))
+	testassert.RequireStatus(t, recPage, http.StatusOK, "proxied page")
+	if proxyHits != 1 {
+		t.Fatalf("proxyHits = %d, want 1", proxyHits)
 	}
 }

@@ -1,9 +1,13 @@
 package server
 
 import (
+	"compress/gzip"
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +26,10 @@ func principalWithID(id string) *auth.Principal {
 func authedReq(method, target, userID string) *http.Request {
 	r := httptest.NewRequest(method, target, nil)
 	return r.WithContext(auth.WithUser(r.Context(), principalWithID(userID)))
+}
+
+func ctxWithUser(userID string) context.Context {
+	return auth.WithUser(context.Background(), principalWithID(userID))
 }
 
 func TestAPICacheHitMissPerUserAndETag(t *testing.T) {
@@ -92,16 +100,16 @@ func TestAPICacheSkipsUncacheableRoutes(t *testing.T) {
 	}
 }
 
-func TestAPICacheSelectiveWriteInvalidation(t *testing.T) {
+func TestAPICachePerUserAndSelectiveWriteInvalidation(t *testing.T) {
 	cache := newAPICache()
 	var calls atomic.Int32
 	h := cache.Middleware(httpx.Handler(func(w http.ResponseWriter, r *http.Request) error {
 		return httpx.JSON(w, r, map[string]any{"n": calls.Add(1)})
 	}))
 
-	hit := func(path string) int32 {
+	hit := func(userID, path string) int32 {
 		before := calls.Load()
-		h.ServeHTTP(httptest.NewRecorder(), authedReq(http.MethodGet, path, "u1"))
+		h.ServeHTTP(httptest.NewRecorder(), authedReq(http.MethodGet, path, userID))
 		return calls.Load() - before
 	}
 
@@ -110,44 +118,125 @@ func TestAPICacheSelectiveWriteInvalidation(t *testing.T) {
 	progFilter := "/api/libraries/lib-1/items?filter=progress.in-progress"
 	seriesOne := "/api/libraries/lib-1/series/ser-1?include=progress"
 
-	// Prime all four.
+	// Prime u1 and u2.
 	for _, p := range []string{grid, pers, progFilter, seriesOne} {
-		if hit(p) != 1 {
-			t.Fatalf("expected miss for %s", p)
+		if hit("u1", p) != 1 {
+			t.Fatalf("expected miss for u1 %s", p)
 		}
+	}
+	if hit("u2", pers) != 1 {
+		t.Fatal("expected miss for u2 personalized")
 	}
 
 	// High-churn non-library writes & users.lastSeen-only must NOT invalidate anything.
-	cache.OnDBWrite("sessions", "UPDATE sessions SET refreshToken = ?")
-	cache.OnDBWrite("devices", "INSERT INTO devices (id) VALUES (?)")
-	cache.OnDBWrite("playbacksessions", "UPDATE playbackSessions SET currentTime = ?")
-	cache.OnDBWrite("apikeys", "UPDATE apiKeys SET isActive = 0")
-	cache.OnDBWrite("users", "UPDATE users SET lastSeen = ?, updatedAt = ? WHERE id = ?")
+	bg := context.Background()
+	cache.OnDBWrite(bg, "sessions", "UPDATE sessions SET refreshToken = ?")
+	cache.OnDBWrite(bg, "devices", "INSERT INTO devices (id) VALUES (?)")
+	cache.OnDBWrite(bg, "playbacksessions", "UPDATE playbackSessions SET currentTime = ?")
+	cache.OnDBWrite(bg, "apikeys", "UPDATE apiKeys SET isActive = 0")
+	cache.OnDBWrite(bg, "users", "UPDATE users SET lastSeen = ?, updatedAt = ? WHERE id = ?")
 	for _, p := range []string{grid, pers, progFilter, seriesOne} {
-		if hit(p) != 0 {
-			t.Fatalf("high-churn write unexpectedly cleared %s", p)
+		if hit("u1", p) != 0 {
+			t.Fatalf("high-churn write unexpectedly cleared u1 %s", p)
 		}
 	}
 
-	// mediaProgresses write clears only progress-dependent slices; normal grid stays warm!
-	cache.OnDBWrite("mediaprogresses", "UPDATE mediaProgresses SET currentTime = ?")
-	if hit(grid) != 0 {
-		t.Fatal("mediaProgresses write should not clear normal library grid")
+	// Single-user mediaProgresses write clears ONLY u1's progress slices; u2's personalized and u1's grid stay warm!
+	cache.OnDBWrite(ctxWithUser("u1"), "mediaprogresses", "UPDATE `mediaProgresses` SET `currentTime` = ? WHERE `id` = ?")
+	if hit("u1", grid) != 0 {
+		t.Fatal("u1 mediaProgresses write should not clear normal library grid")
+	}
+	if hit("u2", pers) != 0 {
+		t.Fatal("u1 mediaProgresses write should not clear u2's personalized cache")
 	}
 	for _, p := range []string{pers, progFilter, seriesOne} {
-		if hit(p) != 1 {
-			t.Fatalf("mediaProgresses write did not clear %s", p)
+		if hit("u1", p) != 1 {
+			t.Fatalf("u1 mediaProgresses write did not clear u1 %s", p)
 		}
+	}
+
+	// Multi-user mediaProgresses delete (no userId clause) clears progress slices for all users.
+	cache.OnDBWrite(ctxWithUser("u1"), "mediaprogresses", "DELETE FROM mediaProgresses WHERE mediaItemId IN (?)")
+	if hit("u2", pers) != 1 {
+		t.Fatal("multi-user mediaProgresses delete did not clear u2 personalized")
+	}
+	if hit("u1", grid) != 0 {
+		t.Fatal("mediaProgresses delete should not clear normal grid")
 	}
 
 	// Real users permission update or library/book write clears everything.
-	cache.OnDBWrite("users", "UPDATE users SET permissions = ? WHERE id = ?")
-	if hit(grid) != 1 {
+	cache.OnDBWrite(bg, "users", "UPDATE users SET permissions = ? WHERE id = ?")
+	if hit("u1", grid) != 1 {
 		t.Fatal("users permission update did not clear grid")
 	}
-	cache.OnDBWrite("books", "UPDATE books SET title = ?")
-	if hit(grid) != 1 {
+	cache.OnDBWrite(bg, "books", "UPDATE books SET title = ?")
+	if hit("u1", grid) != 1 {
 		t.Fatal("books write did not clear grid")
+	}
+}
+
+func TestAPICachePreGzippedAndGzipJSONMiddleware(t *testing.T) {
+	cache := newAPICache()
+	var calls atomic.Int32
+	big := strings.Repeat("audiobookshelf-item-", 200) // ~4 KB, compresses very well
+	h := gzipJSON(cache.Middleware(httpx.Handler(func(w http.ResponseWriter, r *http.Request) error {
+		return httpx.JSON(w, r, map[string]any{"n": calls.Add(1), "blob": big})
+	})))
+
+	gunzip := func(t *testing.T, b []byte) string {
+		t.Helper()
+		gr, err := gzip.NewReader(strings.NewReader(string(b)))
+		if err != nil {
+			t.Fatalf("gzip.NewReader: %v", err)
+		}
+		defer func() { _ = gr.Close() }()
+		out, err := io.ReadAll(gr)
+		if err != nil {
+			t.Fatalf("gunzip: %v", err)
+		}
+		return string(out)
+	}
+
+	// 1. Cache miss without gzip -> plain JSON response, stored pre-gzipped in cache.
+	recPlain := httptest.NewRecorder()
+	h.ServeHTTP(recPlain, authedReq(http.MethodGet, "/api/libraries/lib-1/items", "u1"))
+	if recPlain.Code != http.StatusOK || recPlain.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("plain miss: status=%d ce=%q", recPlain.Code, recPlain.Header().Get("Content-Encoding"))
+	}
+	wantBody := recPlain.Body.String()
+
+	// 2. Cache hit WITH Accept-Encoding: gzip -> served directly as gzipped bytes.
+	reqGz := authedReq(http.MethodGet, "/api/libraries/lib-1/items", "u1")
+	reqGz.Header.Set("Accept-Encoding", "gzip, deflate")
+	recGz := httptest.NewRecorder()
+	h.ServeHTTP(recGz, reqGz)
+	if recGz.Code != http.StatusOK || calls.Load() != 1 || recGz.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("gzip hit: status=%d calls=%d ce=%q", recGz.Code, calls.Load(), recGz.Header().Get("Content-Encoding"))
+	}
+	if recGz.Body.Len() >= len(wantBody)/2 {
+		t.Fatalf("expected strong compression, got %d vs raw %d", recGz.Body.Len(), len(wantBody))
+	}
+	if got := gunzip(t, recGz.Body.Bytes()); got != wantBody {
+		t.Fatalf("gunzipped cache hit mismatch")
+	}
+
+	// 3. Cache hit WITHOUT Accept-Encoding: gzip -> transparently gunzipped.
+	recPlainHit := httptest.NewRecorder()
+	h.ServeHTTP(recPlainHit, authedReq(http.MethodGet, "/api/libraries/lib-1/items", "u1"))
+	if recPlainHit.Code != http.StatusOK || calls.Load() != 1 || recPlainHit.Header().Get("Content-Encoding") != "" || recPlainHit.Body.String() != wantBody {
+		t.Fatalf("plain hit after gzip store failed: status=%d calls=%d ce=%q", recPlainHit.Code, calls.Load(), recPlainHit.Header().Get("Content-Encoding"))
+	}
+
+	// 4. Uncached route (/api/me/listening-stats) with Accept-Encoding: gzip -> compressed by gzipJSON.
+	reqUncached := authedReq(http.MethodGet, "/api/me/listening-stats", "u1")
+	reqUncached.Header.Set("Accept-Encoding", "gzip")
+	recUncached := httptest.NewRecorder()
+	h.ServeHTTP(recUncached, reqUncached)
+	if recUncached.Code != http.StatusOK || recUncached.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("uncached gzip failed: status=%d ce=%q", recUncached.Code, recUncached.Header().Get("Content-Encoding"))
+	}
+	if !strings.Contains(gunzip(t, recUncached.Body.Bytes()), big) {
+		t.Fatal("uncached gunzipped body mismatch")
 	}
 }
 
@@ -164,7 +253,7 @@ func TestAPICacheInFlightInvalidationAndTTLEviction(t *testing.T) {
 		n := calls.Add(1)
 		if invalidateOnMiss && n == 1 {
 			invalidateOnMiss = false
-			cache.OnDBWrite("books", "UPDATE books SET title = 'new'")
+			cache.OnDBWrite(context.Background(), "books", "UPDATE books SET title = 'new'")
 		}
 		return httpx.JSON(w, r, map[string]any{"n": n})
 	}))

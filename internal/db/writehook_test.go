@@ -48,8 +48,9 @@ func TestOnWriteTransactionsAndDirectWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var got []string
-	d.OnWrite(func(table, _ string) { got = append(got, table) })
+	var got, gotSecond []string
+	d.AddWriteHook(func(_ context.Context, table, _ string) { got = append(got, table) })
+	d.AddWriteHook(func(_ context.Context, table, _ string) { gotSecond = append(gotSecond, table) })
 
 	// Pure reads and PRAGMAs do not notify.
 	var count int
@@ -59,16 +60,16 @@ func TestOnWriteTransactionsAndDirectWrites(t *testing.T) {
 	if _, err := d.Exec(ctx, `PRAGMA quick_check`); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 0 {
-		t.Fatalf("reads/pragmas fired write hook: %v", got)
+	if len(got) != 0 || len(gotSecond) != 0 {
+		t.Fatalf("reads/pragmas fired write hook: %v %v", got, gotSecond)
 	}
 
-	// Direct Exec notifies immediately.
+	// Direct Exec notifies all hooks immediately.
 	if _, err := d.Exec(ctx, `INSERT INTO notes (id, body) VALUES ('1', 'a')`); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0] != "notes" {
-		t.Fatalf("after direct insert got %v, want [notes]", got)
+	if len(got) != 1 || got[0] != "notes" || len(gotSecond) != 1 || gotSecond[0] != "notes" {
+		t.Fatalf("after direct insert got %v / %v, want [notes]", got, gotSecond)
 	}
 
 	// Rolled-back Tx must not notify.

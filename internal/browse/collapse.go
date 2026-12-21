@@ -2,11 +2,89 @@ package browse
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 
 	"monstrobook/internal/item"
 	"monstrobook/internal/library"
 )
+
+const maxCollapseCacheEntries = 64
+
+type collapseCacheKey struct {
+	libraryID  string
+	filter     string
+	permClause string
+	permArgs   string
+	userID     string // set only when filter depends on per-user progress
+}
+
+// collapseCache memoizes collapsedSeries per (library, filter, permissions) so
+// paginating across page=0,1,2... or toggling sort order skips re-scanning and
+// re-grouping all series books in SQLite.
+type collapseCache struct {
+	mu              sync.RWMutex
+	globalVersion   uint64
+	progressVersion uint64
+	entries         map[collapseCacheKey]collapsedSeries
+}
+
+func newCollapseCache() *collapseCache {
+	return &collapseCache{entries: make(map[collapseCacheKey]collapsedSeries)}
+}
+
+func (c *collapseCache) onDBWrite(_ context.Context, table, _ string) {
+	switch table {
+	case "series", "bookseries", "books", "libraryitems", "authors", "bookauthors", "feeds", "mediaitemshares", "":
+		c.mu.Lock()
+		c.globalVersion++
+		clear(c.entries)
+		c.mu.Unlock()
+	case "mediaprogresses":
+		c.mu.Lock()
+		c.progressVersion++
+		for k := range c.entries {
+			if k.userID != "" {
+				delete(c.entries, k)
+			}
+		}
+		c.mu.Unlock()
+	}
+}
+
+func (c *collapseCache) get(k collapseCacheKey) (collapsedSeries, bool, uint64) {
+	if c == nil {
+		return collapsedSeries{}, false, 0
+	}
+	c.mu.RLock()
+	ver := c.globalVersion
+	if k.userID != "" {
+		ver += c.progressVersion
+	}
+	v, ok := c.entries[k]
+	c.mu.RUnlock()
+	return v, ok, ver
+}
+
+func (c *collapseCache) set(k collapseCacheKey, v collapsedSeries, startVersion uint64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.globalVersion
+	if k.userID != "" {
+		cur += c.progressVersion
+	}
+	if cur != startVersion {
+		return
+	}
+	if len(c.entries) >= maxCollapseCacheEntries {
+		clear(c.entries)
+	}
+	c.entries[k] = v
+}
 
 // collapsedSeriesView is libraryItem.collapsedSeries on a collapsed page
 // (libraryItemsBookFilters.js:661-668); the web client reads id, name,
@@ -58,8 +136,28 @@ type seriesBookRow struct {
 func (h *Handler) collapseSeries(ctx context.Context, s library.Scope, filter, filterClause string, filterArgs []any, permClause string, permArgs []any) (collapsedSeries, error) {
 	group, raw, _ := strings.Cut(filter, ".")
 	where, args := filterClause+permClause, append(append([]any{s.Library.ID, s.Library.ID}, filterArgs...), permArgs...)
+	userKey := ""
+	if group == "progress" && s.User != nil {
+		userKey = s.User.ID
+	}
 	if value := decodeValue(raw); group == "progress" || (group == "missing" && value == "authors") {
 		where, args = filterClause, append([]any{s.Library.ID, s.Library.ID}, filterArgs...)
+	}
+	cacheKey := collapseCacheKey{
+		libraryID:  s.Library.ID,
+		filter:     filter,
+		permClause: permClause,
+		permArgs:   fmt.Sprint(permArgs),
+		userID:     userKey,
+	}
+	cacheable := group != "recent"
+	var startVer uint64
+	if cacheable {
+		var cached collapsedSeries
+		var ok bool
+		if cached, ok, startVer = h.collapseCache.get(cacheKey); ok {
+			return cached, nil
+		}
 	}
 	var rows []seriesBookRow
 	err := h.db.Select(ctx, &rows, `SELECT s.id AS seriesId, s.name AS name, s.nameIgnorePrefix AS nameIgnorePrefix,
@@ -110,6 +208,9 @@ func (h *Handler) collapseSeries(ctx context.Context, s library.Scope, filter, f
 		if excluded[id] { // a book hidden in one series may be the first of another
 			out.hidden = append(out.hidden, id)
 		}
+	}
+	if cacheable {
+		h.collapseCache.set(cacheKey, out, startVer)
 	}
 	return out, nil
 }

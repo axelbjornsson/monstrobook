@@ -84,7 +84,7 @@ func (rt *Runtime) build(getenv func(string) string, restore backup.Restore) (er
 		return err
 	}
 	rt.apiCache = newAPICache()
-	rt.data.OnWrite(rt.apiCache.OnDBWrite)
+	rt.data.AddWriteHook(rt.apiCache.OnDBWrite)
 	filters := filterdata.NewCache()
 	rt.metadata = metadata.New(rt.data, emit)
 	rt.own(rt.metadata.Close)

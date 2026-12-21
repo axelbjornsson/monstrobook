@@ -31,9 +31,9 @@ func (rt *Runtime) newHandler(routes *http.ServeMux, allowAllCORS bool) http.Han
 	for _, pattern := range []string{"/socket.io", "/socket.io/"} {
 		public.Handle(pattern, rt.hub)
 	}
-	api := rt.auth.Middleware(rt.apiCache.Middleware(matching(routes, httpx.Handler(func(w http.ResponseWriter, _ *http.Request) error {
+	api := rt.auth.Middleware(gzipJSON(rt.apiCache.Middleware(matching(routes, httpx.Handler(func(w http.ResponseWriter, _ *http.Request) error {
 		return httpx.Status(w, http.StatusNotFound)
-	}))))
+	})))))
 	for _, pattern := range []string{"/api", "/api/"} {
 		public.Handle(pattern, api)
 	}
@@ -42,7 +42,7 @@ func (rt *Runtime) newHandler(routes *http.ServeMux, allowAllCORS bool) http.Han
 	public.Handle("GET /api/authors/{id}/image", routes)
 	ui := clientHandler(rt.cfg.ClientPath, rt.cfg.RouterBasePath)
 	if rt.cfg.ClientProxyURL != "" {
-		ui = clientProxyHandler(rt.cfg.ClientProxyURL, rt.cfg.ClientProxyBasePath)
+		ui = clientProxyHandler(rt.cfg.ClientProxyURL, rt.cfg.ClientProxyBasePath, rt.cfg.ClientStaticPath)
 	}
 	public.Handle("/", matching(routes, ui))
 

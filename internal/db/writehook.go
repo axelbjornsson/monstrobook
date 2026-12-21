@@ -6,11 +6,12 @@ import (
 	"sync"
 )
 
-type writeHook struct {
-	fn func(table, query string)
-}
+// WriteHook is notified after committed database writes with the caller's
+// context, affected table name (lowercased, or "" if unrecognized), and SQL.
+type WriteHook func(ctx context.Context, table, query string)
 
 type writeEvent struct {
+	ctx   context.Context
 	table string
 	query string
 }
@@ -21,35 +22,44 @@ type txState struct {
 	writes []writeEvent
 }
 
-// OnWrite registers a callback invoked after committed database writes with the
-// affected table name (lowercased, or "" if unrecognized) and SQL query. Writes
-// inside Tx are buffered and delivered after Tx commits; rolled-back
-// transactions deliver nothing. Pass nil to clear the callback.
-func (d *DB) OnWrite(fn func(table, query string)) {
+// AddWriteHook appends a callback invoked after committed database writes.
+// Writes inside Tx are buffered and delivered after Tx commits; rolled-back
+// transactions deliver nothing. Safe for concurrent calls.
+func (d *DB) AddWriteHook(fn WriteHook) {
 	if fn == nil {
-		d.onWrite.Store(nil)
 		return
 	}
-	d.onWrite.Store(&writeHook{fn: fn})
+	d.hookMu.Lock()
+	defer d.hookMu.Unlock()
+	var prev []WriteHook
+	if cur := d.writeHooks.Load(); cur != nil {
+		prev = *cur
+	}
+	next := make([]WriteHook, len(prev)+1)
+	copy(next, prev)
+	next[len(prev)] = fn
+	d.writeHooks.Store(&next)
 }
 
 func (d *DB) recordWrite(ctx context.Context, table, query string) {
-	hook := d.onWrite.Load()
-	if hook == nil || hook.fn == nil {
+	hooks := d.writeHooks.Load()
+	if hooks == nil || len(*hooks) == 0 {
 		return
 	}
 	if state := d.txState(ctx); state != nil {
 		state.mu.Lock()
-		state.writes = append(state.writes, writeEvent{table: table, query: query})
+		state.writes = append(state.writes, writeEvent{ctx: ctx, table: table, query: query})
 		state.mu.Unlock()
 		return
 	}
-	hook.fn(table, query)
+	for _, fn := range *hooks {
+		fn(ctx, table, query)
+	}
 }
 
 func (d *DB) flushTxWrites(state *txState) {
-	hook := d.onWrite.Load()
-	if hook == nil || hook.fn == nil || state == nil {
+	hooks := d.writeHooks.Load()
+	if hooks == nil || len(*hooks) == 0 || state == nil {
 		return
 	}
 	state.mu.Lock()
@@ -57,7 +67,9 @@ func (d *DB) flushTxWrites(state *txState) {
 	state.writes = nil
 	state.mu.Unlock()
 	for _, ev := range writes {
-		hook.fn(ev.table, ev.query)
+		for _, fn := range *hooks {
+			fn(ev.ctx, ev.table, ev.query)
+		}
 	}
 }
 

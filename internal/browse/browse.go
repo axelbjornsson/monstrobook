@@ -20,16 +20,21 @@ import (
 
 // Handler serves the library browsing routes.
 type Handler struct {
-	db       *db.DB
-	settings *settings.Store
-	emit     events.Emitter
-	filters  *filterdata.Cache
+	db            *db.DB
+	settings      *settings.Store
+	emit          events.Emitter
+	filters       *filterdata.Cache
+	collapseCache *collapseCache
 }
 
 // New returns a Handler. Only series_updated is emitted. filters is the filter
 // menu cache the series rename invalidates.
 func New(d *db.DB, s *settings.Store, emit events.Emitter, filters *filterdata.Cache) *Handler {
-	return &Handler{db: d, settings: s, emit: emit, filters: filters}
+	cc := newCollapseCache()
+	if d != nil {
+		d.AddWriteHook(cc.onDBWrite)
+	}
+	return &Handler{db: d, settings: s, emit: emit, filters: filters, collapseCache: cc}
 }
 
 // Routes registers the routes. Authorisation: every /api/libraries/{id}/...

@@ -10,19 +10,29 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"monstrobook/internal/webui"
 )
 
 // clientProxyHandler forwards unmatched UI requests to an upstream web client
-// server (such as the v3 Next.js React client running on localhost).
-func clientProxyHandler(targetURL, basePath string) http.Handler {
+// server (such as the v3 Next.js React client running on localhost). When
+// staticDir points at Next.js's .next/static directory, immutable hashed assets
+// under /_next/static/ are served directly by Go to avoid unnecessary proxy hops
+// and keep static traffic off the Node.js event loop.
+func clientProxyHandler(targetURL, basePath, staticDir string) http.Handler {
 	target, err := url.Parse(targetURL)
 	if err != nil || target.Host == "" {
 		return http.NotFoundHandler()
 	}
 	base := strings.TrimRight(basePath, "/")
 	proxy := &httputil.ReverseProxy{
+		Transport: &http.Transport{
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: 64,
+			IdleConnTimeout:     90 * time.Second,
+			DisableCompression:  true,
+		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			origProto := pr.In.Header.Get("X-Forwarded-Proto")
 			pr.SetURL(target)
@@ -45,7 +55,35 @@ func clientProxyHandler(targetURL, basePath string) http.Handler {
 			http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
 		},
 	}
-	return proxy
+	if staticDir == "" {
+		return proxy
+	}
+	staticFS := os.DirFS(staticDir)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/_next/static/") {
+			rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/_next/static/")
+			if rel != "" && rel != "." && !strings.HasPrefix(rel, "..") && serveImmutableAsset(w, r, staticFS, rel) {
+				return
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	})
+}
+
+func serveImmutableAsset(w http.ResponseWriter, r *http.Request, files fs.FS, name string) bool {
+	file, err := files.Open(name)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	content, seekable := file.(io.ReadSeeker)
+	if err != nil || !info.Mode().IsRegular() || !seekable {
+		return false
+	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	http.ServeContent(w, r, info.Name(), info.ModTime(), content)
+	return true
 }
 
 // clientHandler serves the web client from root when that directory exists on
