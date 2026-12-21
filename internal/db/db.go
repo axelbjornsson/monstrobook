@@ -35,6 +35,7 @@ var Schema string
 type DB struct {
 	x          *sqlx.DB
 	read       atomic.Pointer[sqlx.DB]
+	onWrite    atomic.Pointer[writeHook]
 	path       string
 	walEnabled bool
 	cols       sync.Map // reflect.Type -> []column, the memoized writable columns of a row struct
@@ -55,8 +56,17 @@ func newDB(sqlDB *sql.DB) *DB {
 
 type txKey struct{ db *DB }
 
+func (d *DB) txState(ctx context.Context) *txState {
+	state, _ := ctx.Value(txKey{d}).(*txState)
+	return state
+}
+
 func (d *DB) tx(ctx context.Context) *sqlx.Tx {
-	tx, _ := ctx.Value(txKey{d}).(*sqlx.Tx)
+	state := d.txState(ctx)
+	if state == nil {
+		return nil
+	}
+	tx, _ := state.tx.(*sqlx.Tx)
 	return tx
 }
 
@@ -139,7 +149,13 @@ func (d *DB) Get(ctx context.Context, dest any, query string, args ...any) error
 	if err != nil {
 		return err
 	}
-	return sqlx.GetContext(ctx, d.queryConn(ctx, query), dest, query, args...)
+	if err := sqlx.GetContext(ctx, d.queryConn(ctx, query), dest, query, args...); err != nil {
+		return err
+	}
+	if mutating, table := parseWriteQuery(query); mutating {
+		d.recordWrite(ctx, table, query)
+	}
+	return nil
 }
 
 // Select scans every row of the query into dest, a pointer to a slice. Slice
@@ -149,7 +165,13 @@ func (d *DB) Select(ctx context.Context, dest any, query string, args ...any) er
 	if err != nil {
 		return err
 	}
-	return sqlx.SelectContext(ctx, d.queryConn(ctx, query), dest, query, args...)
+	if err := sqlx.SelectContext(ctx, d.queryConn(ctx, query), dest, query, args...); err != nil {
+		return err
+	}
+	if mutating, table := parseWriteQuery(query); mutating {
+		d.recordWrite(ctx, table, query)
+	}
+	return nil
 }
 
 // Exec runs a statement. A slice argument (other than []byte) expands to a
@@ -162,7 +184,14 @@ func (d *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, e
 	if err != nil {
 		return nil, err
 	}
-	return d.conn(ctx).ExecContext(ctx, query, args...)
+	res, err := d.conn(ctx).ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	if mutating, table := parseWriteQuery(query); mutating {
+		d.recordWrite(ctx, table, query)
+	}
+	return res, nil
 }
 
 // expand applies sqlx.In when an argument is a slice.
@@ -218,7 +247,8 @@ func (d *DB) Tx(ctx context.Context, fn func(ctx context.Context) error) error {
 		}
 		_ = tx.Rollback() // the panic in flight is the error that matters
 	}()
-	if err := fn(context.WithValue(ctx, txKey{d}, tx)); err != nil {
+	state := &txState{tx: tx}
+	if err := fn(context.WithValue(ctx, txKey{d}, state)); err != nil {
 		done = true
 		if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
 			err = errors.Join(err, fmt.Errorf("rollback: %w", rollbackErr))
@@ -229,6 +259,7 @@ func (d *DB) Tx(ctx context.Context, fn func(ctx context.Context) error) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
+	d.flushTxWrites(state)
 	return nil
 }
 
@@ -290,6 +321,7 @@ func (d *DB) Insert(ctx context.Context, table string, row any) error {
 	if _, err := d.conn(ctx).ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("insert %s: %w", table, err)
 	}
+	d.recordWrite(ctx, strings.ToLower(table), query)
 	return nil
 }
 
@@ -344,5 +376,6 @@ func (d *DB) Update(ctx context.Context, table string, row any, columns ...strin
 	if _, err := d.conn(ctx).ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("update %s: %w", table, err)
 	}
+	d.recordWrite(ctx, strings.ToLower(table), query)
 	return nil
 }

@@ -52,6 +52,7 @@ type Runtime struct {
 	scanner     *scan.Scanner
 	metadata    *metadata.Handler
 	playback    *playback.Handler
+	apiCache    *apiCache
 	handler     http.Handler
 	cleanupCron *cron.Cron
 	inflight    sync.WaitGroup // active HTTP requests borrowed through Manager
@@ -82,6 +83,8 @@ func (rt *Runtime) build(getenv func(string) string, restore backup.Restore) (er
 	if rt.auth, err = auth.New(rt.data, rt.settings, emit, cfg); err != nil {
 		return err
 	}
+	rt.apiCache = newAPICache()
+	rt.data.OnWrite(rt.apiCache.OnDBWrite)
 	filters := filterdata.NewCache()
 	rt.metadata = metadata.New(rt.data, emit)
 	rt.own(rt.metadata.Close)
