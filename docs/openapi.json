@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Monstrobook / Audiobookshelf API",
-    "version": "3.0.0",
-    "description": "Auto-generated OpenAPI 3.0.3 specification from pinned upstream Audiobookshelf v3.0.0 via the Twin-Server Differential Oracle."
+    "version": "3.0.1",
+    "description": "Auto-generated OpenAPI 3.0.3 specification from pinned upstream Audiobookshelf v3.0.1 via the Twin-Server Differential Oracle."
   },
   "servers": [
     {
@@ -10268,6 +10268,9 @@
                           },
                           "sample_rate": {
                             "type": "string"
+                          },
+                          "seek_preroll": {
+                            "type": "integer"
                           },
                           "start_pts": {
                             "type": "integer"
@@ -31995,6 +31998,12 @@
                       "download": {
                         "type": "boolean"
                       },
+                      "librariesAccessible": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
                       "update": {
                         "type": "boolean"
                       },
@@ -32052,7 +32061,9 @@
                         "lastSeen": {},
                         "librariesAccessible": {
                           "type": "array",
-                          "items": {}
+                          "items": {
+                            "type": "string"
+                          }
                         },
                         "mediaProgress": {
                           "type": "array",
@@ -34700,7 +34711,9 @@
                         },
                         "librariesAccessible": {
                           "type": "array",
-                          "items": {}
+                          "items": {
+                            "type": "string"
+                          }
                         },
                         "mediaProgress": {
                           "type": "array",

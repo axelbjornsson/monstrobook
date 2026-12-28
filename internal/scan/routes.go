@@ -57,6 +57,16 @@ func (s *Scanner) batchScan(w http.ResponseWriter, r *http.Request) error {
 	if len(found) == 0 {
 		return httpx.BadRequest("")
 	}
+	user := auth.User(r.Context())
+	for _, it := range found {
+		_, exists, allowed, err := user.ReadItem(r.Context(), s.db, it.ID)
+		if err != nil {
+			return httpx.Internal("", err)
+		}
+		if !exists || !allowed {
+			return httpx.Forbidden()
+		}
+	}
 	if s.addTask() {
 		ctx := s.baseCtx()
 		go func() {

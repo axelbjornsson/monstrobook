@@ -1,7 +1,7 @@
 name: Build and Push Go Docker Image (v3 React UI)
 
 # Builds ghcr.io/<owner>/monstrobook:v3: the official v3 React web client
-# (ghcr.io/advplyr/audiobookshelf:3.0.0) served by the Monstrobook Go server.
+# (ghcr.io/advplyr/audiobookshelf:3.0.1) served by the Monstrobook Go server.
 # Pull requests build the image without pushing.
 
 on:

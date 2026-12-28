@@ -13,7 +13,7 @@ The authoritative verification gate is the **Twin-Server Differential Oracle**
 ```sh
 nix develop              # or: cp .envrc.example .envrc && direnv allow
 make precommit           # gofmt, go vet, golangci-lint, go test, cross-builds
-make upstream            # once: fetch pinned TS v3.0.0 into .oracle-upstream/
+make upstream            # once: fetch pinned TS v3.0.1 into .oracle-upstream/
 make verify              # run the Twin-Server Differential Oracle
 ```
 

@@ -1,7 +1,7 @@
 name: Build and Push Go Docker Image
 
 # Builds ghcr.io/<owner>/monstrobook: the lightweight static v2.39.0 Vue web
-# client served by the Audiobookshelf v3.0.0-compatible Monstrobook Go server
+# client served by the Audiobookshelf v3.0.1-compatible Monstrobook Go server
 # (see Dockerfile; use Dockerfile.v3 for the Next.js React UI). Pull requests
 # build the image without pushing. Master publishes :dev. Only release.yml
 # publishes :latest.

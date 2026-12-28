@@ -240,6 +240,19 @@ routes), while `Dockerfile.v3` pairs with the v3.0.0 Next.js React UI.
 Databases stamped `2.37.2`, `2.38.0`, `2.39.0`, or `3.0.0` all open unchanged
 with no schema migration.
 
+## Audiobookshelf v3.0.1
+
+Upstream v3.0.1 behaviour that Go now follows (client-visible):
+
+- `POST /api/items/batch/scan` and `POST /api/items/batch/quickmatch` enforce
+  per-item library, explicit-content, and tag access checks (403) matching the
+  other batch item routes.
+- `Dockerfile.v3` pairs with `ghcr.io/advplyr/audiobookshelf:3.0.1` (React
+  client `v1.1.0`, prebuilt with default `/audiobookshelf` base path).
+
+Databases stamped `2.37.2`, `2.38.0`, `2.39.0`, `3.0.0`, or `3.0.1` all open
+unchanged with no schema migration.
+
 ## Removed emulation
 
 - No fake session cookie and no other Express behaviour emulation in the auth

@@ -513,7 +513,7 @@ func TestDeviceRowIsWrittenFromClientDeviceInfo(t *testing.T) {
 	}
 	play(`{"deviceId":"dev-2","clientName":"Abs iOS","model":"iPhone"}`)
 	d = read("dev-2")
-	if d.ClientVersion != "3.0.0" || db.Val(d.DeviceName) != "Unknown iPhone" || d.DeviceVersion != nil {
+	if d.ClientVersion != "3.0.1" || db.Val(d.DeviceName) != "Unknown iPhone" || d.DeviceVersion != nil {
 		t.Errorf("ios device = %+v", d)
 	}
 	play(`{"deviceId":"dev-3"}`)

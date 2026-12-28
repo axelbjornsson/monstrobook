@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Runs the Twin-Server Differential Oracle (go test -tags=oracle) with both
-// NODE_V8_COVERAGE (TS v3.0.0) and GOCOVERDIR (Go rewrite), generates a
+// NODE_V8_COVERAGE (TS v3.0.1) and GOCOVERDIR (Go rewrite), generates a
 // categorized Go-parity backlog report, runs optional client/E2E hooks, and
 // prints a unified Oracle Scorecard.
 import { spawn, spawnSync } from 'node:child_process'
@@ -724,7 +724,7 @@ const parsed = parseOracleLog(logText)
 const backlog = writeParityBacklog(backlogPath, parsed)
 
 const v8JsonPath = path.join(tmpRoot, 'ts-v8-coverage.json')
-console.log('\n[oracle] === TS v3.0.0 V8 Coverage ===')
+console.log('\n[oracle] === TS v3.0.1 V8 Coverage ===')
 const v8Report = spawnSync(process.execPath, [
   path.join(repoRoot, 'testmachine/scripts/verify-coverage.mjs'),
   '--v8', v8Dir,

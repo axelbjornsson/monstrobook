@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Explicit TS v3.0.0 server/ V8 coverage exclusions for the Twin-Server Differential Oracle",
+  "description": "Explicit TS v3.0.1 server/ V8 coverage exclusions for the Twin-Server Differential Oracle",
   "excluded_buckets": [
     {
       "bucket": "vendored",

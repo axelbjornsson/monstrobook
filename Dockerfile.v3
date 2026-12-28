@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1
 #
-# Monstrobook (v3.0.0 React UI): drop-in Go server paired with the upstream
-# Next.js React web client (ghcr.io/advplyr/audiobookshelf:3.0.0).
+# Monstrobook (v3.0.1 React UI): drop-in Go server paired with the upstream
+# Next.js React web client (ghcr.io/advplyr/audiobookshelf:3.0.1).
 # Runs Next.js locally on 127.0.0.1:3000 and proxies unmatched UI routes from
 # Monstrobook so the runtime contract stays identical: PORT=80, /config,
 # /metadata, SOURCE=docker.
 
-### STAGE 0: Official Audiobookshelf v3.0.0 Next.js React client ###
-ARG V3_WEBUI_IMAGE=ghcr.io/advplyr/audiobookshelf:3.0.0
+### STAGE 0: Official Audiobookshelf v3.0.1 Next.js React client ###
+ARG V3_WEBUI_IMAGE=ghcr.io/advplyr/audiobookshelf:3.0.1
 FROM ${V3_WEBUI_IMAGE} AS upstream-webui
 
 ### STAGE 1: Cross-compile the Go server on the builder CPU (no QEMU) ###
@@ -32,8 +32,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 ### STAGE 2: Runtime image (Node 24 for Next.js + Monstrobook Go server) ###
 FROM node:24-alpine
 
-LABEL org.opencontainers.image.title="Monstrobook (v3.0.0 React UI)" \
-  org.opencontainers.image.description="Drop-in Go server paired with the upstream Audiobookshelf v3.0.0 Next.js React client" \
+LABEL org.opencontainers.image.title="Monstrobook (v3.0.1 React UI)" \
+  org.opencontainers.image.description="Drop-in Go server paired with the upstream Audiobookshelf v3.0.1 Next.js React client" \
   org.opencontainers.image.source="https://github.com/ppoloskov/monstrobook" \
   org.opencontainers.image.licenses="GPL-3.0"
 

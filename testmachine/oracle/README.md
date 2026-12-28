@@ -1,6 +1,6 @@
 # Twin-Server Differential Oracle
 
-Differential verification harness comparing pinned TypeScript **v3.0.0** and **Go** side-by-side in real time across HTTP, SQLite, Socket.IO, filesystem, outbound stubs, and bidirectional rollback.
+Differential verification harness comparing pinned TypeScript **v3.0.1** and **Go** side-by-side in real time across HTTP, SQLite, Socket.IO, filesystem, outbound stubs, and bidirectional rollback.
 
 ## Architecture
 
@@ -12,7 +12,7 @@ Differential verification harness comparing pinned TypeScript **v3.0.0** and **G
                  +---------------------+---------------------+
                  v                                           v
    +---------------------------+               +---------------------------+
-   |   TS v3.0.0 (Node 22)     |               |    Go (monstrobook)       |
+   |   TS v3.0.1 (Node 24)     |               |    Go (monstrobook)       |
    |   NODE_V8_COVERAGE=v8/    |               |    GOCOVERDIR=gocover/    |
    +------+------+------+------+               +------+------+------+------+
           |      |      |                             |      |      |
@@ -54,7 +54,7 @@ From the repository root (unit self-tests without booting twin servers, or full 
 go test -race ./testmachine/oracle
 ```
 
-Pinned upstream TypeScript v3.0.0 is fetched on demand into `.oracle-upstream/` (or `$ORACLE_UPSTREAM_DIR`) by `testmachine/oracle/fetch-upstream.mjs` using `testmachine/oracle/upstream.json` (which also fetches `client-react` for v3.0.0+ via `npm run fetch-client`). `run-oracle.mjs` invokes `fetch-upstream.mjs` automatically if `.oracle-upstream/index.js` is missing. Set `ORACLE_OPENAPI_OUT` (e.g. `ORACLE_OPENAPI_OUT=docs/openapi.json`) to emit an OpenAPI 3.0.3 spec merged from live TS traffic across all routes in `routes.json`.
+Pinned upstream TypeScript v3.0.1 is fetched on demand into `.oracle-upstream/` (or `$ORACLE_UPSTREAM_DIR`) by `testmachine/oracle/fetch-upstream.mjs` using `testmachine/oracle/upstream.json` (which also fetches `client-react` for v3.0.0+ via `npm run fetch-client`). `run-oracle.mjs` invokes `fetch-upstream.mjs` automatically if `.oracle-upstream/index.js` is missing. Set `ORACLE_OPENAPI_OUT` (e.g. `ORACLE_OPENAPI_OUT=docs/openapi.json`) to emit an OpenAPI 3.0.3 spec merged from live TS traffic across all routes in `routes.json`.
 
 Each `make oracle` run writes `oracle-test.log`, `go-parity-backlog.md`, `ts-v8-coverage.json`, `surface-hits.json`, and raw V8/Go coverage profiles to `/tmp/abs-oracle-run-*` and prints a unified `=== ORACLE SCORECARD ===`. If `client-audit.mjs` exists in this directory, it is invoked automatically for mobile client coverage (skipping the removed Nuxt Vue `client/` scan on v3.0.0+).
 
@@ -98,7 +98,7 @@ Any `*.json` file placed in `flows/` is automatically discovered by `TestOracleF
 
 ## Recording a Mobile Session (`cmd/abs-record`)
 
-Capture real iOS/Android Audiobookshelf client traffic against pinned TS v3.0.0 as a sanitized, replayable `Flow` JSON cassette:
+Capture real iOS/Android Audiobookshelf client traffic against pinned TS v3.0.1 as a sanitized, replayable `Flow` JSON cassette:
 
 ```sh
 go run ./testmachine/oracle/cmd/abs-record \

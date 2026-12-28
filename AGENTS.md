@@ -4,8 +4,8 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) (contracts, package DAG, conventions)
 and [ROADMAP.md](ROADMAP.md) (open work).
 
 **North Star:** Simple, fast, backend-only Go (`monstrobook`) compatible with
-**Audiobookshelf v3.0.0** (the default image/binary pairs with the lightweight
-static v2.39.0 Vue web UI, while `Dockerfile.v3` pairs with the v3.0.0 Next.js
+**Audiobookshelf v3.0.1** (the default image/binary pairs with the lightweight
+static v2.39.0 Vue web UI, while `Dockerfile.v3` pairs with the v3.0.1 Next.js
 React UI). Develop on `master` only — no development branches.
 Keep [README.md](README.md) and [ROADMAP.md](ROADMAP.md) current.
 Master image builds publish `:dev`. Only the stable release workflow owns
@@ -24,11 +24,11 @@ allocation test covers 4,000 books and has a 70 MiB cumulative Go budget.
 
 Two contracts are fixed; everything else is idiomatic Go:
 
-1. **SQLite & `/config`/`/metadata` compatibility:** Must open v2.37.2 / v2.38.0 / v2.39.0 / v3.0.0
+1. **SQLite & `/config`/`/metadata` compatibility:** Must open v2.37.2 / v2.38.0 / v2.39.0 / v3.0.0 / v3.0.1
    databases without breaking schema migrations and support bidirectional TS↔Go
    rollback (WAL checkpoints back to `DELETE` on clean shutdown).
 2. **Real-client wire protocol:** Routes, JSON shapes/types, status codes, and
-   Socket.IO events used by the official web UI (v2.39.0 Vue / v3.0.0 React),
+   Socket.IO events used by the official web UI (v2.39.0 Vue / v3.0.1 React),
    **Audiobooth**, **Plappa**, and other mobile clients. Check `.oracle-upstream/server`
    and [testmachine/contracts/mobile-client-audit.md](testmachine/contracts/mobile-client-audit.md)
    before preserving an upstream quirk.

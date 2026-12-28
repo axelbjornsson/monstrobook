@@ -304,6 +304,9 @@ func (h *Handler) batchQuickMatch(w http.ResponseWriter, r *http.Request, user *
 	if len(refs) == 0 {
 		return httpx.BadRequest("")
 	}
+	if err := h.requireAccess(r.Context(), user, refs); err != nil {
+		return err
+	}
 	// A batch takes only the provider and the override flags.
 	opts := MatchOptions{Provider: body.Options.Provider, OverrideCover: body.Options.OverrideCover, OverrideDetails: body.Options.OverrideDetails}
 	// The work continues after the response, as the source lets a handler's

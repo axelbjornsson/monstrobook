@@ -272,8 +272,8 @@ func (d *DB) Close() error {
 }
 
 // schemaVersions are the upstream releases whose SQLite schema is the pinned
-// one: v2.38.0, v2.39.0, and v3.0.0 added no migration after v2.37.2.
-var schemaVersions = []string{"2.37.2", "2.38.0", "2.39.0", "3.0.0"}
+// one: v2.38.0, v2.39.0, v3.0.0, and v3.0.1 added no migration after v2.37.2.
+var schemaVersions = []string{"2.37.2", "2.38.0", "2.39.0", "3.0.0", "3.0.1"}
 
 // compatibleMigrationVersion reports whether a migrationsMeta version matches
 // the pinned schema.

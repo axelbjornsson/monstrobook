@@ -3,7 +3,7 @@ name: Release (Linux & Darwin Binaries + Docker Image)
 # Triggered on v* tags (without path filters so tagging any commit always runs).
 # Verifies via the Twin-Server Differential Oracle, then in parallel:
 #   1. Extracts /app/client/dist from ghcr.io/advplyr/audiobookshelf:2.39.0
-#      (lightweight static Vue web UI compatible with the v3.0.0 Go backend),
+#      (lightweight static Vue web UI compatible with the v3.0.1 Go backend),
 #      builds stripped CGO_ENABLED=0 binaries with -tags embedui for Linux and
 #      macOS (amd64 & arm64), and publishes a GitHub Release with SHA-256 sums.
 #   2. Builds and pushes multi-arch ghcr.io/<owner>/monstrobook:<version> images
@@ -109,7 +109,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           NOTES=$(cat <<'EOF'
-          Standalone, stripped `CGO_ENABLED=0` binaries for Linux and macOS (`amd64` and `arm64`) compatible with Audiobookshelf **v3.0.0** (API & SQLite), with the lightweight static Audiobookshelf **v2.39.0** Vue web UI embedded (`-tags embedui`). Override the web UI directory at runtime with `ABS_GO_CLIENT_PATH`, or use the `:v3` Docker image (`Dockerfile.v3`) for the Next.js React UI.
+          Standalone, stripped `CGO_ENABLED=0` binaries for Linux and macOS (`amd64` and `arm64`) compatible with Audiobookshelf **v3.0.1** (API & SQLite), with the lightweight static Audiobookshelf **v2.39.0** Vue web UI embedded (`-tags embedui`). Override the web UI directory at runtime with `ABS_GO_CLIENT_PATH`, or use the `:v3` Docker image (`Dockerfile.v3`) for the Next.js React UI.
 
           **macOS users:** Release binaries are unsigned. If Gatekeeper blocks execution, clear the quarantine attribute once:
           ```sh

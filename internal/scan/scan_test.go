@@ -370,7 +370,10 @@ func (r *rig) admin(method, path, body string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
 	r.s.Routes(mux)
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	user := db.User{ID: "u1", Type: db.Ptr("root"), IsActive: true}
+	user := db.User{
+		ID: "u1", Type: db.Ptr("root"), IsActive: true,
+		Permissions: db.JSON[db.Permissions]{V: auth.DefaultPermissions("root")},
+	}
 	req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(user)))
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
@@ -622,11 +625,37 @@ func (r *rig) adminWithHeader(method, path, body, contentType string) *httptest.
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	user := db.User{ID: "u1", Type: db.Ptr("root"), IsActive: true}
+	user := db.User{
+		ID: "u1", Type: db.Ptr("root"), IsActive: true,
+		Permissions: db.JSON[db.Permissions]{V: auth.DefaultPermissions("root")},
+	}
 	req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(user)))
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 	return w
+}
+
+func TestBatchScanChecksItemAccess(t *testing.T) {
+	r := newRig(t)
+	r.write("A/Book/a.mp3", "aaa")
+	r.scan(false)
+	id := r.item("A/Book").ID
+
+	mux := http.NewServeMux()
+	r.s.Routes(mux)
+	restricted := db.User{
+		ID: "u-restricted", Type: db.Ptr("admin"), IsActive: true,
+		Permissions: db.JSON[db.Permissions]{V: db.Permissions{
+			AccessAllLibraries:  false,
+			LibrariesAccessible: []string{"other-lib"},
+			AccessAllTags:       true,
+		}},
+	}
+	req := httptest.NewRequest("POST", "/api/items/batch/scan", strings.NewReader(`{"libraryItemIds":["`+id+`"]}`))
+	req = req.WithContext(auth.WithUser(req.Context(), auth.NewPrincipal(restricted)))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	testassert.RequireStatus(t, w, http.StatusForbidden, "restricted admin batch scan")
 }
 
 func TestScanRoutesRejectInvalidJSON(t *testing.T) {

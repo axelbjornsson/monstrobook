@@ -41,7 +41,7 @@ All requests are live end-to-end HTTP calls with cache-busting query parameters 
 | **Config Disk (`/config`, DB + indexes)** | 162.6 MB | 166.5 MB | **166.8 MB** |
 | **Container Image (`linux/arm64`)** | 128.0 MB | 131.5 MB | **12.1 MB** *(server-only; ~80 MB full image w/ ffmpeg + UI)* |
 
-> **SQLite tuning & rollback note:** Monstrobook enables `WAL` mode with a 4-connection read pool + 1-connection write pool and creates 25 non-breaking `idx_monstro_*` indexes on startup. On clean shutdown it checkpoints (`wal_checkpoint(TRUNCATE)`) and restores `DELETE` journal mode so upstream v2.37.2 / v2.38.0 / v2.39.0 / v3.0.0 can reopen `/config/absdatabase.sqlite` directly. Set `SQLITE_JOURNAL_MODE=DELETE` if `/config` resides on an NFSv3 share without WAL locking.
+> **SQLite tuning & rollback note:** Monstrobook enables `WAL` mode with a 4-connection read pool + 1-connection write pool and creates 25 non-breaking `idx_monstro_*` indexes on startup. On clean shutdown it checkpoints (`wal_checkpoint(TRUNCATE)`) and restores `DELETE` journal mode so upstream v2.37.2 / v2.38.0 / v2.39.0 / v3.0.0 / v3.0.1 can reopen `/config/absdatabase.sqlite` directly. Set `SQLITE_JOURNAL_MODE=DELETE` if `/config` resides on an NFSv3 share without WAL locking.
 
 ---
 

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"monstrobook/internal/auth"
 	"monstrobook/internal/db"
 	"monstrobook/internal/metadata"
 	"monstrobook/internal/testassert"
@@ -523,4 +524,19 @@ func TestBatchQuickMatchCloseCancelsAndWaits(t *testing.T) {
 	if events := r.takeEvents(); len(events) != 0 {
 		t.Fatalf("unexpected events after canceled quickmatch: %+v", events)
 	}
+}
+
+func TestBatchQuickMatchChecksItemAccess(t *testing.T) {
+	r := newRig(t)
+	restricted := auth.NewPrincipal(db.User{
+		ID: "u-restricted-admin", Type: db.Ptr("admin"), IsActive: true,
+		Permissions: db.JSON[db.Permissions]{V: db.Permissions{
+			AccessAllLibraries:  false,
+			LibrariesAccessible: []string{"other-lib"},
+			AccessAllTags:       true,
+		}},
+	})
+	testassert.RequireStatus(t,
+		r.do(restricted, "POST", "/api/items/batch/quickmatch", `{"libraryItemIds":["i1"]}`),
+		403, "restricted admin batch quickmatch")
 }

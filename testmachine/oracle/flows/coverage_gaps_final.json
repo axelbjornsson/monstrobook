@@ -191,6 +191,34 @@
     },
     {"name": "stats-year-2026-after-sessions", "method": "GET", "path": "/api/stats/year/2026", "role": "root", "expect_status": 200},
     {"name": "podcast-library-recent-episodes", "method": "GET", "path": "/api/libraries/{{podcastLibrary}}/recent-episodes", "role": "root", "query": {"limit": "10", "page": "0"}, "expect_status": 200},
-    {"name": "podcast-library-items-sort-title", "method": "GET", "path": "/api/libraries/{{podcastLibrary}}/items", "role": "root", "query": {"sort": "media.metadata.title", "limit": "10", "page": "0"}, "expect_status": 200}
+    {"name": "podcast-library-items-sort-title", "method": "GET", "path": "/api/libraries/{{podcastLibrary}}/items", "role": "root", "query": {"sort": "media.metadata.title", "limit": "10", "page": "0"}, "expect_status": 200},
+    {
+      "name": "create-restricted-admin-for-batch-access",
+      "method": "POST",
+      "path": "/api/users",
+      "role": "root",
+      "body": {
+        "username": "oracle-restricted-admin",
+        "password": "restricted-admin-pw",
+        "type": "admin",
+        "isActive": true,
+        "permissions": {"download": true, "update": true, "delete": false, "upload": false, "accessAllLibraries": false, "librariesAccessible": ["{{podcastLibrary}}"], "accessAllTags": true, "accessExplicitContent": true}
+      },
+      "expect_status": 200,
+      "capture": {"rest_admin_id": "user.id"},
+      "check_db": true
+    },
+    {
+      "name": "login-restricted-admin-for-batch-access",
+      "method": "POST",
+      "path": "/login",
+      "header": {"x-return-tokens": "true"},
+      "body": {"username": "oracle-restricted-admin", "password": "restricted-admin-pw"},
+      "expect_status": 200,
+      "capture": {"rest_admin_acc": "user.accessToken"}
+    },
+    {"name": "batch-scan-restricted-admin-forbidden", "method": "POST", "path": "/api/items/batch/scan", "role": "{{rest_admin_acc}}", "body": {"libraryItemIds": ["{{saga1}}"]}, "expect_status": 403},
+    {"name": "batch-quickmatch-restricted-admin-forbidden", "method": "POST", "path": "/api/items/batch/quickmatch", "role": "{{rest_admin_acc}}", "body": {"libraryItemIds": ["{{saga1}}"]}, "expect_status": 403},
+    {"name": "delete-restricted-admin-for-batch-access", "method": "DELETE", "path": "/api/users/{{rest_admin_id}}", "role": "root", "expect_status": 200, "check_db": true}
   ]
 }

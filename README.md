@@ -5,14 +5,14 @@
 # Monstrobook
 
 A fast, lightweight, standalone **backend-only** Go server implementing the
-[Audiobookshelf](https://github.com/advplyr/audiobookshelf) **v3.0.0** server
+[Audiobookshelf](https://github.com/advplyr/audiobookshelf) **v3.0.1** server
 protocol and SQLite schema.
 
 Monstrobook does **not** touch or fork the frontend — the default image and
 embedded binaries serve the lightweight static **v2.39.0** Vue web UI
-(compatible with the v3.0.0 backend, pulled from
+(compatible with the v3.0.1 backend, pulled from
 `ghcr.io/advplyr/audiobookshelf:2.39.0` in Docker), while `Dockerfile.v3` /
-`:v3` pairs with the **v3.0.0** Next.js React UI — and works as a drop-in
+`:v3` pairs with the **v3.0.1** Next.js React UI — and works as a drop-in
 replacement with bidirectional SQLite rollback compatibility.
 
 > **Independent rewrite.** Not affiliated with or endorsed by the upstream
@@ -50,7 +50,7 @@ cgroup v2 memory/CPU, and SMB scanning measurements.
 ## Validation & Clients
 
 - **Automated differential oracle:** Every CI run boots pinned upstream
-  TypeScript `v3.0.0` alongside Go and diffs HTTP responses, all 26 SQLite
+  TypeScript `v3.0.1` alongside Go and diffs HTTP responses, all 26 SQLite
   tables + `typeof()` storage classes, 3-audience Socket.IO broadcasts,
   filesystem/`metadata.json`, outbound stubs, and bidirectional TS↔Go rollback
   (0 unexpected findings).
@@ -113,7 +113,7 @@ docker compose up -d
 Or build the multi-stage image locally (uses
 `ghcr.io/advplyr/audiobookshelf:2.39.0` for the lightweight static Vue
 `/app/client/dist` — no Node build required; use `Dockerfile.v3` for the
-v3.0.0 Next.js React UI):
+v3.0.1 Next.js React UI):
 
 ```sh
 docker build -t monstrobook .
@@ -127,7 +127,7 @@ docker run -d \
   monstrobook
 ```
 
-Existing Audiobookshelf v2.37.2 / v2.38.0 / v2.39.0 / v3.0.0 `/config` and `/metadata` volumes work
+Existing Audiobookshelf v2.37.2 / v2.38.0 / v2.39.0 / v3.0.0 / v3.0.1 `/config` and `/metadata` volumes work
 unchanged, and can be reopened by the upstream TypeScript server at any time.
 
 ### Prebuilt Binaries (Linux & macOS)
@@ -136,7 +136,7 @@ Tagged releases publish standalone, stripped `CGO_ENABLED=0` binaries for
 `linux/amd64`, `linux/arm64`, `darwin/amd64`, and `darwin/arm64` on
 [GitHub Releases](https://github.com/ppoloskov/monstrobook/releases) with the
 lightweight static Audiobookshelf **v2.39.0** Vue web UI embedded (`-tags embedui`)
-for the v3.0.0-compatible Go server — just download and run `./monstrobook`
+for the v3.0.1-compatible Go server — just download and run `./monstrobook`
 (check `./monstrobook --version`, or override the web UI directory at runtime
 with `ABS_GO_CLIENT_PATH`).
 
@@ -168,7 +168,7 @@ Node 22 (for the differential oracle), and `ffmpeg`/`ffprobe` with WebP support
 ### Twin-Server Differential Oracle & OpenAPI
 
 ```sh
-make upstream    # fetch pinned TS v3.0.0 into .oracle-upstream/ (gitignored)
+make upstream    # fetch pinned TS v3.0.1 into .oracle-upstream/ (gitignored)
 make verify      # run the Twin-Server Differential Oracle (alias: make check / make oracle)
 make nix-verify  # run make verify inside nix develop
 make openapi     # run the oracle and emit docs/openapi.json
