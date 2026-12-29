@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -41,6 +43,9 @@ func clientProxyHandler(targetURL, basePath string) http.Handler {
 			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
 			slog.Warn("web client proxy error", "path", r.URL.Path, "error", err)
 			http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
 		},

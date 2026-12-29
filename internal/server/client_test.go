@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -129,5 +130,22 @@ func TestClientProxyPreservesForwardedProto(t *testing.T) {
 	testassert.RequireStatus(t, rec2, http.StatusOK, "default http")
 	if gotProto != "http" || gotPath != "/audiobookshelf" {
 		t.Fatalf("default proto=%q path=%q, want http /audiobookshelf", gotProto, gotPath)
+	}
+}
+
+func TestClientProxyIgnoresCanceledContext(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+
+	h := clientProxyHandler(upstream.URL, "/audiobookshelf")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/login", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusBadGateway {
+		t.Fatalf("canceled proxy request wrote 502 Bad Gateway: %q", rec.Body.String())
 	}
 }

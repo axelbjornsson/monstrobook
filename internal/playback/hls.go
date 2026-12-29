@@ -375,10 +375,14 @@ func (t *stream) supervise(ctx context.Context, cancel context.CancelFunc, done 
 }
 
 // retryAAC preserves Stream.js' copy-to-AAC recovery for encodable media when
-// ffmpeg rejects the copied audio. Missing input files do not benefit from it.
+// ffmpeg rejects the copied audio. Missing input files and out-of-space errors
+// do not benefit from retrying and should fail immediately so the stream dir is
+// cleaned up.
 func (t *stream) retryAAC(ctx context.Context, err error) bool {
 	var exit *exec.ExitError
-	if !t.aacEncodable || !errors.As(err, &exit) || exit.ExitCode() != 1 || strings.Contains(err.Error(), "No such file or directory") {
+	if !t.aacEncodable || !errors.As(err, &exit) || exit.ExitCode() != 1 ||
+		strings.Contains(err.Error(), "No such file or directory") ||
+		strings.Contains(err.Error(), "No space left on device") {
 		return false
 	}
 	t.mu.Lock()

@@ -526,3 +526,25 @@ func TestStreamStopWaitsForCheckSegmentRestart(t *testing.T) {
 		t.Fatalf("stream directory survived Close after checkSegment: %v", err)
 	}
 }
+
+func TestStreamFailsImmediatelyOnNoSpaceLeftOnDevice(t *testing.T) {
+	e := newEnv(t)
+	runsFile := filepath.Join(t.TempDir(), "runs.txt")
+	bin := filepath.Join(t.TempDir(), "ffmpeg")
+	script := "#!/bin/sh\necho run >> '" + runsFile + "'\necho 'write error: No space left on device' >&2\nexit 1\n"
+	testassert.NoError(t, os.WriteFile(bin, []byte(script), 0o700))
+	t.Setenv("FFMPEG_PATH", bin)
+
+	id, dir := lifecycleStart(t, e)
+	waitLifecycleEvent(e, "stream_error")
+	assertStreamError(t, e, id)
+
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("failed stream dir still exists: %v", err)
+	}
+	raw, err := os.ReadFile(runsFile)
+	testassert.NoError(t, err)
+	if runs := len(strings.Split(strings.TrimSpace(string(raw)), "\n")); runs != 1 {
+		t.Fatalf("ffmpeg ran %d times on ENOSPC, want 1 (no AAC retry)", runs)
+	}
+}

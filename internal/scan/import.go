@@ -172,10 +172,17 @@ func newestModTime(files []fileEntry) time.Time {
 
 // probe builds the audio entries: an unchanged file keeps its stored entry, a
 // rescanned one keeps addedAt, updatedAt and manuallyVerified of the old entry,
-// and a file without an audio stream is dropped.
+// and a file without an audio stream is dropped. Non-audio media files (such as
+// ebooks) are handled separately by reconcileEbook and are never sent to ffprobe.
 func (s *Scanner) probe(ctx context.Context, p *plan, prior []db.AudioFile) error {
-	want := make([]keyed, len(p.c.media))
-	for i, f := range p.c.media {
+	audioFiles := make([]fileEntry, 0, len(p.c.media))
+	for _, f := range p.c.media {
+		if media.IsAudio(filepath.Ext(f.path)) {
+			audioFiles = append(audioFiles, f)
+		}
+	}
+	want := make([]keyed, len(audioFiles))
+	for i, f := range audioFiles {
 		want[i] = keyed{f.path, []string{inode(f.info)}}
 	}
 	have := make([]keyed, len(prior))
@@ -184,8 +191,8 @@ func (s *Scanner) probe(ctx context.Context, p *plan, prior []db.AudioFile) erro
 	}
 	paired := pair(want, have)
 	touched := p.diff.touched()
-	p.audio = make([]db.AudioFile, 0, len(p.c.media))
-	for i, f := range p.c.media {
+	p.audio = make([]db.AudioFile, 0, len(audioFiles))
+	for i, f := range audioFiles {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

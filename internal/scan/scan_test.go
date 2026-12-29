@@ -1601,3 +1601,36 @@ func TestUpdateWatchedPathRenameQueuesOldAndNewPaths(t *testing.T) {
 		t.Fatalf("libraryItems count = %d, want 1", got)
 	}
 }
+
+func TestScanDoesNotProbeEbooks(t *testing.T) {
+	r := newRig(t)
+	logFile := filepath.Join(t.TempDir(), "probed.txt")
+	fakeFFprobe(t, "#!/bin/sh\n"+
+		"for arg in \"$@\"; do last=\"$arg\"; done\n"+
+		"printf '%s\\n' \"$last\" >> '"+logFile+"'\n"+
+		"printf '%s' '{\"format\":{\"format_name\":\"mp3\",\"duration\":\"10\"},\"streams\":[{\"codec_type\":\"audio\",\"codec_name\":\"mp3\"}]}'\n")
+
+	r.write("Author/MixedBook/01.mp3", "audio-data")
+	r.write("Author/MixedBook/book.epub", "not-audio")
+	r.write("Author/MixedBook/notes.pdf", "not-audio")
+
+	r.scan(false)
+	r.scan(false)
+
+	it := r.item("Author/MixedBook")
+	var book db.Book
+	testassert.NoError(t, r.d.Get(context.Background(), &book, `SELECT * FROM books WHERE id = ?`, db.Val(it.MediaID)))
+	if len(book.AudioFiles.V) != 1 {
+		t.Fatalf("audioFiles = %d, want 1", len(book.AudioFiles.V))
+	}
+	if book.EbookFile.V == nil {
+		t.Fatal("ebookFile = nil, want book.epub")
+	}
+	probed, err := os.ReadFile(logFile)
+	testassert.NoError(t, err)
+	for _, bad := range []string{".epub", ".pdf"} {
+		if strings.Contains(string(probed), bad) {
+			t.Fatalf("ffprobe was called on %s:\n%s", bad, probed)
+		}
+	}
+}
